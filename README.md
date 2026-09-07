@@ -13,10 +13,11 @@ See [docs/theory_tool_cst.md](docs/theory_tool_cst.md).
 ### 5 分钟试用
 
 ```bash
-# 一键拉取编译（Linux）
-curl -fsSL https://git.whcself.xyz/WHC/CST-agent/raw/branch/main/scripts/bootstrap_linux.sh | bash
-# 或已有仓库：
-cd CST-agent && ./scripts/bootstrap_linux.sh .
+# Linux 一键：克隆并编译
+git clone https://git.whcself.xyz/WHC/CST-agent.git && ./CST-agent/scripts/bootstrap_linux.sh ./CST-agent
+
+# 已有仓库目录内：
+./scripts/bootstrap_linux.sh .
 
 # OpenAI 官方
 export OPENAI_API_KEY='sk-...'
