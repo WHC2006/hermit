@@ -369,7 +369,9 @@ static void theme_init(void) {
   const char *nc = getenv("NO_COLOR");
   g_nocolor = nc && nc[0];
   const char *asc = getenv("CST_ASCII");
-#ifndef _WIN32
+#if defined(__ANDROID__)
+  g_utf8 = 1; /* bionic is UTF-8 only; nl_langinfo needs API 26 */
+#elif !defined(_WIN32)
   const char *cs = nl_langinfo(CODESET);
   g_utf8 = cs && (strcasecmp(cs, "UTF-8") == 0 || strcasecmp(cs, "utf8") == 0);
 #endif
