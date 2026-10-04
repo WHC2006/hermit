@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-shot: clone (optional) + build CST-Agent on Linux.
+# One-shot: clone (optional) + build CST-Agent on Linux, WSL or macOS.
 set -euo pipefail
 
 REPO_URL="${CST_AGENT_REPO:-https://git.whcself.xyz/WHC/CST-agent.git}"
@@ -19,22 +19,28 @@ if [[ ! -f "$DIR/Makefile" ]]; then
 fi
 cd "$DIR"
 
-echo "==> deps hint: gcc/clang make cmake libcurl ncursesw (zenity optional)"
-if command -v pacman >/dev/null 2>&1; then
+echo "==> deps hint: gcc/clang make cmake libcurl ncursesw"
+if [[ "$(uname -s)" == Darwin ]]; then
+  echo "    macOS: xcode-select --install && brew install ncurses curl pkg-config"
+elif command -v pacman >/dev/null 2>&1; then
   echo "    Arch: sudo pacman -S --needed base-devel cmake curl ncurses"
 elif command -v apt-get >/dev/null 2>&1; then
-  echo "    Debian: sudo apt install build-essential cmake libcurl4-openssl-dev libncurses-dev"
+  echo "    Debian/Ubuntu/WSL: sudo apt install build-essential cmake pkg-config libcurl4-openssl-dev libncurses-dev"
+elif command -v dnf >/dev/null 2>&1; then
+  echo "    Fedora: sudo dnf install gcc make cmake pkgconf libcurl-devel ncurses-devel"
+elif command -v apk >/dev/null 2>&1; then
+  echo "    Alpine: sudo apk add build-base pkgconf curl-dev ncurses-dev"
+elif command -v nix-shell >/dev/null 2>&1; then
+  echo "    Nix: nix-shell (uses shell.nix), then rerun this script"
 fi
 
+JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 echo "==> make"
-make -j"$(nproc 2>/dev/null || echo 4)"
+make -j"$JOBS"
 make check || true
 
 echo
 echo "OK: ./cst-agent"
-echo "OpenAI-compatible env (see docs/env_openai.md):"
-echo "  export OPENAI_API_KEY=sk-..."
-echo "  export OPENAI_BASE_URL=https://api.openai.com/v1"
-echo "  export OPENAI_MODEL=gpt-4.1-mini"
-echo "  ./cst-agent --workspace ."
-echo "Or MiniMax default: export CST_API_KEY=... && ./cst-agent --workspace ."
+echo "Install: make install PREFIX=\$HOME/.local"
+echo "Run it inside a project directory: cst-agent"
+echo "  (the first start asks for the provider and its API key and saves them)"

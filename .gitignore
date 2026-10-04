@@ -5,10 +5,15 @@ tests/test_*
 !tests/test_*.c
 session.jsonl
 .agent/
-fixtures/mini_calc/out/
+out/
+fixtures/*/out/
 fixtures/mini_calc/calc
 fixtures/snake_cpp/snake
-fixtures/snake_cpp/out/
+fixtures/makefile_tab/hello
+fixtures/makefile_tab/tests/actual.txt
+fixtures/test_fix_test/test_strutil
+fixtures/test_fix_test/.test_runs
+fixtures/big_file/lines.txt
 build/
 build-*/
 dist/

@@ -329,6 +329,8 @@ static void strip_stray_closes(mm_scan_t *s) {
 
 /* Process buffer: emit text before tools, parse complete tool blocks. */
 static void drain(mm_scan_t *s) {
+  if (!s->buf)
+    return;
   for (;;) {
     if (!s->in_tool) {
       strip_stray_closes(s);

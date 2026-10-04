@@ -24,6 +24,7 @@ int os_path_under(const char *root, const char *path);
 
 /* --- dirs / config --- */
 int os_mkdir(const char *path, int mode);
+int os_mkdir_p(const char *path, int mode);
 int os_config_dir(char *out, size_t out_sz);
 int os_temp_dir(char *out, size_t out_sz);
 /* Create unique temp file; writes path into out; returns fd or -1. Caller closes. */
@@ -55,6 +56,15 @@ int os_run_capture(const char *cwd, const char *const argv[], size_t max_out,
 /* Convenience: shell -c cmd via os_resolve_shell. */
 int os_run_shell_c(const char *cwd, const char *cmd, size_t max_out,
                    os_run_result_t *r);
+
+/* Child processes get stdin=/dev/null, their own process group, and are
+ * killed after the timeout (CST_SHELL_TIMEOUT seconds, default 120) or when
+ * *flag becomes non-zero. Exit code 124 = timeout, 130 = cancelled. */
+void os_set_cancel_flag(volatile int *flag);
+void os_set_run_timeout(int seconds);
+
+/* Monotonic milliseconds (arbitrary epoch). */
+double os_now_ms(void);
 
 /* --- misc --- */
 void os_localtime(const time_t *t, struct tm *out);

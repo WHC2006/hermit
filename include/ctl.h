@@ -71,6 +71,31 @@ typedef struct {
 
 typedef void (*ctl_on_event_fn)(const ctl_event_t *ev, void *userdata);
 
+/* Why the stream left the contract (for protocol-adherence experiments). */
+typedef enum {
+  CTL_EK_NONE = 0,
+  CTL_EK_BAD_CALL,        /* malformed `call` line */
+  CTL_EK_BAD_ARG,         /* malformed `arg` header / bad heredoc tag */
+  CTL_EK_UNEXPECTED_LINE, /* non arg/end line inside a call (nbytes too small) */
+  CTL_EK_BODY_EOF,        /* EOF inside a length-prefixed body (nbytes too big) */
+  CTL_EK_HEREDOC_EOF,     /* EOF before the heredoc terminator */
+  CTL_EK_LINE_TOO_LONG,
+  CTL_EK_LIMIT,           /* too many args / body over CTL_MAX_ARG_BYTES */
+  CTL_EK_OOM
+} ctl_error_kind_t;
+
+typedef struct {
+  size_t calls_open;
+  size_t calls_ready;
+  size_t args_nbytes;  /* arg <key> <n> */
+  size_t args_inline;  /* arg <key> <value on the same line> */
+  size_t args_heredoc; /* arg <key> <<TAG ... TAG */
+  size_t pending_peak;
+  ctl_error_kind_t error_kind;
+} ctl_parser_stats_t;
+
+const char *ctl_error_kind_name(ctl_error_kind_t k);
+
 typedef struct ctl_parser ctl_parser_t;
 
 ctl_parser_t *ctl_parser_create(ctl_on_event_fn on_event, void *userdata);
@@ -90,6 +115,8 @@ size_t ctl_parser_pending_peak(const ctl_parser_t *p);
 
 /* Reset for a new assistant turn. */
 void ctl_parser_reset(ctl_parser_t *p);
+
+void ctl_parser_stats(const ctl_parser_t *p, ctl_parser_stats_t *out);
 
 #ifdef __cplusplus
 }

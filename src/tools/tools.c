@@ -1,19 +1,23 @@
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "cJSON.h"
 #include "cst_agent.h"
+#include "cst_util.h"
 #include "os_compat.h"
+#include "tools_internal.h"
 
-#ifndef _WIN32
-#include <unistd.h>
-#else
-#include <io.h>
-#include <fcntl.h>
-#endif
+#define SHELL_OUT_MAX (512 * 1024)
+#define DIFF_OUT_CAP (48 * 1024)
+
+/* --- helpers ------------------------------------------------------------- */
 
 void cst_tool_result_free(cst_tool_result_t *r) {
   if (!r)
@@ -23,15 +27,61 @@ void cst_tool_result_free(cst_tool_result_t *r) {
   r->out_len = 0;
 }
 
-static const char *arg_get(const ctl_tool_call_t *call, const char *key) {
-  for (int i = 0; i < call->nargs; i++) {
-    if (strcmp(call->args[i].key, key) == 0)
-      return call->args[i].value ? call->args[i].value : "";
+void cst_tool_call_clear(ctl_tool_call_t *c) {
+  if (!c)
+    return;
+  for (int i = 0; i < c->nargs; i++) {
+    free(c->args[i].value);
+    c->args[i].value = NULL;
   }
+  c->nargs = 0;
+}
+
+const char *tool_arg_n(const ctl_tool_call_t *call, const char *key,
+                       size_t *len) {
+  for (int i = 0; i < call->nargs; i++) {
+    if (strcmp(call->args[i].key, key) == 0) {
+      if (len)
+        *len = call->args[i].value ? call->args[i].value_len : 0;
+      return call->args[i].value ? call->args[i].value : "";
+    }
+  }
+  if (len)
+    *len = 0;
   return NULL;
 }
 
-static int set_result(cst_tool_result_t *r, const char *s, int code) {
+const char *tool_arg(const ctl_tool_call_t *call, const char *key) {
+  return tool_arg_n(call, key, NULL);
+}
+
+long tool_arg_long(const ctl_tool_call_t *call, const char *key, long def) {
+  const char *v = tool_arg(call, key);
+  if (!v)
+    return def;
+  while (*v == ' ' || *v == '"')
+    v++;
+  if (!*v)
+    return def;
+  char *end = NULL;
+  long x = strtol(v, &end, 10);
+  return end == v ? def : x;
+}
+
+int tool_arg_bool(const ctl_tool_call_t *call, const char *key, int def) {
+  const char *v = tool_arg(call, key);
+  if (!v || !*v)
+    return def;
+  while (*v == ' ' || *v == '"')
+    v++;
+  if (*v == 't' || *v == 'T' || *v == 'y' || *v == 'Y' || *v == '1')
+    return 1;
+  if (*v == 'f' || *v == 'F' || *v == 'n' || *v == 'N' || *v == '0')
+    return 0;
+  return def;
+}
+
+int tool_set_result(cst_tool_result_t *r, const char *s, int code) {
   cst_tool_result_free(r);
   size_t n = s ? strlen(s) : 0;
   r->out = malloc(n + 1);
@@ -45,8 +95,24 @@ static int set_result(cst_tool_result_t *r, const char *s, int code) {
   return 0;
 }
 
-/* Read whole file into malloc'd buffer; *out_len set. Returns NULL if missing. */
-static char *slurp_file(const char *full, size_t *out_len) {
+int tool_set_resultf(cst_tool_result_t *r, int code, const char *fmt, ...) {
+  char msg[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(msg, sizeof(msg), fmt, ap);
+  va_end(ap);
+  return tool_set_result(r, msg, code);
+}
+
+int tool_take_buf(cst_tool_result_t *r, cst_buf_t *b, int code) {
+  cst_tool_result_free(r);
+  r->out_len = b->len;
+  r->out = cst_buf_steal(b);
+  r->exit_code = code;
+  return r->out ? 0 : -1;
+}
+
+char *tool_slurp(const char *full, size_t *out_len, size_t max) {
   *out_len = 0;
   FILE *fp = fopen(full, "rb");
   if (!fp)
@@ -56,7 +122,7 @@ static char *slurp_file(const char *full, size_t *out_len) {
     return NULL;
   }
   long sz = ftell(fp);
-  if (sz < 0) {
+  if (sz < 0 || (max && (size_t)sz > max)) {
     fclose(fp);
     return NULL;
   }
@@ -73,620 +139,476 @@ static char *slurp_file(const char *full, size_t *out_len) {
   return buf;
 }
 
-#define DIFF_OUT_CAP (48 * 1024)
-
-/* OpenCode-style: always surface a unified diff after write/patch. */
-static char *make_unified_diff(const char *relpath, const char *oldc, size_t olen,
-                               const char *newc, size_t nlen) {
-  char t0[OS_PATH_MAX], t1[OS_PATH_MAX];
-  int fd0 = os_mkstemp(t0, sizeof(t0), "cstda");
-  int fd1 = os_mkstemp(t1, sizeof(t1), "cstdb");
-  if (fd0 < 0 || fd1 < 0) {
-    if (fd0 >= 0) {
-#ifdef _WIN32
-      _close(fd0);
-      _unlink(t0);
-#else
-      close(fd0);
-      unlink(t0);
-#endif
-    }
-    if (fd1 >= 0) {
-#ifdef _WIN32
-      _close(fd1);
-      _unlink(t1);
-#else
-      close(fd1);
-      unlink(t1);
-#endif
-    }
-    return NULL;
+int tool_write_whole(const char *full, const char *data, size_t n) {
+  FILE *fp = fopen(full, "wb");
+  if (!fp)
+    return -1;
+  if (n && fwrite(data, 1, n, fp) != n) {
+    fclose(fp);
+    return -1;
   }
-  if (olen) {
-#ifdef _WIN32
-    (void)_write(fd0, oldc, (unsigned)olen);
-#else
-    (void)write(fd0, oldc, olen);
-#endif
-  }
-  if (nlen) {
-#ifdef _WIN32
-    (void)_write(fd1, newc, (unsigned)nlen);
-#else
-    (void)write(fd1, newc, nlen);
-#endif
-  }
-#ifdef _WIN32
-  _close(fd0);
-  _close(fd1);
-#else
-  close(fd0);
-  close(fd1);
-#endif
-
-  const char *label = relpath && relpath[0] ? relpath : "file";
-  char cmd[OS_PATH_MAX * 2 + 256];
-  snprintf(cmd, sizeof(cmd),
-           "diff -u --label a/%s --label b/%s \"%s\" \"%s\"", label, label, t0,
-           t1);
-
-  os_run_result_t rr = {0};
-  int rc = os_run_shell_c(NULL, cmd, DIFF_OUT_CAP, &rr);
-#ifdef _WIN32
-  _unlink(t0);
-  _unlink(t1);
-#else
-  unlink(t0);
-  unlink(t1);
-#endif
-  if (rc != 0) {
-    os_run_result_free(&rr);
-    return strdup("(no textual diff — diff unavailable)\n");
-  }
-  /* diff returns 1 when files differ — still success for our purposes */
-  if (!rr.out || rr.out_len == 0) {
-    os_run_result_free(&rr);
-    return strdup("(no textual diff — identical or binary)\n");
-  }
-  char *out = rr.out;
-  rr.out = NULL;
-  size_t len = rr.out_len;
-  os_run_result_free(&rr);
-  if (len >= DIFF_OUT_CAP - 64) {
-    snprintf(out + DIFF_OUT_CAP - 64, 64, "\n…(diff truncated)\n");
-  }
-  return out;
+  return fclose(fp) == 0 ? 0 : -1;
 }
 
-static int set_result_with_diff(cst_tool_result_t *r, const char *relpath,
-                                const char *oldc, size_t olen, const char *newc,
-                                size_t nlen, int code) {
-  char *diff = make_unified_diff(relpath, oldc ? oldc : "", olen, newc ? newc : "",
-                                 nlen);
-  char hdr[256];
-  snprintf(hdr, sizeof(hdr), "wrote %s (%zu bytes)\n",
-           relpath ? relpath : "?", nlen);
-  size_t hlen = strlen(hdr);
-  size_t dlen = diff ? strlen(diff) : 0;
-  char *buf = malloc(hlen + dlen + 1);
-  if (!buf) {
-    free(diff);
-    return set_result(r, "ok", code);
+int tool_is_binary(const char *s, size_t n) {
+  size_t lim = n < 8192 ? n : 8192;
+  return s && memchr(s, 0, lim) != NULL;
+}
+
+const char *tool_rel(const char *workspace_real, const char *full) {
+  size_t n = strlen(workspace_real);
+  if (strncmp(full, workspace_real, n) == 0) {
+    if (full[n] == '/')
+      return full + n + 1;
+    if (full[n] == 0)
+      return ".";
   }
-  memcpy(buf, hdr, hlen);
-  if (diff && dlen)
-    memcpy(buf + hlen, diff, dlen);
-  buf[hlen + dlen] = 0;
+  return full;
+}
+
+void tool_append_diff(cst_buf_t *b, const char *relpath, const char *oldc,
+                      size_t olen, const char *newc, size_t nlen) {
+  if (tool_is_binary(oldc, olen) || tool_is_binary(newc, nlen)) {
+    cst_buf_puts(b, "(binary content — no textual diff)\n");
+    return;
+  }
+  char *diff = cst_diff_unified(relpath && relpath[0] ? relpath : "file",
+                                oldc ? oldc : "", olen, newc ? newc : "",
+                                nlen);
+  if (!diff) {
+    cst_buf_puts(b, "(no textual diff — out of memory)\n");
+    return;
+  }
+  if (!diff[0]) {
+    cst_buf_puts(b, "(no textual diff — identical)\n");
+  } else if (strlen(diff) > DIFF_OUT_CAP) {
+    size_t keep = cst_utf8_floor(diff, DIFF_OUT_CAP);
+    cst_buf_append(b, diff, keep);
+    cst_buf_puts(b, "\n...(diff truncated)\n");
+  } else {
+    cst_buf_puts(b, diff);
+  }
   free(diff);
-  cst_tool_result_free(r);
-  r->out = buf;
-  r->out_len = hlen + dlen;
-  r->exit_code = code;
-  return 0;
 }
+
+/* Create missing parent directories of a workspace-relative path. */
+void tool_ensure_parent_dirs(const char *workspace_root, const char *rel) {
+  if (!rel || !rel[0] || os_path_is_abs(rel))
+    return;
+  char root_real[OS_PATH_MAX];
+  if (os_realpath(workspace_root, root_real, sizeof(root_real)) != 0)
+    return;
+  os_path_norm_slashes(root_real);
+  char tmp[OS_PATH_MAX];
+  snprintf(tmp, sizeof(tmp), "%s", rel);
+  os_path_norm_slashes(tmp);
+  if (strstr(tmp, "..") != NULL)
+    return;
+  for (char *p = tmp; *p; p++) {
+    if (*p != '/' || p == tmp)
+      continue;
+    *p = 0;
+    char dir[OS_PATH_MAX];
+    if (os_path_join(dir, sizeof(dir), root_real, tmp) == 0) {
+      os_mkdir(dir, 0755);
+      char real[OS_PATH_MAX];
+      if (os_realpath(dir, real, sizeof(real)) != 0)
+        return;
+      os_path_norm_slashes(real);
+      if (!os_path_under(root_real, real))
+        return; /* symlink pointing outside: stop creating */
+    }
+    *p = '/';
+  }
+}
+
+/* --- read_file / write_file / run_shell ---------------------------------- */
 
 int cst_tool_read_file(const char *workspace_root, const ctl_tool_call_t *call,
                        cst_tool_result_t *r) {
-  const char *path = arg_get(call, "path");
-  if (!path)
-    return set_result(r, "error: missing path", 1);
-  char full[4096];
-  if (cst_sandbox_resolve(workspace_root, path, full, sizeof(full)) != 0)
-    return set_result(r, "error: path outside workspace", 1);
-  FILE *fp = fopen(full, "rb");
-  if (!fp)
-    return set_result(r, "error: cannot open file", 1);
-  if (fseek(fp, 0, SEEK_END) != 0) {
-    fclose(fp);
-    return set_result(r, "error: seek failed", 1);
+  cst_tool_ctx_t ctx = {0};
+  ctx.workspace_root = workspace_root;
+  return cst_tool_read_file2(&ctx, call, r);
+}
+
+static int write_content(const ctl_tool_call_t *call, const char **content,
+                         size_t *n) {
+  *content = tool_arg_n(call, "content", n);
+  return *content ? 0 : -1;
+}
+
+int cst_preview_write_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                           char **out) {
+  const char *path = tool_arg(c, "path");
+  const char *content;
+  size_t n;
+  if (!path || !path[0] || write_content(c, &content, &n) != 0) {
+    *out = strdup("error: missing path or content");
+    return -1;
   }
-  long sz = ftell(fp);
-  if (sz < 0 || sz > 2 * 1024 * 1024) {
-    fclose(fp);
-    return set_result(r, "error: file too large or empty seek", 1);
-  }
-  rewind(fp);
-  char *buf = malloc((size_t)sz + 1);
-  if (!buf) {
-    fclose(fp);
-    return set_result(r, "error: oom", 1);
-  }
-  size_t n = fread(buf, 1, (size_t)sz, fp);
-  fclose(fp);
-  buf[n] = 0;
-  cst_tool_result_free(r);
-  r->out = buf;
-  r->out_len = n;
-  r->exit_code = 0;
+  char full[OS_PATH_MAX];
+  size_t olen = 0;
+  char *oldc = NULL;
+  if (cst_sandbox_resolve(ctx->workspace_root, path, full, sizeof(full)) == 0)
+    oldc = tool_slurp(full, &olen, 0);
+  cst_buf_t b = {0};
+  cst_buf_printf(&b, "%s %s (%zu bytes)\n", oldc ? "overwrite" : "create",
+                 path, n);
+  tool_append_diff(&b, path, oldc, olen, content, n);
+  free(oldc);
+  *out = cst_buf_steal(&b);
   return 0;
 }
 
 int cst_tool_write_file(const char *workspace_root, const ctl_tool_call_t *call,
                         cst_tool_result_t *r) {
-  const char *path = arg_get(call, "path");
-  const char *content = arg_get(call, "content");
-  if (!path || !content)
-    return set_result(r, "error: missing path or content", 1);
-  char full[4096];
+  const char *path = tool_arg(call, "path");
+  const char *content;
+  size_t n;
+  if (!path || !path[0] || write_content(call, &content, &n) != 0)
+    return tool_set_result(r, "error: missing path or content", 1);
+  tool_ensure_parent_dirs(workspace_root, path);
+  char full[OS_PATH_MAX];
   if (cst_sandbox_resolve(workspace_root, path, full, sizeof(full)) != 0)
-    return set_result(r, "error: path outside workspace", 1);
+    return tool_set_resultf(r, 1, "error: path outside workspace: %.200s",
+                            path);
 
   size_t olen = 0;
-  char *oldc = slurp_file(full, &olen);
-
-  FILE *fp = fopen(full, "wb");
-  if (!fp) {
+  char *oldc = tool_slurp(full, &olen, 0);
+  if (tool_write_whole(full, content, n) != 0) {
     free(oldc);
-    return set_result(r, "error: cannot write file", 1);
+    return tool_set_resultf(r, 1, "error: cannot write file: %.200s", path);
   }
-  size_t n = strlen(content);
-  if (fwrite(content, 1, n, fp) != n) {
-    fclose(fp);
-    free(oldc);
-    return set_result(r, "error: write failed", 1);
-  }
-  fclose(fp);
-  int rc = set_result_with_diff(r, path, oldc, olen, content, n, 0);
+  cst_buf_t b = {0};
+  cst_buf_printf(&b, "wrote %s (%zu bytes)\n", path, n);
+  tool_append_diff(&b, path, oldc, olen, content, n);
   free(oldc);
-  return rc;
+  return tool_take_buf(r, &b, 0);
 }
 
 int cst_tool_run_shell(const char *workspace_root, const ctl_tool_call_t *call,
                        cst_tool_result_t *r) {
-  const char *cmd = arg_get(call, "cmd");
+  const char *cmd = tool_arg(call, "cmd");
   if (!cmd)
-    cmd = arg_get(call, "command");
-  if (!cmd)
-    return set_result(r, "error: missing cmd", 1);
+    cmd = tool_arg(call, "command");
+  if (!cmd || !cmd[0])
+    return tool_set_result(r, "error: missing cmd", 1);
 
   char root_real[OS_PATH_MAX];
   if (os_realpath(workspace_root, root_real, sizeof(root_real)) != 0)
-    return set_result(r, "error: bad workspace", 1);
+    return tool_set_result(r, "error: bad workspace", 1);
 
   os_run_result_t rr = {0};
-  if (os_run_shell_c(root_real, cmd, 512 * 1024, &rr) != 0) {
+  if (os_run_shell_c(root_real, cmd, SHELL_OUT_MAX, &rr) != 0) {
     os_run_result_free(&rr);
-    return set_result(r, "error: shell exec failed", 1);
+    return tool_set_result(r, "error: shell exec failed", 1);
   }
   cst_tool_result_free(r);
   r->out = rr.out;
   r->out_len = rr.out_len;
   r->exit_code = rr.exit_code;
   rr.out = NULL;
-  os_run_result_free(&rr);
+  if (!r->out)
+    tool_set_result(r, "", rr.exit_code);
   return 0;
 }
 
-/* Minimal unified diff apply: only support *** Update File: / write via
- * apply_patch tool with arg path + content for MVP simplicity is write_file.
- * For apply_patch: expect arg "patch" with a simple format:
- * *** Update File: <relpath>
- * <full new file content>
- * Or classic unified diff for single file with ---/+++ and @@ hunks.
- */
+/* --- apply_patch --------------------------------------------------------- */
 
-static int apply_full_replace(const char *workspace_root, const char *path,
-                              const char *content, cst_tool_result_t *r) {
-  ctl_tool_call_t fake = {0};
-  snprintf(fake.name, sizeof(fake.name), "write_file");
-  fake.nargs = 2;
-  snprintf(fake.args[0].key, sizeof(fake.args[0].key), "path");
-  fake.args[0].value = (char *)path;
-  fake.args[0].value_len = strlen(path);
-  snprintf(fake.args[1].key, sizeof(fake.args[1].key), "content");
-  fake.args[1].value = (char *)content;
-  fake.args[1].value_len = strlen(content);
-  return cst_tool_write_file(workspace_root, &fake, r);
+typedef struct {
+  char old_path[1024];
+  char new_path[1024];
+  const char *body; /* first line after +++ */
+  size_t body_len;
+} patch_file_t;
+
+static void header_path(const char *p, size_t n, char *out, size_t out_sz) {
+  while (n > 0 && (*p == ' ' || *p == '\t')) {
+    p++;
+    n--;
+  }
+  /* strip trailing timestamp ("\t2024-...") and CR */
+  for (size_t i = 0; i < n; i++) {
+    if (p[i] == '\t' || p[i] == '\r') {
+      n = i;
+      break;
+    }
+  }
+  while (n > 0 && p[n - 1] == ' ')
+    n--;
+  if (n >= 2 && (p[0] == 'a' || p[0] == 'b') && p[1] == '/') {
+    p += 2;
+    n -= 2;
+  }
+  if (n >= out_sz)
+    n = out_sz - 1;
+  memcpy(out, p, n);
+  out[n] = 0;
 }
 
-/* Apply one complete unified-diff hunk to a malloc'd file buffer.
- * Returns 0 on success. Very small subset: context/add/remove lines. */
-static int apply_hunk(char **file, size_t *flen, const char *hunk,
-                      size_t hunk_len) {
-  /* Find @@ line */
-  const char *p = hunk;
-  const char *end = hunk + hunk_len;
-  while (p < end && !(*p == '@' && p + 1 < end && p[1] == '@')) {
-    while (p < end && *p != '\n')
-      p++;
-    if (p < end)
-      p++;
-  }
-  if (p >= end)
-    return -1;
-  while (p < end && *p != '\n')
-    p++;
-  if (p < end)
-    p++;
+static const char *next_line(const char *p, const char *end) {
+  const char *nl = memchr(p, '\n', (size_t)(end - p));
+  return nl ? nl + 1 : end;
+}
 
-  /* Parse old file into lines */
-  size_t nlines = 0;
-  for (size_t i = 0; i < *flen; i++)
-    if ((*file)[i] == '\n')
-      nlines++;
-  if (*flen > 0 && (*file)[*flen - 1] != '\n')
-    nlines++;
-  char **lines = calloc(nlines + 64, sizeof(char *));
-  size_t *llens = calloc(nlines + 64, sizeof(size_t));
-  if (!lines || !llens) {
-    free(lines);
-    free(llens);
+static int is_header_at(const char *p, const char *end) {
+  if (end - p < 4 || memcmp(p, "--- ", 4) != 0)
+    return 0;
+  const char *q = next_line(p, end);
+  return end - q >= 4 && memcmp(q, "+++ ", 4) == 0;
+}
+
+/* Split a multi-file unified diff. Returns number of files or -1. */
+static int split_patch(const char *patch, size_t plen, patch_file_t *files,
+                       int max_files) {
+  const char *p = patch, *end = patch + plen;
+  int n = 0;
+  while (p < end) {
+    if (!is_header_at(p, end)) {
+      p = next_line(p, end);
+      continue;
+    }
+    if (n >= max_files)
+      return -1;
+    patch_file_t *f = &files[n];
+    const char *l1 = p, *l2 = next_line(p, end);
+    const char *l1e = memchr(l1, '\n', (size_t)(end - l1));
+    const char *l2e = memchr(l2, '\n', (size_t)(end - l2));
+    if (!l1e)
+      l1e = end;
+    if (!l2e)
+      l2e = end;
+    header_path(l1 + 4, (size_t)(l1e - l1 - 4), f->old_path,
+                sizeof(f->old_path));
+    header_path(l2 + 4, (size_t)(l2e - l2 - 4), f->new_path,
+                sizeof(f->new_path));
+    f->body = next_line(l2, end);
+    const char *q = f->body;
+    while (q < end && !is_header_at(q, end) &&
+           !(end - q >= 11 && memcmp(q, "diff --git ", 11) == 0))
+      q = next_line(q, end);
+    f->body_len = (size_t)(q - f->body);
+    n++;
+    p = q;
+  }
+  return n;
+}
+
+#define PATCH_MAX_FILES 16
+
+typedef struct {
+  int nf;
+  patch_file_t files[PATCH_MAX_FILES];
+  char *full[PATCH_MAX_FILES];
+  char *oldc[PATCH_MAX_FILES];
+  size_t olen[PATCH_MAX_FILES];
+  char *newc[PATCH_MAX_FILES];
+  size_t nlen[PATCH_MAX_FILES];
+  int del[PATCH_MAX_FILES];
+  int nh[PATCH_MAX_FILES];
+} patch_plan_t;
+
+static void plan_free(patch_plan_t *pl) {
+  for (int i = 0; i < pl->nf; i++) {
+    free(pl->full[i]);
+    free(pl->oldc[i]);
+    free(pl->newc[i]);
+  }
+}
+
+static const char *plan_target(const patch_plan_t *pl, int i) {
+  return pl->del[i] ? pl->files[i].old_path : pl->files[i].new_path;
+}
+
+/* Phase 1: compute every new file in memory. mkdirs only when !dry. */
+static int plan_patch(const char *ws, const char *patch, patch_plan_t *pl,
+                      int dry, char *err, size_t err_sz) {
+  memset(pl, 0, sizeof(*pl));
+  int nf = split_patch(patch, strlen(patch), pl->files, PATCH_MAX_FILES);
+  if (nf < 0) {
+    snprintf(err, err_sz, "error: too many files in one patch");
     return -1;
   }
-  size_t li = 0, start = 0;
-  for (size_t i = 0; i <= *flen; i++) {
-    if (i == *flen || (*file)[i] == '\n') {
-      size_t L = i - start;
-      lines[li] = malloc(L + 1);
-      if (!lines[li]) {
-        for (size_t k = 0; k < li; k++)
-          free(lines[k]);
-        free(lines);
-        free(llens);
-        return -1;
-      }
-      memcpy(lines[li], *file + start, L);
-      lines[li][L] = 0;
-      llens[li] = L;
-      li++;
-      start = i + 1;
-    }
+  if (nf == 0) {
+    snprintf(err, err_sz,
+             "error: missing ---/+++ file header (use a unified diff: "
+             "--- a/path, +++ b/path, then @@ -a,b +c,d @@ hunks)");
+    return -1;
   }
-  size_t cur = 0;
-  /* Walk hunk body */
-  while (p < end) {
-    char tag = *p;
-    const char *ls = p + 1;
-    const char *le = ls;
-    while (le < end && *le != '\n')
-      le++;
-    size_t L = (size_t)(le - ls);
-    if (tag == ' ' || tag == '-') {
-      if (cur >= li || llens[cur] != L || memcmp(lines[cur], ls, L) != 0) {
-        for (size_t k = 0; k < li; k++)
-          free(lines[k]);
-        free(lines);
-        free(llens);
-        return -1;
-      }
-      if (tag == '-') {
-        free(lines[cur]);
-        memmove(&lines[cur], &lines[cur + 1], (li - cur - 1) * sizeof(char *));
-        memmove(&llens[cur], &llens[cur + 1], (li - cur - 1) * sizeof(size_t));
-        li--;
-      } else {
-        cur++;
-      }
-    } else if (tag == '+') {
-      char *nl = malloc(L + 1);
-      if (!nl) {
-        for (size_t k = 0; k < li; k++)
-          free(lines[k]);
-        free(lines);
-        free(llens);
-        return -1;
-      }
-      memcpy(nl, ls, L);
-      nl[L] = 0;
-      lines = realloc(lines, (li + 2) * sizeof(char *));
-      llens = realloc(llens, (li + 2) * sizeof(size_t));
-      memmove(&lines[cur + 1], &lines[cur], (li - cur) * sizeof(char *));
-      memmove(&llens[cur + 1], &llens[cur], (li - cur) * sizeof(size_t));
-      lines[cur] = nl;
-      llens[cur] = L;
-      li++;
-      cur++;
-    } else if (tag == '\\') {
-      /* "\ No newline at end of file" — ignore */
-    } else {
-      for (size_t k = 0; k < li; k++)
-        free(lines[k]);
-      free(lines);
-      free(llens);
+  pl->nf = nf;
+  for (int i = 0; i < nf; i++) {
+    patch_file_t *f = &pl->files[i];
+    int is_new = strcmp(f->old_path, "/dev/null") == 0;
+    pl->del[i] = strcmp(f->new_path, "/dev/null") == 0;
+    const char *target = plan_target(pl, i);
+    if (!target[0]) {
+      snprintf(err, err_sz, "error: empty path in file header");
       return -1;
     }
-    p = (le < end) ? le + 1 : end;
+    if (!pl->del[i] && !dry)
+      tool_ensure_parent_dirs(ws, target);
+    pl->full[i] = malloc(OS_PATH_MAX);
+    if (!pl->full[i] ||
+        cst_sandbox_resolve(ws, target, pl->full[i], OS_PATH_MAX) != 0) {
+      if (dry && pl->full[i] && !pl->del[i] && is_new) {
+        /* parent dirs do not exist yet; the write would create them */
+        snprintf(pl->full[i], OS_PATH_MAX, "%s", target);
+      } else {
+        snprintf(err, err_sz, "error: path outside workspace: %.200s",
+                 target);
+        return -1;
+      }
+    }
+    if (!is_new) {
+      pl->oldc[i] = tool_slurp(pl->full[i], &pl->olen[i], 0);
+      if (!pl->oldc[i]) {
+        snprintf(err, err_sz,
+                 "error: %.200s does not exist (use --- /dev/null for new "
+                 "files)",
+                 target);
+        return -1;
+      }
+    }
+    if (pl->del[i])
+      continue;
+    char perr[400];
+    if (cst_patch_apply_buffer(pl->oldc[i] ? pl->oldc[i] : "", pl->olen[i],
+                               f->body, f->body_len, &pl->newc[i],
+                               &pl->nlen[i], &pl->nh[i], perr,
+                               sizeof(perr)) != 0) {
+      snprintf(err, err_sz, "error: %.200s: %.280s (nothing was written)",
+               target, perr);
+      return -1;
+    }
   }
-  /* rebuild */
-  size_t total = 0;
-  for (size_t k = 0; k < li; k++)
-    total += llens[k] + 1;
-  char *out = malloc(total + 1);
-  if (!out) {
-    for (size_t k = 0; k < li; k++)
-      free(lines[k]);
-    free(lines);
-    free(llens);
+  return 0;
+}
+
+static void update_file_call(ctl_tool_call_t *fake, const char *patch,
+                             const char *nl, char *path, size_t path_sz) {
+  size_t plen = (size_t)(nl - (patch + 17));
+  if (plen >= path_sz)
+    plen = path_sz - 1;
+  memcpy(path, patch + 17, plen);
+  path[plen] = 0;
+  memset(fake, 0, sizeof(*fake));
+  snprintf(fake->name, sizeof(fake->name), "write_file");
+  fake->nargs = 2;
+  snprintf(fake->args[0].key, sizeof(fake->args[0].key), "path");
+  fake->args[0].value = path;
+  fake->args[0].value_len = strlen(path);
+  snprintf(fake->args[1].key, sizeof(fake->args[1].key), "content");
+  fake->args[1].value = (char *)(nl + 1);
+  fake->args[1].value_len = strlen(nl + 1);
+}
+
+int cst_preview_apply_patch(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                            char **out) {
+  const char *patch = tool_arg(c, "patch");
+  if (!patch || !patch[0]) {
+    *out = strdup("error: missing patch");
     return -1;
   }
-  size_t o = 0;
-  for (size_t k = 0; k < li; k++) {
-    memcpy(out + o, lines[k], llens[k]);
-    o += llens[k];
-    out[o++] = '\n';
-    free(lines[k]);
+  if (strncmp(patch, "*** Update File: ", 17) == 0) {
+    const char *nl = strchr(patch, '\n');
+    if (!nl) {
+      *out = strdup("error: incomplete Update File header");
+      return -1;
+    }
+    ctl_tool_call_t fake;
+    char path[1024];
+    update_file_call(&fake, patch, nl, path, sizeof(path));
+    return cst_preview_write_file(ctx, &fake, out);
   }
-  free(lines);
-  free(llens);
-  free(*file);
-  *file = out;
-  *flen = o;
+  patch_plan_t *pl = malloc(sizeof(*pl));
+  if (!pl) {
+    *out = strdup("error: oom");
+    return -1;
+  }
+  char err[512];
+  if (plan_patch(ctx->workspace_root, patch, pl, 1, err, sizeof(err)) != 0) {
+    plan_free(pl);
+    free(pl);
+    *out = strdup(err);
+    return -1;
+  }
+  cst_buf_t b = {0};
+  for (int i = 0; i < pl->nf; i++) {
+    const char *target = plan_target(pl, i);
+    if (pl->del[i]) {
+      cst_buf_printf(&b, "delete %s\n", target);
+      continue;
+    }
+    tool_append_diff(&b, target, pl->oldc[i], pl->olen[i], pl->newc[i],
+                     pl->nlen[i]);
+  }
+  plan_free(pl);
+  free(pl);
+  *out = cst_buf_steal(&b);
   return 0;
 }
 
 int cst_tool_apply_patch(const char *workspace_root, const ctl_tool_call_t *call,
                          cst_tool_result_t *r) {
-  const char *patch = arg_get(call, "patch");
-  if (!patch)
-    return set_result(r, "error: missing patch", 1);
+  const char *patch = tool_arg(call, "patch");
+  if (!patch || !patch[0])
+    return tool_set_result(r, "error: missing patch", 1);
 
-  /* Full-file replace shorthand */
+  /* Full-file replace shorthand: "*** Update File: <path>\n<content>" */
   if (strncmp(patch, "*** Update File: ", 17) == 0) {
     const char *nl = strchr(patch, '\n');
     if (!nl)
-      return set_result(r, "error: incomplete Update File header", 1);
+      return tool_set_result(r, "error: incomplete Update File header", 1);
+    if ((size_t)(nl - (patch + 17)) >= 1024)
+      return tool_set_result(r, "error: path too long", 1);
+    ctl_tool_call_t fake;
     char path[1024];
-    size_t plen = (size_t)(nl - (patch + 17));
-    if (plen >= sizeof(path))
-      return set_result(r, "error: path too long", 1);
-    memcpy(path, patch + 17, plen);
-    path[plen] = 0;
-    char full[4096];
-    if (cst_sandbox_resolve(workspace_root, path, full, sizeof(full)) != 0)
-      return set_result(r, "error: path outside workspace", 1);
-    size_t olen = 0;
-    char *oldc = slurp_file(full, &olen);
-    const char *neu = nl + 1;
-    size_t nlen = strlen(neu);
-    ctl_tool_call_t fake = {0};
-    snprintf(fake.name, sizeof(fake.name), "write_file");
-    fake.nargs = 2;
-    snprintf(fake.args[0].key, sizeof(fake.args[0].key), "path");
-    fake.args[0].value = path;
-    fake.args[0].value_len = strlen(path);
-    snprintf(fake.args[1].key, sizeof(fake.args[1].key), "content");
-    fake.args[1].value = (char *)neu;
-    fake.args[1].value_len = nlen;
-    /* write_file already emits diff; free unused oldc */
-    free(oldc);
+    update_file_call(&fake, patch, nl, path, sizeof(path));
     return cst_tool_write_file(workspace_root, &fake, r);
   }
 
-  /* Unified diff: require complete hunks (each @@ ... until next @@ or EOF) */
-  const char *p = patch;
-  char *rel = NULL;
-  /* find +++ b/path */
-  const char *plus = strstr(p, "\n+++ ");
-  if (!plus)
-    plus = (strncmp(p, "+++ ", 4) == 0) ? p : NULL;
-  if (!plus)
-    return set_result(r, "error: missing +++ line (incomplete patch)", 1);
-  const char *ps = plus + (plus[0] == '\n' ? 5 : 4);
-  if (ps[0] == 'b' && ps[1] == '/')
-    ps += 2;
-  const char *pe = strchr(ps, '\n');
-  if (!pe)
-    return set_result(r, "error: incomplete +++ line", 1);
-  size_t rlen = (size_t)(pe - ps);
-  rel = malloc(rlen + 1);
-  if (!rel)
-    return set_result(r, "error: oom", 1);
-  memcpy(rel, ps, rlen);
-  rel[rlen] = 0;
+  patch_plan_t *pl = malloc(sizeof(*pl));
+  if (!pl)
+    return tool_set_result(r, "error: oom", 1);
+  char err[512];
+  err[0] = 0;
+  int rc = plan_patch(workspace_root, patch, pl, 0, err, sizeof(err));
 
-  char full[4096];
-  if (cst_sandbox_resolve(workspace_root, rel, full, sizeof(full)) != 0) {
-    free(rel);
-    return set_result(r, "error: path outside workspace", 1);
-  }
-  char *relpath_for_diff = rel; /* owned until return */
-
-  FILE *fp = fopen(full, "rb");
-  char *file = NULL;
-  size_t flen = 0;
-  if (fp) {
-    fseek(fp, 0, SEEK_END);
-    long sz = ftell(fp);
-    rewind(fp);
-    if (sz < 0) {
-      fclose(fp);
-      free(relpath_for_diff);
-      return set_result(r, "error: ftell", 1);
-    }
-    file = malloc((size_t)sz + 1);
-    if (!file) {
-      fclose(fp);
-      free(relpath_for_diff);
-      return set_result(r, "error: oom", 1);
-    }
-    flen = fread(file, 1, (size_t)sz, fp);
-    fclose(fp);
-    file[flen] = 0;
-  } else {
-    file = calloc(1, 1);
-    flen = 0;
-  }
-
-  /* Snapshot before mutating hunks. */
-  char *old_snapshot = NULL;
-  size_t old_len = flen;
-  if (flen) {
-    old_snapshot = malloc(flen + 1);
-    if (old_snapshot) {
-      memcpy(old_snapshot, file, flen);
-      old_snapshot[flen] = 0;
-    }
-  } else {
-    old_snapshot = calloc(1, 1);
-    old_len = 0;
-  }
-
-  /* Split into hunks starting at @@ */
-  const char *h = strstr(pe, "\n@@");
-  if (!h)
-    h = strstr(pe, "@@");
-  if (!h) {
-    free(file);
-    free(old_snapshot);
-    free(relpath_for_diff);
-    return set_result(r, "error: no complete hunk", 1);
-  }
-  if (*h == '\n')
-    h++;
-  while (h && *h == '@') {
-    const char *next = strstr(h + 2, "\n@@");
-    size_t hlen;
-    if (next) {
-      hlen = (size_t)(next + 1 - h);
-    } else {
-      hlen = strlen(h);
-    }
-    const char *hnl = strchr(h, '\n');
-    if (!hnl || hnl >= h + hlen - 1) {
-      free(file);
-      free(old_snapshot);
-      free(relpath_for_diff);
-      return set_result(r, "error: incomplete hunk (not confirmed)", 1);
-    }
-    if (apply_hunk(&file, &flen, h, hlen) != 0) {
-      free(file);
-      free(old_snapshot);
-      free(relpath_for_diff);
-      return set_result(r, "error: hunk apply failed", 1);
-    }
-    h = next ? next + 1 : NULL;
-  }
-
-  fp = fopen(full, "wb");
-  if (!fp) {
-    free(file);
-    free(old_snapshot);
-    free(relpath_for_diff);
-    return set_result(r, "error: cannot write", 1);
-  }
-  if (fwrite(file, 1, flen, fp) != flen) {
-    fclose(fp);
-    free(file);
-    free(old_snapshot);
-    free(relpath_for_diff);
-    return set_result(r, "error: write failed", 1);
-  }
-  fclose(fp);
-
-  /* Patch text is already a diff — show it when short. */
-  size_t plen = strlen(patch);
-  if (plen > 0 && plen < DIFF_OUT_CAP) {
-    char hdr[256];
-    snprintf(hdr, sizeof(hdr), "applied patch → %s\n", relpath_for_diff);
-    size_t hlen = strlen(hdr);
-    char *buf = malloc(hlen + plen + 1);
-    if (buf) {
-      memcpy(buf, hdr, hlen);
-      memcpy(buf + hlen, patch, plen);
-      buf[hlen + plen] = 0;
-      cst_tool_result_free(r);
-      r->out = buf;
-      r->out_len = hlen + plen;
-      r->exit_code = 0;
-      free(file);
-      free(old_snapshot);
-      free(relpath_for_diff);
-      return 0;
-    }
-  }
-  int rc = set_result_with_diff(r, relpath_for_diff, old_snapshot, old_len, file,
-                                flen, 0);
-  free(file);
-  free(old_snapshot);
-  free(relpath_for_diff);
-  return rc;
-}
-
-
-int cst_tool_dispatch(const char *workspace_root, const ctl_tool_call_t *call,
-                      cst_tool_result_t *r) {
-  if (!call || !r)
-    return -1;
-  memset(r, 0, sizeof(*r));
-  if (strcmp(call->name, "read_file") == 0)
-    return cst_tool_read_file(workspace_root, call, r);
-  if (strcmp(call->name, "run_shell") == 0)
-    return cst_tool_run_shell(workspace_root, call, r);
-  if (strcmp(call->name, "apply_patch") == 0)
-    return cst_tool_apply_patch(workspace_root, call, r);
-  if (strcmp(call->name, "write_file") == 0)
-    return cst_tool_write_file(workspace_root, call, r);
-  return set_result(r, "error: unknown tool", 1);
-}
-
-/* Parse JSON string at *pp (must point at '"'); advances *pp past closing quote.
- * Returns malloc'd decoded value. */
-static char *parse_json_string(const char **pp, size_t *out_len) {
-  const char *p = *pp;
-  if (!p || *p != '"')
-    return NULL;
-  p++;
-  size_t cap = 64, len = 0;
-  char *out = malloc(cap);
-  if (!out)
-    return NULL;
-  while (*p) {
-    char ch;
-    if (*p == '\\' && p[1]) {
-      p++;
-      if (*p == 'n')
-        ch = '\n';
-      else if (*p == 'r')
-        ch = '\r';
-      else if (*p == 't')
-        ch = '\t';
-      else
-        ch = *p;
-      p++;
-    } else if (*p == '"') {
-      p++;
-      out[len] = 0;
-      *pp = p;
-      if (out_len)
-        *out_len = len;
-      return out;
-    } else {
-      ch = *p++;
-    }
-    if (len + 2 > cap) {
-      cap *= 2;
-      char *nb = realloc(out, cap);
-      if (!nb) {
-        free(out);
-        return NULL;
+  /* Phase 2: write everything. */
+  cst_buf_t out = {0};
+  if (rc == 0) {
+    for (int i = 0; i < pl->nf; i++) {
+      const char *target = plan_target(pl, i);
+      if (pl->del[i]) {
+        if (remove(pl->full[i]) != 0) {
+          snprintf(err, sizeof(err), "error: cannot delete %.200s", target);
+          rc = -1;
+          break;
+        }
+        cst_buf_printf(&out, "deleted %s\n", target);
+        continue;
       }
-      out = nb;
+      if (tool_write_whole(pl->full[i], pl->newc[i], pl->nlen[i]) != 0) {
+        snprintf(err, sizeof(err), "error: cannot write %.200s", target);
+        rc = -1;
+        break;
+      }
+      cst_buf_printf(&out, "applied patch → %s (%d hunk%s)\n", target,
+                     pl->nh[i], pl->nh[i] == 1 ? "" : "s");
+      tool_append_diff(&out, target, pl->oldc[i], pl->olen[i], pl->newc[i],
+                       pl->nlen[i]);
     }
-    out[len++] = ch;
   }
-  free(out);
-  return NULL;
+  plan_free(pl);
+  free(pl);
+  if (rc != 0) {
+    cst_buf_free(&out);
+    return tool_set_result(r, err, 1);
+  }
+  return tool_take_buf(r, &out, 0);
 }
+
+/* --- native arguments ---------------------------------------------------- */
 
 int cst_tool_call_from_native(ctl_tool_call_t *out, const char *id,
                               const char *name, const char *args_json) {
@@ -697,88 +619,75 @@ int cst_tool_call_from_native(ctl_tool_call_t *out, const char *id,
     snprintf(out->id, sizeof(out->id), "%s", id);
   snprintf(out->name, sizeof(out->name), "%s", name);
   if (!args_json)
-    return 0;
-
+    return -1;
   const char *p = args_json;
   while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')
     p++;
-  if (*p != '{')
-    return 0;
-  p++;
-
-  while (*p) {
-    while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t' || *p == ',')
-      p++;
-    if (*p == '}' || !*p)
-      break;
-    if (*p != '"')
-      break;
-
-    size_t klen = 0;
-    char *key = parse_json_string(&p, &klen);
-    if (!key)
-      break;
-    while (*p == ' ' || *p == '\t')
-      p++;
-    if (*p != ':') {
-      free(key);
-      break;
-    }
-    p++;
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
-      p++;
-
-    if (*p == '"') {
-      size_t vlen = 0;
-      char *val = parse_json_string(&p, &vlen);
-      if (!val) {
-        free(key);
-        break;
-      }
-      if (out->nargs < CTL_MAX_ARGS && klen < CTL_MAX_KEY) {
-        snprintf(out->args[out->nargs].key, CTL_MAX_KEY, "%s", key);
-        out->args[out->nargs].value = val;
-        out->args[out->nargs].value_len = vlen;
-        out->nargs++;
-      } else {
-        free(val);
-      }
-      free(key);
-    } else if (*p == '{' || *p == '[') {
-      free(key);
-      char open = *p;
-      char close = (open == '{') ? '}' : ']';
-      int depth = 0;
-      int in_str = 0;
-      for (; *p; p++) {
-        if (in_str) {
-          if (*p == '\\' && p[1]) {
-            p++;
-            continue;
-          }
-          if (*p == '"')
-            in_str = 0;
-          continue;
-        }
-        if (*p == '"') {
-          in_str = 1;
-          continue;
-        }
-        if (*p == open)
-          depth++;
-        else if (*p == close) {
-          depth--;
-          if (depth == 0) {
-            p++;
-            break;
-          }
-        }
-      }
-    } else {
-      free(key);
-      while (*p && *p != ',' && *p != '}')
-        p++;
-    }
+  if (!*p)
+    return 0; /* "" == no arguments */
+  cJSON *root = cJSON_Parse(args_json);
+  if (!root || !cJSON_IsObject(root)) {
+    cJSON_Delete(root);
+    return -1;
   }
+  cJSON *it = NULL;
+  cJSON_ArrayForEach(it, root) {
+    if (out->nargs >= CTL_MAX_ARGS || !it->string ||
+        strlen(it->string) >= CTL_MAX_KEY)
+      continue;
+    char *val = NULL;
+    if (cJSON_IsString(it))
+      val = strdup(it->valuestring ? it->valuestring : "");
+    else if (cJSON_IsNull(it))
+      continue;
+    else
+      val = cJSON_PrintUnformatted(it);
+    if (!val)
+      continue;
+    ctl_arg_t *a = &out->args[out->nargs++];
+    snprintf(a->key, sizeof(a->key), "%s", it->string);
+    a->value = val;
+    a->value_len = strlen(val);
+  }
+  cJSON_Delete(root);
   return 0;
+}
+
+/* Paths a write call may change, for /undo snapshots. */
+int cst_tool_targets(const ctl_tool_call_t *call, char paths[][1024],
+                     int max) {
+  int n = 0;
+  static const char *const keys[] = {"path", "from", "to"};
+  if (strcmp(call->name, "apply_patch") != 0) {
+    for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]) && n < max; k++) {
+      const char *v = tool_arg(call, keys[k]);
+      if (v && v[0])
+        snprintf(paths[n++], 1024, "%s", v);
+    }
+    return n;
+  }
+  const char *patch = tool_arg(call, "patch");
+  if (!patch)
+    return 0;
+  if (strncmp(patch, "*** Update File: ", 17) == 0) {
+    const char *nl = strchr(patch, '\n');
+    size_t len = nl ? (size_t)(nl - patch - 17) : strlen(patch + 17);
+    if (len >= 1024 || max < 1)
+      return 0;
+    memcpy(paths[0], patch + 17, len);
+    paths[0][len] = 0;
+    return 1;
+  }
+  patch_file_t files[PATCH_MAX_FILES];
+  int nf = split_patch(patch, strlen(patch), files, PATCH_MAX_FILES);
+  for (int i = 0; i < nf && n < max; i++) {
+    if (strcmp(files[i].old_path, "/dev/null") != 0 &&
+        snprintf(paths[n], 1024, "%s", files[i].old_path) < 1024)
+      n++;
+    if (n < max && strcmp(files[i].new_path, "/dev/null") != 0 &&
+        strcmp(files[i].new_path, files[i].old_path) != 0 &&
+        snprintf(paths[n], 1024, "%s", files[i].new_path) < 1024)
+      n++;
+  }
+  return n;
 }
