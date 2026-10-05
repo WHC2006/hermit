@@ -309,6 +309,21 @@ int cst_agent_store_delete(const char *workspace, const char *id) {
     return -1;
   if (side_path(workspace, id, ".title", p, sizeof(p)) == 0)
     remove(p);
+  /* sub-agent transcripts live in <id>/ */
+  if (side_path(workspace, id, "", p, sizeof(p)) == 0) {
+    DIR *d = opendir(p);
+    if (d) {
+      struct dirent *de;
+      while ((de = readdir(d)) != NULL) {
+        char f[OS_PATH_MAX];
+        if (strncmp(de->d_name, "sub-", 4) == 0 &&
+            os_path_join(f, sizeof(f), p, de->d_name) == 0)
+          remove(f);
+      }
+      closedir(d);
+      rmdir(p);
+    }
+  }
   char cur[128];
   if (cst_agent_store_get_current(workspace, cur, sizeof(cur)) == 0 &&
       strcmp(cur, id) == 0) {

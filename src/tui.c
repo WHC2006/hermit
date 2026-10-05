@@ -4,6 +4,12 @@
 
 #include "cJSON.h"
 #include "cst_agent.h"
+#include "cst_keymap.h"
+#include "cst_ext.h"
+#include "cst_mcp.h"
+#include "cst_plugins.h"
+#include "cst_skills.h"
+#include "cst_subagent.h"
 #include "cst_perms.h"
 #include "cst_sandbox.h"
 #include "cst_tools.h"
@@ -224,6 +230,14 @@ typedef struct {
   char *md_live;
   size_t md_len;
   size_t md_cap;
+  size_t md_rendered;   /* md_len at the last live_render */
+  char *md_prefix_ansi; /* rendered md_live[0, md_prefix) for long replies */
+  size_t md_prefix;
+  struct timespec md_render_at;
+  int show_thinking; /* /thinking: Thought blocks start expanded */
+  cst_keymap_t km;
+  int leader_pending;
+  struct timespec leader_at;
 
   int log_scroll;
   char inbuf[INPUT_CAP];
@@ -694,7 +708,8 @@ static void tool_arg_summary(const ctl_tool_call_t *call, char *out,
                 {"delete_file", "path"},    {"move_file", "from"},
                 {"list_dir", "path"},       {"glob", "pattern"},
                 {"grep", "pattern"},        {"web_fetch", "url"},
-                {"ask_user", "question"},   {"apply_patch", "patch"}};
+                {"ask_user", "question"},   {"apply_patch", "patch"},
+                {"task", "description"},    {"skill", "name"}};
   out[0] = 0;
   if (!call || out_sz == 0)
     return;
@@ -758,7 +773,110 @@ static void live_end_cleanup(tui_t *t) {
   t->md_live = NULL;
   t->md_len = 0;
   t->md_cap = 0;
+  t->md_rendered = 0;
+  free(t->md_prefix_ansi);
+  t->md_prefix_ansi = NULL;
+  t->md_prefix = 0;
   t->as_live = 0;
+}
+
+#define LIVE_PREFIX_MIN (16 * 1024)
+#define LIVE_RENDER_MS 50
+
+static int is_fence_line(const char *s, size_t n) {
+  size_t i = 0;
+  while (i < n && i < 3 && s[i] == ' ')
+    i++;
+  return i + 3 <= n && ((s[i] == '`' && s[i + 1] == '`' && s[i + 2] == '`') ||
+                        (s[i] == '~' && s[i + 1] == '~' && s[i + 2] == '~'));
+}
+
+/* Scans md[from, n): returns whether it ends inside a code fence, and the
+ * offset just past the last blank line outside any fence (or from). */
+static int md_scan(const char *md, size_t from, size_t n, size_t *stable) {
+  int fence = 0;
+  *stable = from;
+  size_t i = from;
+  while (i < n) {
+    const char *nl = memchr(md + i, '\n', n - i);
+    size_t e = nl ? (size_t)(nl - md) : n;
+    if (!nl)
+      break; /* the last, unfinished line never counts */
+    if (is_fence_line(md + i, e - i))
+      fence = !fence;
+    else if (!fence && e == i)
+      *stable = e + 1;
+    i = e + 1;
+  }
+  if (i < n && is_fence_line(md + i, n - i))
+    fence = !fence;
+  return fence;
+}
+
+static char *md_render_part(const char *md, size_t n, int close_fence) {
+  char *src = malloc(n + 6);
+  if (!src)
+    return NULL;
+  memcpy(src, md, n);
+  size_t sn = n;
+  if (close_fence) {
+    memcpy(src + sn, "\n```\n", 5);
+    sn += 5;
+  }
+  src[sn] = 0;
+  char *ansi = NULL;
+  size_t an = 0;
+  if (md_to_ansi_dyn(src, sn, &ansi, &an) != 0)
+    ansi = NULL;
+  free(src);
+  return ansi;
+}
+
+/* Markdown → ANSI while streaming: unfinished fences are closed for display,
+ * and long replies keep the finished prefix rendered once. Caller locks. */
+static void live_render(tui_t *t) {
+  if (!t->as_live || !t->md_live || t->md_rendered == t->md_len)
+    return;
+  const char *md = t->md_live;
+  size_t n = t->md_len, stable = 0;
+  if (n >= LIVE_PREFIX_MIN) {
+    md_scan(md, t->md_prefix, n, &stable);
+    if (stable > t->md_prefix + 4096) {
+      char *pre = md_render_part(md, stable, 0);
+      if (pre) {
+        free(t->md_prefix_ansi);
+        t->md_prefix_ansi = pre;
+        t->md_prefix = stable;
+      }
+    }
+  }
+  size_t from = t->md_prefix_ansi ? t->md_prefix : 0;
+  size_t dummy;
+  int fence = md_scan(md, from, n, &dummy);
+  char *tail = md_render_part(md + from, n - from, fence);
+  if (!tail)
+    return;
+  free(t->live.render);
+  if (from && t->md_prefix_ansi) {
+    size_t a = strlen(t->md_prefix_ansi), b = strlen(tail);
+    t->live.render = malloc(a + b + 1);
+    if (t->live.render) {
+      memcpy(t->live.render, t->md_prefix_ansi, a);
+      memcpy(t->live.render + a, tail, b + 1);
+    }
+    free(tail);
+  } else {
+    t->live.render = tail;
+  }
+  t->md_rendered = n;
+  clock_gettime(CLOCK_MONOTONIC, &t->md_render_at);
+}
+
+static long ms_since(const struct timespec *a) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (long)(now.tv_sec - a->tv_sec) * 1000 +
+         (long)(now.tv_nsec - a->tv_nsec) / 1000000;
 }
 
 static void live_begin(tui_t *t) {
@@ -788,11 +906,12 @@ static void live_feed(tui_t *t, const char *text, size_t len) {
   memcpy(t->md_live + t->md_len, text, len);
   t->md_len += len;
   t->md_live[t->md_len] = 0;
-  /* During stream show raw markdown; convert on seal. */
+  /* The last render stays on screen until the next throttled live_render;
+   * before the first one the raw text shows. */
   free(t->live.body);
   t->live.body = xstrndup(t->md_live, t->md_len);
-  free(t->live.render);
-  t->live.render = NULL;
+  if (!t->live.render || ms_since(&t->md_render_at) >= LIVE_RENDER_MS)
+    live_render(t);
 }
 
 static void live_seal(tui_t *t) {
@@ -818,7 +937,8 @@ static void collapse_open_think(tui_t *t) {
   block_t *th = &t->hist.items[t->think_idx];
   if (th->kind != BLK_THINK)
     return;
-  th->expanded = 0;
+  if (!t->show_thinking)
+    th->expanded = 0;
   char title[64];
   if (t->think_timing) {
     struct timespec now;
@@ -2176,6 +2296,13 @@ static void draw_home(tui_t *t) {
       tw = w - 2;
     draw_ansi_at(t->logw, box_bot + 3, (w - tw) / 2, tw, tip, CP_MUTED, 0, 0);
   }
+  const char *ext = cst_extensions_report();
+  if (ext[0] && box_bot + 5 < h) {
+    int ew = vis_cols(ext);
+    if (ew > w - 2)
+      ew = w - 2;
+    draw_ansi_at(t->logw, box_bot + 5, (w - ew) / 2, ew, ext, CP_MUTED, 0, 0);
+  }
   int room = h - box_bot;
   draw_completion(t, box_bot, t->in_x - t->log_x, t->in_w, room, 0);
 }
@@ -2279,6 +2406,34 @@ static void draw_side(tui_t *t) {
         draw_ansi_at(s, y++, x, mw, line, pair, 0, 0);
       }
       p = nl ? nl + 1 : p + len;
+    }
+    y++;
+  }
+
+  int mready = 0, mtotal = 0;
+  cst_mcp_counts(&mready, &mtotal);
+  if (mtotal > 0 && y + 2 < bottom) {
+    cst_mcp_info_t mi[CST_MCP_MAX];
+    int n = cst_mcp_info(mi, CST_MCP_MAX);
+    snprintf(line, sizeof(line), "MCP %d/%d", mready, mtotal);
+    draw_ansi_at(s, y++, x, mw, line, CP_SIDE_BRIGHT, 1, 0);
+    for (int i = 0; i < n && y < bottom - 1; i++) {
+      if (mi[i].state == CST_MCP_OFF)
+        continue;
+      int ok = mi[i].state == CST_MCP_READY;
+      int pend = mi[i].state == CST_MCP_STARTING;
+      int dx = x + draw_ansi_at(s, y, x, 2, g_ascii ? "*" : "●",
+                                ok ? CP_SIDE_SUCCESS
+                                   : pend ? CP_SIDE_MUTED : CP_SIDE_PRIMARY,
+                                0, 0);
+      if (ok)
+        snprintf(line, sizeof(line), "%.63s · %d tools", mi[i].name,
+                 mi[i].ntools);
+      else
+        snprintf(line, sizeof(line), "%.63s · %s", mi[i].name,
+                 pend ? "starting" : "failed");
+      draw_ansi_at(s, y++, dx + 1, mw - (dx + 1 - x), line, CP_SIDE_MUTED, 0,
+                   0);
     }
     y++;
   }
@@ -2846,7 +3001,7 @@ static void on_think_delta(const char *text, size_t len, void *ud) {
     if (b) {
       b->kind = BLK_THINK;
       block_set_title(b, "Thinking…");
-      b->expanded = 1;
+      b->expanded = t->show_thinking;
       t->think_idx = t->hist.n - 1;
       t->focus_think_idx = t->think_idx;
       clock_gettime(CLOCK_MONOTONIC, &t->think_t0);
@@ -2907,6 +3062,10 @@ static void on_tool_event(const char *phase, const ctl_tool_call_t *call,
   } else if (strcmp(phase, "run") == 0) {
     snprintf(b->meta, sizeof(b->meta), "running");
     set_status_locked(t, "running tool…");
+  } else if (strcmp(phase, "progress") == 0) {
+    /* sub-agent steps: "explore · grep foo · read_file x" */
+    snprintf(b->meta, sizeof(b->meta), "%s", detail ? detail : "running");
+    set_status_locked(t, detail ? detail : "sub-agent…");
   } else if (strcmp(phase, "denied") == 0) {
     snprintf(b->meta, sizeof(b->meta), "denied");
     block_set_body(b, "denied by user", strlen("denied by user"));
@@ -3674,19 +3833,13 @@ static void cmd_help(tui_t *t, char *arg, int *quit) {
       snprintf(also, sizeof(also), "  (also: %s)", c[i].aliases);
     push_system_line(t, "  %-26s %s%s", name, c[i].desc, also);
   }
-  push_system_line(t, "Keys:");
-  push_system_line(t, "  Enter send · Ctrl+N / Alt+Enter newline · paste keeps "
-                      "newlines");
-  push_system_line(t, "  ←→ Home End Ctrl+A/E move · Ctrl+W/U/K delete word/"
-                      "to start/to end · Delete");
-  push_system_line(t, "  ↑↓ history (or lines) · Tab Build/Plan (completes / "
-                      "and @) · Shift+Tab approval mode");
-  push_system_line(t, "  Ctrl+P command palette · Ctrl+O toggle thought · "
-                      "Ctrl+T tasks · /sidebar");
+  push_system_line(t, "Keys: /keys (or F1) lists every shortcut; Ctrl+X is the "
+                      "leader (Ctrl+X n new session, Ctrl+X m model, ...).");
+  push_system_line(t, "  Enter send · Esc cancel turn · Ctrl+C twice or Ctrl+D "
+                      "quit · Ctrl+P command palette");
   push_system_line(t, "  Mouse: click cards / Thought to expand, wheel scrolls, "
                       "Shift+drag selects · /mouse");
-  push_system_line(t, "  PgUp/PgDn scroll · Esc cancel turn · Ctrl+C twice or "
-                      "Ctrl+D quit");
+  push_system_line(t, "  Rebind in keybinds.json next to settings.json");
   push_system_line(t, "");
 }
 
@@ -4005,15 +4158,11 @@ static void cmd_tools(tui_t *t, char *arg, int *quit) {
       push_system_line(t, "(tool profile → %s)", cst_tool_profile_name(prof));
     } else if ((strcmp(verb, "on") == 0 || strcmp(verb, "off") == 0) &&
                name[0]) {
-      int idx = cst_tool_index(name);
-      if (idx < 0) {
+      if (cst_tool_index(name) < 0) {
         push_system_line(t, "Unknown tool '%s'", name);
         return;
       }
-      if (verb[1] == 'n')
-        cfg->tools_off &= ~(1ULL << idx);
-      else
-        cfg->tools_off |= 1ULL << idx;
+      cst_tool_set_disabled(cfg, name, verb[1] != 'n');
       push_system_line(t, "(%s %s)", name, verb);
     } else {
       push_system_line(t, "Usage: /tools [on NAME | off NAME | default | "
@@ -4030,9 +4179,10 @@ static void cmd_tools(tui_t *t, char *arg, int *quit) {
     int on = cst_tool_active(cfg, d);
     const char *desc = d->desc ? d->desc : "";
     int dl = (int)strcspn(desc, ".\n");
-    push_system_line(t, "  %s %-12s %-5s %.*s", on ? "[x]" : "[ ]", d->name,
-                     (int)d->perm < 6 ? perm_names[d->perm] : "?",
-                     dl > 70 ? 70 : dl, desc);
+    push_system_line(t, "  %s %-12s %-5s %.*s%s%s%s", on ? "[x]" : "[ ]",
+                     d->name, (int)d->perm < 6 ? perm_names[d->perm] : "?",
+                     dl > 70 ? 70 : dl, desc, d->owner ? "  (" : "",
+                     d->owner ? d->owner : "", d->owner ? ")" : "");
   }
 }
 
@@ -4371,12 +4521,278 @@ static void cmd_compact(tui_t *t, char *arg, int *quit) {
   after_session_change(t, "(session compacted)");
 }
 
+static void set_thinking_all(tui_t *t, int on) {
+  for (int i = 0; i < t->hist.n; i++)
+    if (t->hist.items[i].kind == BLK_THINK)
+      t->hist.items[i].expanded = on;
+}
+
+static void cmd_thinking(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  if (arg && strcmp(arg, "on") == 0)
+    t->show_thinking = 1;
+  else if (arg && strcmp(arg, "off") == 0)
+    t->show_thinking = 0;
+  else
+    t->show_thinking = !t->show_thinking;
+  set_thinking_all(t, t->show_thinking);
+  cst_settings_remember_thinking(t->show_thinking);
+  push_system_line(t, "(thinking %s by default)",
+                   t->show_thinking ? "expanded" : "collapsed");
+}
+
+static int run_keys_panel(tui_t *t, int busy, int *quit);
+
+static void cmd_keys(tui_t *t, char *arg, int *quit) {
+  (void)arg;
+  run_keys_panel(t, t->busy, quit);
+}
+
 static void cmd_details(tui_t *t, char *arg, int *quit) {
   (void)arg;
   (void)quit;
   t->details_all = !t->details_all;
   push_system_line(t, "tool details: %s",
                    t->details_all ? "expanded" : "collapsed");
+}
+
+static void cmd_skills(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  const cst_agent_config_t *cfg = cst_agent_config(t->agent);
+  cst_skill_t *v = calloc(CST_SKILLS_MAX, sizeof(*v));
+  if (!v)
+    return;
+  int n = cst_skills_list(cfg->workspace_root, v, CST_SKILLS_MAX);
+  if (arg && strcmp(arg, "reload") == 0) {
+    if (n > 0 && cst_tool_find("skill") == NULL)
+      cst_skills_register_tool();
+    push_system_line(t, "(skills reloaded: %d found)", n);
+  }
+  if (n == 0) {
+    push_system_line(t, "No skills. Add <dir>/SKILL.md (frontmatter name + "
+                        "description) under .agent/skills/ in the workspace "
+                        "or skills/ in the config dir, then /skills reload.");
+    free(v);
+    return;
+  }
+  if (!arg || !arg[0]) {
+    static char items[CST_SKILLS_MAX][128];
+    for (int i = 0; i < n; i++)
+      snprintf(items[i], sizeof(items[i]), "%-20.20s %-9.9s %.90s", v[i].name,
+               v[i].source, v[i].desc);
+    int pick = picker_run(t, "Skills (Enter: /skill NAME …)", items, n, 0);
+    if (pick >= 0) {
+      char line[128];
+      snprintf(line, sizeof(line), "/skill %s ", v[pick].name);
+      input_set(t, line);
+    }
+    free(v);
+    return;
+  }
+  push_system_line(t, "Skills (%d):", n);
+  for (int i = 0; i < n; i++)
+    push_system_line(t, "  %-20s %-10s %.100s", v[i].name, v[i].source,
+                     v[i].desc);
+  free(v);
+}
+
+static void cmd_skill(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  char name[64] = "";
+  if (arg)
+    sscanf(arg, "%63s", name);
+  if (!name[0]) {
+    cmd_skills(t, NULL, quit);
+    return;
+  }
+  const char *task = arg + strlen(name);
+  while (*task == ' ')
+    task++;
+  char *p = cst_skill_prompt(cst_agent_config(t->agent)->workspace_root, name,
+                             task);
+  if (!p) {
+    push_system_line(t, "No skill named '%s' (/skills lists them)", name);
+    return;
+  }
+  free(t->pending_prompt);
+  t->pending_prompt = p;
+}
+
+static const char *mcp_state_name(int st) {
+  switch (st) {
+  case CST_MCP_STARTING:
+    return "starting";
+  case CST_MCP_READY:
+    return "ready";
+  case CST_MCP_FAILED:
+    return "failed";
+  case CST_MCP_EXITED:
+    return "exited";
+  default:
+    return "off";
+  }
+}
+
+static void reload_extensions(tui_t *t) {
+  cst_extensions_unload();
+  char rep[256];
+  cst_extensions_load(cst_agent_config(t->agent), rep, sizeof(rep));
+  push_system_line(t, "(extensions reloaded%s%s)", rep[0] ? ": " : "", rep);
+}
+
+static void cmd_plugins(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  const char *ws = cst_agent_config(t->agent)->workspace_root;
+  if (arg && (strcmp(arg, "trust") == 0 || strcmp(arg, "untrust") == 0)) {
+    int on = arg[0] == 't';
+    if (cst_settings_trust(ws, on) != 0) {
+      push_system_line(t, "(could not save settings)");
+      return;
+    }
+    push_system_line(t, on ? "Workspace trusted: .agent/plugins and "
+                             ".agent/mcp.json will load."
+                           : "Workspace no longer trusted.");
+    reload_extensions(t);
+    return;
+  }
+  if (arg && strcmp(arg, "reload") == 0) {
+    reload_extensions(t);
+    return;
+  }
+  cst_plugin_info_t info[CST_PLUGINS_MAX];
+  int n = cst_plugins_info(info, CST_PLUGINS_MAX);
+  push_system_line(t, "Workspace %s (/plugins %s)",
+                   cst_settings_trusted(ws) ? "trusted" : "not trusted",
+                   cst_settings_trusted(ws) ? "untrust" : "trust");
+  if (n == 0) {
+    push_system_line(t, "No plugins. Add <dir>/plugin.json under "
+                        ".agent/plugins/ (trusted workspaces) or plugins/ in "
+                        "the config dir, then /plugins reload.");
+    return;
+  }
+  for (int i = 0; i < n; i++) {
+    push_system_line(t, "  %-18s %-9s %d tool%s%s%s%s%s", info[i].name,
+                     info[i].source, info[i].ntools,
+                     info[i].ntools == 1 ? "" : "s",
+                     info[i].nmcp ? " · mcp" : "",
+                     info[i].nskills_root ? " · skills" : "",
+                     info[i].error[0] ? " · error: " : "", info[i].error);
+    if (info[i].desc[0])
+      push_system_line(t, "    %.110s", info[i].desc);
+  }
+}
+
+static void cmd_mcp(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  if (arg && (strcmp(arg, "reload") == 0 || strcmp(arg, "restart") == 0)) {
+    reload_extensions(t);
+    return;
+  }
+  cst_mcp_info_t mi[CST_MCP_MAX];
+  int n = cst_mcp_info(mi, CST_MCP_MAX);
+  if (n == 0) {
+    push_system_line(t, "No MCP servers. Add {\"mcpServers\": {\"name\": "
+                        "{\"command\": …, \"args\": […]}}} to mcp.json in "
+                        "the config dir (or .agent/mcp.json in a trusted "
+                        "workspace), then /mcp reload.");
+    return;
+  }
+  push_system_line(t, "MCP servers (%d):", n);
+  for (int i = 0; i < n; i++) {
+    push_system_line(t, "  %-16s %-9s %-14s %s", mi[i].name,
+                     mcp_state_name(mi[i].state), mi[i].source,
+                     mi[i].command);
+    if (mi[i].state == CST_MCP_READY)
+      push_system_line(t, "    %d tool%s as mcp__%s__*", mi[i].ntools,
+                       mi[i].ntools == 1 ? "" : "s", mi[i].name);
+    else if (mi[i].error[0])
+      push_system_line(t, "    %s", mi[i].error);
+  }
+}
+
+static void show_subagent(tui_t *t, const char *pid,
+                          const cst_subagent_rec_t *rec) {
+  const char *ws = cst_agent_config(t->agent)->workspace_root;
+  char path[OS_PATH_MAX];
+  if (cst_subagent_path(ws, pid, rec->file, path, sizeof(path)) != 0)
+    return;
+  cst_session_t *s = cst_session_open(path);
+  if (!s) {
+    push_system_line(t, "(cannot open %s)", path);
+    return;
+  }
+  push_system_line(t, "── %s · %s: %s (%s · %d steps · %d tool calls · %.1f s)",
+                   rec->file, rec->role, rec->desc, rec->status, rec->steps,
+                   rec->tools, rec->ms / 1000.0);
+  int n = cst_session_count(s);
+  const char *final = NULL;
+  for (int i = 0; i < n; i++) {
+    const cst_message_t *m = cst_session_get(s, i);
+    if (!m->content)
+      continue;
+    if (m->role == CST_ROLE_USER && !m->tool_call_id[0]) {
+      push_system_line(t, "  prompt: %.300s", m->content);
+    } else if (m->tool_name[0]) {
+      int lines = 1;
+      for (const char *c = m->content; *c; c++)
+        lines += *c == '\n';
+      push_system_line(t, "  · %s (%d line%s)", m->tool_name, lines,
+                       lines == 1 ? "" : "s");
+    } else if (m->role == CST_ROLE_ASSISTANT && m->content[0] &&
+               !m->tool_calls_json) {
+      final = m->content;
+    }
+  }
+  if (final) {
+    push_system_line(t, "  report:");
+    int shown = 0;
+    for (const char *p = final; *p && shown < 60; shown++) {
+      const char *nl = strchr(p, '\n');
+      int len = nl ? (int)(nl - p) : (int)strlen(p);
+      push_system_line(t, "    %.*s", len > 400 ? 400 : len, p);
+      p = nl ? nl + 1 : p + len;
+    }
+  }
+  push_system_line(t, "  transcript: %s", path);
+  cst_session_close(s);
+}
+
+static void cmd_agents(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  (void)arg;
+  const char *ws = cst_agent_config(t->agent)->workspace_root;
+  cst_agent_role_t *roles = calloc(CST_ROLES_MAX, sizeof(*roles));
+  if (!roles)
+    return;
+  int nr = cst_roles_list(ws, roles, CST_ROLES_MAX);
+  char pid[256];
+  cst_agent_session_id(t->agent, pid, sizeof(pid));
+  static cst_subagent_rec_t recs[64];
+  int nrec = cst_subagent_list(ws, pid, recs, 64);
+  /* one picker: roles insert a prompt prefix, runs open their transcript */
+  static char items[CST_ROLES_MAX + 64][128];
+  int n = 0;
+  for (int i = 0; i < nr; i++)
+    snprintf(items[n++], sizeof(items[0]), "role  %-14.14s %-9.9s %.90s",
+             roles[i].name, roles[i].source, roles[i].desc);
+  for (int i = 0; i < nrec; i++)
+    snprintf(items[n++], sizeof(items[0]), "run   %-7.7s %-10.10s %-9.9s %.80s",
+             recs[i].file, recs[i].role, recs[i].status, recs[i].desc);
+  if (cst_tool_find("task") == NULL)
+    push_system_line(t, "(the task tool is off: --tools minimal)");
+  int pick = picker_run(t, "Agents (Enter: role → ask for it · run → view "
+                           "transcript)",
+                        items, n, 0);
+  if (pick >= 0 && pick < nr) {
+    char line[160];
+    snprintf(line, sizeof(line), "Use the %s agent (task tool) to ",
+             roles[pick].name);
+    input_set(t, line);
+  } else if (pick >= nr) {
+    show_subagent(t, pid, &recs[pick - nr]);
+  }
+  cst_roles_free(roles, nr);
+  free(roles);
 }
 
 static void cmd_quit(tui_t *t, char *arg, int *quit) {
@@ -4424,6 +4840,18 @@ static const slash_cmd_t SLASH[] = {
     {"copy", "", "", "copy the last reply (OSC 52)", 1, cmd_copy},
     {"init", "", "", "have the agent write AGENTS.md", 0, cmd_init},
     {"details", "", "", "expand/collapse all tool output", 1, cmd_details},
+    {"thinking", "", "[on|off]", "show Thought blocks expanded or collapsed",
+     1, cmd_thinking},
+    {"keys", "shortcuts", "", "keyboard shortcuts (keybinds.json)", 1,
+     cmd_keys},
+    {"skills", "", "[reload|list]", "list skills (SKILL.md)", 0, cmd_skills},
+    {"plugins", "", "[trust|untrust|reload]", "plugins and workspace trust", 0,
+     cmd_plugins},
+    {"mcp", "", "[reload]", "MCP servers and their state", 0, cmd_mcp},
+    {"agents", "", "", "sub-agent roles and this session's runs", 0,
+     cmd_agents},
+    {"skill", "", "<name> [task]", "run a task with a skill loaded", 0,
+     cmd_skill},
     {"quit", "q exit", "", "quit", 1, cmd_quit},
 };
 
@@ -4948,48 +5376,59 @@ static void toggle_plan(tui_t *t) {
   draw_input(t);
 }
 
-/* Ctrl+P: every slash command plus a few key actions, filterable. */
+static int run_action(tui_t *t, int action, int busy);
+static int run_keys_panel(tui_t *t, int busy, int *quit);
+static void insert_newline(tui_t *t);
+
+/* Keys bound to the action whose slash command is "/name", or "". */
+static void slash_binding(const tui_t *t, const char *name, char *buf,
+                          size_t n) {
+  buf[0] = 0;
+  for (int a = 1; a < CST_KA_COUNT; a++) {
+    const cst_key_action_info_t *in = cst_key_action_info(a);
+    if (in && in->slash && strcmp(in->slash + 1, name) == 0) {
+      cst_keymap_describe(&t->km, a, buf, n);
+      return;
+    }
+  }
+}
+
+/* Ctrl+P: every slash command plus key-only actions, filterable. */
 static int run_palette(tui_t *t, int busy, int *quit) {
-  enum { PAL_MODE = -1, PAL_APPROVAL = -2, PAL_THOUGHT = -3 };
-  static const struct {
-    int id;
-    const char *label;
-  } extra[] = {
-      {PAL_MODE, "Switch Build / Plan mode          tab"},
-      {PAL_APPROVAL, "Cycle approval ask/auto/yolo      shift+tab"},
-      {PAL_THOUGHT, "Toggle the last thought           ctrl+o"},
-  };
+  static const int extra[] = {CST_KA_MODE,           CST_KA_APPROVAL,
+                              CST_KA_TOGGLE_THOUGHT, CST_KA_TOGGLE_TOOL,
+                              CST_KA_TODO,           CST_KA_KEYS};
   int ne = (int)(sizeof(extra) / sizeof(extra[0]));
   int nc;
   const slash_cmd_t *tab = slash_table(&nc);
   static char items[96][128];
   int map[96];
   int n = 0;
+  char keys[64];
   for (int i = 0; i < ne && n < 96; i++, n++) {
-    snprintf(items[n], sizeof(items[n]), "%s", extra[i].label);
-    map[n] = extra[i].id;
+    const cst_key_action_info_t *in = cst_key_action_info(extra[i]);
+    cst_keymap_describe(&t->km, extra[i], keys, sizeof(keys));
+    char d[64];
+    snprintf(d, sizeof(d), "%c%s", toupper((unsigned char)in->desc[0]),
+             in->desc + 1);
+    snprintf(items[n], sizeof(items[n]), "%-44s %s", d, keys);
+    map[n] = -1 - extra[i];
   }
   for (int i = 0; i < nc && n < 96; i++, n++) {
-    snprintf(items[n], sizeof(items[n]), "/%-12s %.100s", tab[i].name,
-             tab[i].desc);
+    slash_binding(t, tab[i].name, keys, sizeof(keys));
+    char d[64];
+    snprintf(d, sizeof(d), "/%-12s %.30s", tab[i].name, tab[i].desc);
+    snprintf(items[n], sizeof(items[n]), "%-44s %s", d, keys);
     map[n] = i;
   }
   int pick = picker_run(t, "Commands", items, n, -1);
   if (pick < 0)
     return 0;
-  switch (map[pick]) {
-  case PAL_MODE:
-    toggle_plan(t);
-    return 0;
-  case PAL_APPROVAL:
-    set_approval(t, (approval_mode(t) + 1) % 3);
-    redraw_all(t);
-    return 0;
-  case PAL_THOUGHT:
-    toggle_think(t);
-    return 0;
-  default:
-    break;
+  if (map[pick] < 0) {
+    int rc = run_action(t, -1 - map[pick], busy);
+    if (rc == -2)
+      *quit = 1;
+    return rc;
   }
   const slash_cmd_t *c = &tab[map[pick]];
   char line[64];
@@ -5007,6 +5446,290 @@ static int run_palette(tui_t *t, int busy, int *quit) {
   }
   char *p = xstrdup(line);
   return p ? start_turn(t, p) : 0;
+}
+
+/* --- key bindings ---------------------------------------------------------- */
+
+/* Runs "/cmd" the way the palette does; -2 means quit. */
+static int run_slash_line(tui_t *t, const char *line, int busy) {
+  if (busy) {
+    int quit = 0;
+    handle_slash(t, line, &quit);
+    redraw_all(t);
+    return quit ? -2 : 0;
+  }
+  char *p = xstrdup(line);
+  return p ? start_turn(t, p) : 0;
+}
+
+static void scroll_log(tui_t *t, int delta) {
+  t->log_scroll += delta;
+  if (t->log_scroll < 0)
+    t->log_scroll = 0;
+  draw_log(t);
+}
+
+static int run_action(tui_t *t, int action, int busy) {
+  int quit = 0;
+  switch (action) {
+  case CST_KA_PALETTE:
+    return run_palette(t, busy, &quit) == -2 || quit ? -2 : 0;
+  case CST_KA_KEYS:
+    return run_keys_panel(t, busy, &quit) == -2 || quit ? -2 : 0;
+  case CST_KA_MODE:
+    toggle_plan(t);
+    return 0;
+  case CST_KA_APPROVAL: {
+    set_approval(t, (approval_mode(t) + 1) % 3);
+    char label[64], msg[160];
+    approval_label(t, label, sizeof(label));
+    snprintf(msg, sizeof(msg), "approval: %s", label);
+    set_status(t, msg);
+    redraw_all(t);
+    return 0;
+  }
+  case CST_KA_NEWLINE:
+    insert_newline(t);
+    return 0;
+  case CST_KA_REDRAW:
+    clearok(curscr, TRUE);
+    redraw_all(t);
+    return 0;
+  case CST_KA_QUIT:
+    return -2;
+  case CST_KA_TOGGLE_TOOL:
+    toggle_last_tool(t);
+    return 0;
+  case CST_KA_TOGGLE_THOUGHT:
+    toggle_think(t);
+    return 0;
+  case CST_KA_TODO:
+    t->show_todo = !t->show_todo;
+    layout(t);
+    wtimeout(t->input, 80);
+    redraw_all(t);
+    return 0;
+  case CST_KA_SCROLL_UP:
+    scroll_log(t, t->rows / 2);
+    return 0;
+  case CST_KA_SCROLL_DOWN:
+    scroll_log(t, -(t->rows / 2));
+    return 0;
+  case CST_KA_LINE_UP:
+    scroll_log(t, 1);
+    return 0;
+  case CST_KA_LINE_DOWN:
+    scroll_log(t, -1);
+    return 0;
+  case CST_KA_TOP:
+    scroll_log(t, 1 << 28); /* clamped by draw_log */
+    return 0;
+  case CST_KA_BOTTOM:
+    t->log_scroll = 0;
+    draw_log(t);
+    return 0;
+  default: {
+    const cst_key_action_info_t *in = cst_key_action_info(action);
+    if (in && in->slash)
+      return run_slash_line(t, in->slash, busy);
+    return 0;
+  }
+  }
+}
+
+/* Leader pressed: show what can follow it. */
+static void leader_hint(tui_t *t) {
+  char msg[sizeof(t->status_msg)], k[32];
+  size_t o = (size_t)snprintf(msg, sizeof(msg), "%s ›",
+                              cst_key_name(t->km.leader, k, sizeof(k)));
+  for (int i = 0; i < t->km.n && o + 1 < sizeof(msg); i++) {
+    const cst_binding_t *b = &t->km.b[i];
+    if (b->nkeys != 2 || b->keys[0] != t->km.leader)
+      continue;
+    const cst_key_action_info_t *in = cst_key_action_info(b->action);
+    int w = snprintf(msg + o, sizeof(msg) - o, " %s %s",
+                     cst_key_name(b->keys[1], k, sizeof(k)), in->name);
+    if (w < 0 || (size_t)w >= sizeof(msg) - o)
+      break;
+    o += (size_t)w;
+  }
+  set_status(t, msg);
+  draw_status(t);
+}
+
+/* 1 = handled, 0 = not bound (fall through to editing keys), -2 = quit. */
+static int key_dispatch(tui_t *t, int code, int busy) {
+  if (code <= 0)
+    return 0;
+  if (t->leader_pending && since_ms(&t->leader_at) > 3000)
+    t->leader_pending = 0;
+  int action = 0;
+  if (t->leader_pending) {
+    int seq[2] = {t->km.leader, code};
+    t->leader_pending = 0;
+    status_idle(t);
+    if (code == 27) {
+      draw_status(t);
+      return 1;
+    }
+    if (cst_keymap_lookup(&t->km, seq, 2, &action) == CST_KM_MATCH)
+      return run_action(t, action, busy) == -2 ? -2 : 1;
+    char a[32], b[32], msg[96];
+    snprintf(msg, sizeof(msg), "no shortcut for %s %s",
+             cst_key_name(seq[0], a, sizeof(a)),
+             cst_key_name(code, b, sizeof(b)));
+    set_status(t, msg);
+    draw_status(t);
+    return 1;
+  }
+  /* Reserved: Enter, Ctrl+C, Ctrl+D, Esc; plain typing. */
+  if (code == 13 || code == 10 || code == 3 || code == 4 || code == 27)
+    return 0;
+  if (code >= 32 && code < CST_KEY_SPECIAL && code != 127)
+    return 0;
+  /* Completion popup keys win over bindings. */
+  if (code == 9 && (t->comp_n > 0 || wants_completion(t)))
+    return 0;
+  if (t->comp_n > 0 &&
+      (code == CST_K_BTAB || code == CST_K_UP || code == CST_K_DOWN))
+    return 0;
+  int seq[1] = {code};
+  int r = cst_keymap_lookup(&t->km, seq, 1, &action);
+  if (r == CST_KM_MATCH)
+    return run_action(t, action, busy) == -2 ? -2 : 1;
+  if (r == CST_KM_PREFIX) {
+    t->leader_pending = 1;
+    clock_gettime(CLOCK_MONOTONIC, &t->leader_at);
+    leader_hint(t);
+    return 1;
+  }
+  return 0;
+}
+
+/* /keys and F1: every action with its keys; picking one runs it. */
+static int run_keys_panel(tui_t *t, int busy, int *quit) {
+  static char items[CST_KA_COUNT + 16][128];
+  int map[CST_KA_COUNT + 16];
+  int n = 0;
+  static const char *const GROUPS[] = {"General", "View", "Session", "Model",
+                                       "Agents"};
+  for (size_t g = 0; g < sizeof(GROUPS) / sizeof(GROUPS[0]); g++) {
+    for (int a = 1; a < CST_KA_COUNT; a++) {
+      const cst_key_action_info_t *in = cst_key_action_info(a);
+      if (!in || strcmp(in->group, GROUPS[g]) != 0)
+        continue;
+      char keys[64];
+      cst_keymap_describe(&t->km, a, keys, sizeof(keys));
+      int user = 0;
+      for (int i = 0; i < t->km.n; i++)
+        if (t->km.b[i].action == a && t->km.b[i].user)
+          user = 1;
+      snprintf(items[n], sizeof(items[n]), "%-8s %-36s %s%s", in->group,
+               in->desc, keys[0] ? keys : "(unbound)", user ? "  *" : "");
+      map[n++] = a;
+    }
+  }
+  static const char *const FIXED[] = {
+      "Edit     send                                 enter",
+      "Edit     cancel the turn / close popups       esc",
+      "Edit     clear input, twice to quit           ctrl+c",
+      "Edit     quit on an empty prompt              ctrl+d",
+      "Edit     move by char / word / line           ← → alt+b alt+f ctrl+a ctrl+e",
+      "Edit     delete word / to start / to end      ctrl+w ctrl+u ctrl+k",
+      "Edit     prompt history                       ↑ ↓",
+  };
+  for (size_t i = 0; i < sizeof(FIXED) / sizeof(FIXED[0]); i++) {
+    snprintf(items[n], sizeof(items[n]), "%s", FIXED[i]);
+    map[n++] = 0;
+  }
+  char conf[512];
+  if (cst_keymap_conflicts(&t->km, conf, sizeof(conf)) > 0)
+    push_system_line(t, "Key conflicts (the first binding wins):\n%s", conf);
+  int pick = picker_run(t, "Keys  (* = keybinds.json)", items, n, -1);
+  if (pick < 0 || map[pick] == 0)
+    return 0;
+  int rc = run_action(t, map[pick], busy);
+  if (rc == -2)
+    *quit = 1;
+  return rc;
+}
+
+#ifdef NCURSES_VERSION
+static int g_k_alt_up, g_k_alt_down, g_k_ctrl_home, g_k_ctrl_end,
+    g_k_ctrl_up, g_k_ctrl_down;
+
+static int ext_key(const char *cap) {
+  char *s = tigetstr(cap);
+  if (!s || s == (char *)-1)
+    return 0;
+  int k = key_defined(s);
+  return k > 0 ? k : 0;
+}
+#endif
+
+static void keys_init(void) {
+#ifdef NCURSES_VERSION
+  g_k_alt_up = ext_key("kUP3");
+  g_k_alt_down = ext_key("kDN3");
+  g_k_ctrl_home = ext_key("kHOM5");
+  g_k_ctrl_end = ext_key("kEND5");
+  g_k_ctrl_up = ext_key("kUP5");
+  g_k_ctrl_down = ext_key("kDN5");
+#endif
+}
+
+/* ncurses event → cst_keymap code (0 for events that are not keys). */
+static int tui_key_code(int rc, wint_t wch) {
+  if (rc != KEY_CODE_YES)
+    return (int)wch;
+  int k = (int)wch;
+  switch (k) {
+  case KEY_UP:
+    return CST_K_UP;
+  case KEY_DOWN:
+    return CST_K_DOWN;
+  case KEY_LEFT:
+    return CST_K_LEFT;
+  case KEY_RIGHT:
+    return CST_K_RIGHT;
+  case KEY_HOME:
+    return CST_K_HOME;
+  case KEY_END:
+    return CST_K_END;
+  case KEY_PPAGE:
+    return CST_K_PGUP;
+  case KEY_NPAGE:
+    return CST_K_PGDN;
+  case KEY_BTAB:
+    return CST_K_BTAB;
+  case KEY_DC:
+    return CST_K_DEL;
+  case KEY_IC:
+    return CST_K_INS;
+  case KEY_ENTER:
+    return 13;
+  case KEY_BACKSPACE:
+    return 127;
+  default:
+    break;
+  }
+  if (k >= KEY_F(1) && k <= KEY_F(12))
+    return CST_K_F1 + (k - KEY_F(1));
+#ifdef NCURSES_VERSION
+  if (k && k == g_k_alt_up)
+    return CST_K_ALT_UP;
+  if (k && k == g_k_alt_down)
+    return CST_K_ALT_DOWN;
+  if (k && k == g_k_ctrl_home)
+    return CST_K_CTRL_HOME;
+  if (k && k == g_k_ctrl_end)
+    return CST_K_CTRL_END;
+  if (k && k == g_k_ctrl_up)
+    return CST_K_CTRL_UP;
+  if (k && k == g_k_ctrl_down)
+    return CST_K_CTRL_DOWN;
+#endif
+  return 0;
 }
 
 /* --- modal key loops ------------------------------------------------------ */
@@ -5228,6 +5951,14 @@ int cst_tui_run(cst_agent_t *agent) {
   t.hist_browse = -1;
   t.show_todo = 1;
   t.show_side = 1;
+  {
+    cst_settings_t st;
+    cst_settings_load(&st);
+    t.show_thinking = st.show_thinking;
+  }
+  keys_init();
+  char key_err[256] = "";
+  cst_keymap_load(&t.km, key_err, sizeof(key_err));
   t.mouse_on = 1;
   {
     int sk = cst_sandbox_probe();
@@ -5249,6 +5980,8 @@ int cst_tui_run(cst_agent_t *agent) {
   t.need_layout = 0;
   reload_hist_from_session(&t);
   status_idle(&t);
+  if (key_err[0])
+    set_status(&t, key_err);
   redraw_all(&t);
   wtimeout(t.input, 80);
 
@@ -5300,6 +6033,22 @@ int cst_tui_run(cst_agent_t *agent) {
       wtimeout(t.input, 80);
       dirty = 1;
     }
+    if (busy) {
+      tui_lock(&t);
+      if (t.as_live && t.md_rendered != t.md_len &&
+          ms_since(&t.md_render_at) >= LIVE_RENDER_MS) {
+        live_render(&t);
+        dirty = 1;
+      }
+      if (t.think_timing && t.think_idx >= 0 && t.think_idx < t.hist.n) {
+        char title[64];
+        snprintf(title, sizeof(title), "Thinking… %.1fs",
+                 (double)ms_since(&t.think_t0) / 1000.0);
+        block_set_title(&t.hist.items[t.think_idx], title);
+        dirty = 1;
+      }
+      tui_unlock(&t);
+    }
     if (dirty)
       redraw_all(&t);
     if (busy) {
@@ -5337,6 +6086,63 @@ int cst_tui_run(cst_agent_t *agent) {
     int rc = wget_wch(t.input, &wch);
     if (rc == ERR)
       continue;
+
+    if (!t.in_paste &&
+        !(rc == KEY_CODE_YES &&
+          (wch == KEY_PASTE_BEGIN || wch == KEY_PASTE_END ||
+           wch == KEY_RESIZE || wch == KEY_MOUSE))) {
+      int code = tui_key_code(rc, wch);
+      wint_t nx = 0;
+      int nrc = ERR;
+      if (code == 27 && !t.leader_pending) {
+        /* Alt+key arrives as Esc followed by the key */
+        wtimeout(t.input, 30);
+        nrc = wget_wch(t.input, &nx);
+        wtimeout(t.input, 80);
+        if (nrc != ERR) {
+          int c2 = tui_key_code(nrc, nx);
+          if (c2 == 10)
+            c2 = 13;
+          code = c2 == CST_K_UP     ? CST_K_ALT_UP
+                 : c2 == CST_K_DOWN ? CST_K_ALT_DOWN
+                 : c2 > 0           ? (c2 | CST_KEY_ALT)
+                                    : 0;
+        }
+      }
+      int kd = key_dispatch(&t, code, busy);
+      if (kd == -2)
+        goto out;
+      if (kd == 1) {
+        draw_input(&t);
+        continue;
+      }
+      if (nrc == OK) {
+        if (nx == L'b')
+          t.cur = word_left(&t, t.cur), draw_input(&t);
+        else if (nx == L'f')
+          t.cur = word_right(&t, t.cur), draw_input(&t);
+        else if (nx == 127 || nx == 8) {
+          input_erase(&t, word_left(&t, t.cur), t.cur);
+          layout_maybe_grow_input(&t);
+        }
+        continue;
+      }
+      if (nrc == KEY_CODE_YES)
+        continue;
+      if (code == 27) {
+        if (t.comp_n > 0) {
+          t.comp_off = 1;
+          t.comp_n = 0;
+          draw_log(&t);
+        } else if (busy) {
+          request_cancel_ui(&t);
+        } else if (t.in_len) {
+          input_clear(&t);
+          layout_maybe_grow_input(&t);
+        }
+        continue;
+      }
+    }
 
     if (rc == KEY_CODE_YES) {
       if (wch == KEY_PASTE_BEGIN) {
@@ -5376,16 +6182,6 @@ int cst_tui_run(cst_agent_t *agent) {
         continue;
       }
       switch (wch) {
-      case KEY_PPAGE:
-        t.log_scroll += t.rows / 2;
-        draw_log(&t);
-        continue;
-      case KEY_NPAGE:
-        t.log_scroll -= t.rows / 2;
-        if (t.log_scroll < 0)
-          t.log_scroll = 0;
-        draw_log(&t);
-        continue;
       case KEY_HOME:
         if (t.in_len) {
           t.cur = line_start(&t, t.cur);
@@ -5457,14 +6253,6 @@ int cst_tui_run(cst_agent_t *agent) {
           t.comp_sel = (t.comp_sel + t.comp_n - 1) % t.comp_n;
           draw_log(&t);
           draw_input(&t);
-        } else {
-          set_approval(&t, (approval_mode(&t) + 1) % 3);
-          char label[64];
-          approval_label(&t, label, sizeof(label));
-          char msg[160];
-          snprintf(msg, sizeof(msg), "approval: %s", label);
-          set_status(&t, msg);
-          redraw_all(&t);
         }
         continue;
       case KEY_ENTER:
@@ -5519,38 +6307,6 @@ int cst_tui_run(cst_agent_t *agent) {
       continue;
     }
 
-    if (wch == 27) {
-      /* Alt+key arrives as Esc followed by the key */
-      wint_t nx = 0;
-      wtimeout(t.input, 30);
-      int r2 = wget_wch(t.input, &nx);
-      wtimeout(t.input, 80);
-      if (r2 == OK) {
-        if (nx == 13 || nx == 10)
-          insert_newline(&t);
-        else if (nx == L'b')
-          t.cur = word_left(&t, t.cur), draw_input(&t);
-        else if (nx == L'f')
-          t.cur = word_right(&t, t.cur), draw_input(&t);
-        else if (nx == 127 || nx == 8) {
-          input_erase(&t, word_left(&t, t.cur), t.cur);
-          layout_maybe_grow_input(&t);
-        }
-        continue;
-      }
-      if (t.comp_n > 0) {
-        t.comp_off = 1;
-        t.comp_n = 0;
-        draw_log(&t);
-      } else if (busy) {
-        request_cancel_ui(&t);
-      } else if (t.in_len) {
-        input_clear(&t);
-        layout_maybe_grow_input(&t);
-      }
-      continue;
-    }
-
     switch (wch) {
     case 1: /* Ctrl+A */
       t.cur = line_start(&t, t.cur);
@@ -5582,28 +6338,6 @@ int cst_tui_run(cst_agent_t *agent) {
       input_erase(&t, word_left(&t, t.cur), t.cur);
       after_edit(&t);
       continue;
-    case 14: /* Ctrl+N */
-      insert_newline(&t);
-      continue;
-    case 15: /* Ctrl+O */
-      toggle_think(&t);
-      continue;
-    case 16: { /* Ctrl+P */
-      int quit = 0;
-      if (run_palette(&t, busy, &quit) == -2 || quit)
-        goto out;
-      continue;
-    }
-    case 20: /* Ctrl+T */
-      t.show_todo = !t.show_todo;
-      layout(&t);
-      wtimeout(t.input, 80);
-      redraw_all(&t);
-      continue;
-    case 12: /* Ctrl+L */
-      clearok(curscr, TRUE);
-      redraw_all(&t);
-      continue;
     case 26: /* Ctrl+Z is not job control in raw mode */
       continue;
     case L'\t':
@@ -5615,8 +6349,6 @@ int cst_tui_run(cst_agent_t *agent) {
         update_completion(&t);
         draw_log(&t);
         draw_input(&t);
-      } else {
-        toggle_plan(&t);
       }
       continue;
     case 127:

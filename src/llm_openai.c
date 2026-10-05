@@ -9,6 +9,7 @@
 #include "os_compat.h"
 
 #include <curl/curl.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -477,9 +478,9 @@ static void sse_reset(sse_t *s) {
 
 /* --- record / replay ----------------------------------------------------- */
 
-static int g_trace_seq;
+static atomic_int g_trace_seq;
 
-void cst_llm_trace_reset(void) { g_trace_seq = 0; }
+void cst_llm_trace_reset(void) { atomic_store(&g_trace_seq, 0); }
 
 static void trace_path(const char *dir, int seq, const char *ext, char *out,
                        size_t n) {
@@ -575,7 +576,7 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
     return -1;
   }
 
-  int seq = g_trace_seq++;
+  int seq = atomic_fetch_add(&g_trace_seq, 1);
   const char *rec_dir = getenv("CST_RECORD_SSE");
   const char *rep_dir = getenv("CST_REPLAY_SSE");
   if (rec_dir && rec_dir[0]) {

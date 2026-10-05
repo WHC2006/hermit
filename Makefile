@@ -57,6 +57,9 @@ CORE_SRC = \
 	src/os_compat.c \
 	src/sandbox.c \
 	src/sandbox_exec.c \
+	src/keymap.c \
+	src/skills.c \
+	src/extensions.c src/plugins.c src/mcp.c src/subagent.c \
 	src/session.c \
 	src/tools/tools.c \
 	src/tools/patch.c \
@@ -99,7 +102,13 @@ TESTS = \
 	tests/test_undo \
 	tests/test_config \
 	tests/test_models \
-	tests/test_sandbox
+	tests/test_sandbox \
+	tests/test_keymap \
+	tests/test_shell_compact \
+	tests/test_skills \
+	tests/test_plugins \
+	tests/test_mcp \
+	tests/test_subagent
 
 TEST_LIBS = -lm $(CURL_LIBS) $(PTHREAD_LIBS)
 
