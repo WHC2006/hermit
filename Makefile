@@ -56,6 +56,7 @@ CORE_SRC = \
 	src/ctl_parse.c \
 	src/os_compat.c \
 	src/sandbox.c \
+	src/sandbox_exec.c \
 	src/session.c \
 	src/tools/tools.c \
 	src/tools/patch.c \
@@ -96,7 +97,9 @@ TESTS = \
 	tests/test_tools_fs \
 	tests/test_registry \
 	tests/test_undo \
-	tests/test_config
+	tests/test_config \
+	tests/test_models \
+	tests/test_sandbox
 
 TEST_LIBS = -lm $(CURL_LIBS) $(PTHREAD_LIBS)
 

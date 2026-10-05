@@ -10,6 +10,7 @@
 
 #include "cJSON.h"
 #include "cst_agent.h"
+#include "cst_sandbox.h"
 #include "cst_util.h"
 #include "os_compat.h"
 #include "tools_internal.h"
@@ -288,6 +289,12 @@ int cst_tool_write_file(const char *workspace_root, const ctl_tool_call_t *call,
 
 int cst_tool_run_shell(const char *workspace_root, const ctl_tool_call_t *call,
                        cst_tool_result_t *r) {
+  return cst_tool_run_shell_ex(workspace_root, call, r, 0);
+}
+
+int cst_tool_run_shell_ex(const char *workspace_root,
+                          const ctl_tool_call_t *call, cst_tool_result_t *r,
+                          int sandboxed) {
   const char *cmd = tool_arg(call, "cmd");
   if (!cmd)
     cmd = tool_arg(call, "command");
@@ -299,7 +306,10 @@ int cst_tool_run_shell(const char *workspace_root, const ctl_tool_call_t *call,
     return tool_set_result(r, "error: bad workspace", 1);
 
   os_run_result_t rr = {0};
-  if (os_run_shell_c(root_real, cmd, SHELL_OUT_MAX, &rr) != 0) {
+  int rc = sandboxed
+               ? cst_sandbox_run_shell(root_real, cmd, SHELL_OUT_MAX, &rr)
+               : os_run_shell_c(root_real, cmd, SHELL_OUT_MAX, &rr);
+  if (rc != 0) {
     os_run_result_free(&rr);
     return tool_set_result(r, "error: shell exec failed", 1);
   }

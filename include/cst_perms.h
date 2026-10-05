@@ -23,6 +23,9 @@ int cst_perms_reset(cst_perms_t *p);
 char *cst_perms_describe(const cst_perms_t *p);
 /* Reasonable prefix rule for a command ("" when it should not have one). */
 void cst_perms_suggest_prefix(const char *cmd, char *out, size_t out_sz);
+/* 1 when every segment of cmd (split on | || && ;) is a read-only command
+ * from a fixed whitelist, with no output redirection or substitution. */
+int cst_shell_is_safe(const char *cmd);
 
 #ifdef __cplusplus
 }

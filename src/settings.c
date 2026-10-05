@@ -40,6 +40,8 @@ int cst_settings_load(cst_settings_t *s) {
            cJSON_GetObjectItemCaseSensitive(root, "provider"));
   copy_str(s->effort, sizeof(s->effort),
            cJSON_GetObjectItemCaseSensitive(root, "effort"));
+  copy_str(s->approval, sizeof(s->approval),
+           cJSON_GetObjectItemCaseSensitive(root, "approval"));
   const cJSON *models = cJSON_GetObjectItemCaseSensitive(root, "models");
   const cJSON *m;
   cJSON_ArrayForEach(m, models) {
@@ -69,6 +71,8 @@ int cst_settings_save(const cst_settings_t *s) {
     cJSON_AddStringToObject(root, "provider", s->provider);
   if (s->effort[0])
     cJSON_AddStringToObject(root, "effort", s->effort);
+  if (s->approval[0])
+    cJSON_AddStringToObject(root, "approval", s->approval);
   cJSON *models = cJSON_AddObjectToObject(root, "models");
   for (int i = 0; i < s->nmodels; i++)
     cJSON_AddStringToObject(models, s->models[i].provider, s->models[i].model);
@@ -91,6 +95,22 @@ int cst_settings_save(const cst_settings_t *s) {
   }
   cJSON_free(text);
   return rc;
+}
+
+static const char *const APPROVAL_NAMES[] = {"ask", "auto", "yolo"};
+
+const char *cst_approval_name(int a) {
+  return a >= 0 && a <= CST_APPROVAL_YOLO ? APPROVAL_NAMES[a] : "auto";
+}
+
+int cst_approval_parse(const char *s, int *out) {
+  for (int i = 0; s && i <= CST_APPROVAL_YOLO; i++) {
+    if (strcmp(s, APPROVAL_NAMES[i]) == 0) {
+      *out = i;
+      return 0;
+    }
+  }
+  return -1;
 }
 
 const char *cst_settings_model(const cst_settings_t *s, const char *provider) {
@@ -117,5 +137,12 @@ int cst_settings_remember(const cst_agent_config_t *cfg) {
   snprintf(s.models[i].provider, sizeof(s.models[i].provider), "%s",
            cfg->provider);
   snprintf(s.models[i].model, sizeof(s.models[i].model), "%s", cfg->model);
+  return cst_settings_save(&s);
+}
+
+int cst_settings_remember_approval(int approval) {
+  cst_settings_t s;
+  cst_settings_load(&s);
+  snprintf(s.approval, sizeof(s.approval), "%s", cst_approval_name(approval));
   return cst_settings_save(&s);
 }

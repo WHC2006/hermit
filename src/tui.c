@@ -5,8 +5,10 @@
 #include "cJSON.h"
 #include "cst_agent.h"
 #include "cst_perms.h"
+#include "cst_sandbox.h"
 #include "cst_tools.h"
 #include "cst_util.h"
+#include "cst_version.h"
 #include "os_compat.h"
 #include "sashidown.h"
 
@@ -142,7 +144,22 @@ enum {
   /* OpenCode-style structured diff (bg distinguishes add/del/context) */
   CP_DIFF_ADD,
   CP_DIFF_DEL,
-  CP_DIFF_CTX
+  CP_DIFF_CTX,
+  /* raised surfaces: input box / user message, sidebar */
+  CP_BOX,
+  CP_BOX_MUTED,
+  CP_BOX_ACCENT,
+  CP_BOX_PRIMARY,
+  CP_BOX_BRIGHT,
+  CP_SIDE,
+  CP_SIDE_MUTED,
+  CP_SIDE_BRIGHT,
+  CP_SIDE_SUCCESS,
+  CP_SIDE_PRIMARY,
+  CP_ACCENT,  /* blue on panel */
+  CP_BRIGHT,  /* near-white on panel */
+  CP_LOGO_DIM,
+  CP_SEL      /* selected list row */
 };
 
 typedef enum {
@@ -151,7 +168,8 @@ typedef enum {
   BLK_THINK,
   BLK_TOOL,
   BLK_STATUS,
-  BLK_SYSTEM
+  BLK_SYSTEM,
+  BLK_FOOTER /* "▣ Build · model · 4.7s" after a turn */
 } block_kind_t;
 
 typedef struct {
@@ -183,9 +201,22 @@ typedef struct {
   WINDOW *todow;
   WINDOW *status;
   WINDOW *input;
+  WINDOW *side;
   int rows, cols;
   int input_rows; /* 1..INPUT_MAX_ROWS */
   int todo_rows;
+  int home;       /* empty transcript: centered start screen */
+  int show_side;  /* /sidebar */
+  int side_w;
+  int in_x, in_y, in_w, in_h; /* input box, screen coords */
+  int log_x, log_y;           /* logw origin, screen coords */
+  int *row_blk;               /* logw row → hist block (-1 none) */
+  int row_blk_cap;
+  int cmd_x0, cmd_x1;         /* "ctrl+p commands" in the status row */
+  int mouse_on;
+  const char *tip;
+  const char *sandbox_name;   /* "landlock" / "seatbelt" / "rules" */
+  char where[300];            /* ~/path:branch */
 
   blocks_t hist; /* sealed blocks */
   block_t live;  /* streaming assistant (kind set when as_live) */
@@ -246,6 +277,7 @@ typedef struct {
   char perm_detail[512];
   char *perm_preview;
   char perm_prefix[128];
+  int perm_sandbox; /* asking to rerun a blocked command outside the sandbox */
   int perm_scroll;
 
   /* ask_user handshake (worker → main). */
@@ -388,8 +420,15 @@ static void theme_init(void) {
   short err = COLOR_RED;
   short assist = COLOR_CYAN;
   short text = COLOR_WHITE;
+  short box = COLOR_BLACK, side = COLOR_BLACK;
+  short accent = COLOR_BLUE, bright = COLOR_WHITE, logo_dim = COLOR_CYAN;
 
   if (COLORS >= 256) {
+    box = 235;
+    side = 234;
+    accent = 75;
+    bright = 255;
+    logo_dim = 242;
     /* Prefer xterm-256 slots so we don't bleach the 8 ANSI base colors.
      * panel #121212→233, primary #fab283→216, muted #808080→244 */
     primary = 216;
@@ -408,6 +447,9 @@ static void theme_init(void) {
       init_color(114, 400, 750, 450);
       init_color(167, 850, 320, 320);
       init_color(74, 350, 700, 750);
+      init_color(235, 118, 118, 118); /* #1e1e1e raised box */
+      init_color(234, 90, 90, 90);    /* #171717 sidebar */
+      init_color(75, 361, 612, 961);  /* #5c9cf5 accent */
     }
   } else if (can_change_color() && COLORS >= 8) {
     init_color(COLOR_BLACK, 70, 70, 70);    /* panel #121212 */
@@ -457,6 +499,35 @@ static void theme_init(void) {
     init_pair(CP_DIFF_DEL, COLOR_RED, COLOR_BLACK);
     init_pair(CP_DIFF_CTX, COLOR_WHITE, COLOR_BLACK);
   }
+  if (COLORS < 256) {
+    box = side = panel;
+    accent = COLORS >= 8 && !can_change_color() ? COLOR_BLUE : assist;
+  }
+  init_pair(CP_BOX, text, box);
+  init_pair(CP_BOX_MUTED, muted, box);
+  init_pair(CP_BOX_ACCENT, accent, box);
+  init_pair(CP_BOX_PRIMARY, primary, box);
+  init_pair(CP_BOX_BRIGHT, bright, box);
+  init_pair(CP_SIDE, text, side);
+  init_pair(CP_SIDE_MUTED, muted, side);
+  init_pair(CP_SIDE_BRIGHT, bright, side);
+  init_pair(CP_SIDE_SUCCESS, success, side);
+  init_pair(CP_SIDE_PRIMARY, primary, side);
+  init_pair(CP_ACCENT, accent, panel);
+  init_pair(CP_BRIGHT, bright, panel);
+  init_pair(CP_LOGO_DIM, logo_dim, panel);
+  init_pair(CP_SEL, panel, accent);
+}
+
+/* Blank the window into the virtual screen before deleting it: refreshing
+ * stdscr doesn't reliably cover the cells a deleted window leaves behind. */
+static void drop_win(WINDOW **w) {
+  if (*w) {
+    werase(*w);
+    wnoutrefresh(*w);
+    delwin(*w);
+  }
+  *w = NULL;
 }
 
 static void theme_paint_root(void) {
@@ -670,14 +741,13 @@ static void set_status(tui_t *t, const char *msg) {
   tui_unlock(t);
 }
 
+/* Empty status_msg means "show ~/path:branch" in the status row. */
 static void status_idle(tui_t *t) {
   if (t->queue_n > 0)
     snprintf(t->status_msg, sizeof(t->status_msg),
-             "ready · %d queued · empty Enter sends the next one", t->queue_n);
+             "%d queued · empty Enter sends the next one", t->queue_n);
   else
-    snprintf(t->status_msg, sizeof(t->status_msg),
-             "ready · / commands · @ files · Tab thought · PgUp scroll · "
-             "Ctrl+C twice quits");
+    t->status_msg[0] = 0;
 }
 
 /* --- live assistant ------------------------------------------------------- */
@@ -758,9 +828,9 @@ static void collapse_open_think(tui_t *t) {
     if (sec < 0)
       sec = 0;
     if (sec < 1.0)
-      snprintf(title, sizeof(title), "Thought · %.1fs", sec);
+      snprintf(title, sizeof(title), "Thought: %dms", (int)(sec * 1000));
     else
-      snprintf(title, sizeof(title), "Thought · %.1fs", sec);
+      snprintf(title, sizeof(title), "Thought: %.1fs", sec);
     t->think_timing = 0;
   } else {
     snprintf(title, sizeof(title), "Thought");
@@ -895,6 +965,16 @@ static void sgr_apply(sty_t *st, int code) {
   case 95:
     st->pair = CP_SGR_MAGENTA;
     break;
+  case 34:
+  case 94:
+    st->pair = CP_ACCENT;
+    break;
+  case 90:
+    st->pair = CP_MUTED;
+    break;
+  case 97:
+    st->pair = CP_BRIGHT;
+    break;
   case 39:
     st->pair = 0;
     break;
@@ -954,6 +1034,11 @@ static wchar_t ascii_glyph(wchar_t wc) {
     return L'x';
   case 0x25cb: /* ○ */
     return L'o';
+  case 0x25cf: /* ● */
+  case 0x2022: /* • */
+    return L'*';
+  case 0x25a3: /* ▣ */
+    return L'#';
   default:
     return g_utf8 ? wc : L'?';
   }
@@ -982,8 +1067,13 @@ typedef struct {
   int pair;   /* base color pair for whole line (0 = default) */
   int bold;
   int dim;
-  int indent; /* leading columns already accounted in text */
+  int indent; /* columns left blank before text */
+  int fill;   /* pair painted across the whole row (0 = none) */
+  int bar;    /* pair for a "┃" in column 0 (0 = none) */
+  int blk;    /* hist block index, -1 for live / none */
 } dline_t;
+
+static int g_dl_blk = -1; /* block being flattened, stamped into dline_t */
 
 typedef struct {
   dline_t *lines;
@@ -1017,7 +1107,19 @@ static int dlines_push(dlines_t *dl, const char *text, int pair, int bold,
   L->bold = bold;
   L->dim = dim;
   L->indent = 0;
+  L->fill = 0;
+  L->bar = 0;
+  L->blk = g_dl_blk;
   return 0;
+}
+
+/* Raised row: bar in column 0, the rest painted with `fill`. */
+static void dlines_push_box(dlines_t *dl, const char *text, int pair,
+                            int fill, int bar) {
+  if (dlines_push(dl, text, pair, 0, 0) == 0) {
+    dl->lines[dl->n - 1].fill = fill;
+    dl->lines[dl->n - 1].bar = bar;
+  }
 }
 
 static void push_wrapped(dlines_t *dl, const char *prefix, const char *body,
@@ -1392,48 +1494,43 @@ static void push_diff_or_body(dlines_t *dl, const char *body, int width,
 
 static void block_to_lines(const block_t *b, int width, int details_all,
                            dlines_t *dl) {
-  char prefix[128];
   char head[512];
 
   switch (b->kind) {
-  case BLK_USER:
-    snprintf(prefix, sizeof(prefix), "┃ ");
-    dlines_push(dl, "┃ You", CP_PRIMARY, 1, 0);
-    push_wrapped(dl, prefix, b->body ? b->body : "", width, CP_PRIMARY, 0, 0,
-                 0);
+  case BLK_USER: {
+    int n0 = dl->n;
+    dlines_push_box(dl, "", CP_BOX, CP_BOX, CP_BOX_ACCENT);
+    push_wrapped(dl, "  ", b->body ? b->body : "", width - 1, CP_BOX, 0, 0, 0);
+    for (int i = n0 + 1; i < dl->n; i++) {
+      dl->lines[i].fill = CP_BOX;
+      dl->lines[i].bar = CP_BOX_ACCENT;
+    }
+    dlines_push_box(dl, "", CP_BOX, CP_BOX, CP_BOX_ACCENT);
     dlines_push(dl, "", 0, 0, 0);
     break;
+  }
 
   case BLK_ASSISTANT: {
-    dlines_push(dl, "┃ Assistant", CP_ASSIST, 1, 0);
     const char *src = b->render ? b->render : (b->body ? b->body : "");
-    push_wrapped(dl, "┃ ", src, width, CP_ASSIST, 0, 0, 1);
+    push_wrapped(dl, "", src, width, CP_PANEL, 0, 0, 1);
     dlines_push(dl, "", 0, 0, 0);
     break;
   }
 
   case BLK_THINK:
-    if (b->expanded) {
-      snprintf(head, sizeof(head), "▼ %s", b->title ? b->title : "Thought");
-      dlines_push(dl, head, CP_MUTED, 0, 1);
+    snprintf(head, sizeof(head), "%s %s", b->expanded ? "-" : "+",
+             b->title ? b->title : "Thought");
+    dlines_push(dl, head, CP_PRIMARY, 0, 0);
+    if (b->expanded)
       push_wrapped(dl, "  ", b->body ? b->body : "", width, CP_MUTED, 0, 1, 0);
-    } else {
-      /* One-liner: title + truncated body hint */
-      const char *body = b->body ? b->body : "";
-      size_t bl = strlen(body);
-      while (bl > 0 && (body[bl - 1] == '\n' || body[bl - 1] == ' '))
-        bl--;
-      char one[200];
-      size_t take = bl > 60 ? 60 : bl;
-      /* skip to first non-space for preview */
-      size_t off = 0;
-      while (off < take && (body[off] == ' ' || body[off] == '\n'))
-        off++;
-      snprintf(one, sizeof(one), "▶ %s  %.*s%s",
-               b->title ? b->title : "Thought", (int)(take > off ? take - off : 0),
-               body + off, bl > 60 ? "…" : "");
-      dlines_push(dl, one, CP_MUTED, 0, 1);
-    }
+    dlines_push(dl, "", 0, 0, 0);
+    break;
+
+  case BLK_FOOTER:
+    snprintf(head, sizeof(head), "\033[34m%s\033[0m %s",
+             g_ascii ? "#" : "▣", b->body ? b->body : "");
+    dlines_push(dl, head, CP_MUTED, 0, 0);
+    dlines_push(dl, "", 0, 0, 0);
     break;
 
   case BLK_TOOL: {
@@ -1504,23 +1601,43 @@ static void block_to_lines(const block_t *b, int width, int details_all,
     snprintf(head, sizeof(head), "%s%s%s", b->title ? b->title : "",
              (b->title && b->body && b->body[0]) ? " " : "",
              b->body ? b->body : "");
-    dlines_push(dl, head, CP_MUTED, 0, 1);
+    push_wrapped(dl, "", head, width, CP_MUTED, 0, 1, 0);
     break;
   }
+}
+
+/* Non-box lines sit two columns right of the user-message bar. */
+#define LOG_INDENT 2
+
+static void block_to_lines_indented(const block_t *b, int width,
+                                    int details_all, dlines_t *dl) {
+  int n0 = dl->n;
+  if (b->kind == BLK_USER) {
+    block_to_lines(b, width, details_all, dl);
+    return;
+  }
+  block_to_lines(b, width - LOG_INDENT, details_all, dl);
+  for (int i = n0; i < dl->n; i++)
+    if (!dl->lines[i].fill)
+      dl->lines[i].indent = LOG_INDENT;
 }
 
 static void build_display(tui_t *t, dlines_t *dl, int width) {
   dlines_free(dl);
   dl->lines = NULL;
   dl->n = dl->cap = 0;
-  for (int i = 0; i < t->hist.n; i++)
-    block_to_lines(&t->hist.items[i], width, t->details_all, dl);
+  for (int i = 0; i < t->hist.n; i++) {
+    g_dl_blk = i;
+    block_to_lines_indented(&t->hist.items[i], width, t->details_all, dl);
+  }
+  g_dl_blk = -1;
   if (t->as_live)
-    block_to_lines(&t->live, width, t->details_all, dl);
+    block_to_lines_indented(&t->live, width, t->details_all, dl);
 }
 
-static void draw_ansi_line(WINDOW *win, int y, int maxw, const char *s,
-                           int base_pair, int base_bold, int base_dim) {
+/* Draws s at (y, x0) within maxw columns; returns the columns used. */
+static int draw_ansi_at(WINDOW *win, int y, int x0, int maxw, const char *s,
+                        int base_pair, int base_bold, int base_dim) {
   sty_t sty = {0};
   sty.pair = base_pair;
   if (base_bold)
@@ -1553,10 +1670,16 @@ static void draw_ansi_line(WINDOW *win, int y, int maxw, const char *s,
       attrs |= COLOR_PAIR(sty.pair);
     else if (base_pair && HAS_COLOR())
       attrs |= COLOR_PAIR(base_pair);
-    put_wc(win, y, col, wc, attrs);
+    put_wc(win, y, x0 + col, wc, attrs);
     col += cw;
     i += eaten;
   }
+  return col;
+}
+
+static void draw_ansi_line(WINDOW *win, int y, int maxw, const char *s,
+                           int base_pair, int base_bold, int base_dim) {
+  draw_ansi_at(win, y, 0, maxw, s, base_pair, base_bold, base_dim);
 }
 
 static double since_ms(const struct timespec *t0) {
@@ -1566,65 +1689,208 @@ static double since_ms(const struct timespec *t0) {
          (double)(now.tv_nsec - t0->tv_nsec) / 1e6;
 }
 
-static void draw_header(tui_t *t) {
-  if (!t->header)
+static const char *dot_sep(void) { return g_ascii ? " - " : " · "; }
+
+/* Branch from the nearest .git/HEAD at or above dir (worktree files too). */
+static void git_branch(const char *dir, char *out, size_t sz) {
+  out[0] = 0;
+  char d[OS_PATH_MAX], p[OS_PATH_MAX + 64], line[OS_PATH_MAX];
+  snprintf(d, sizeof(d), "%s", dir);
+  FILE *f = NULL;
+  for (int depth = 0; depth < 64 && d[0]; depth++) {
+    snprintf(p, sizeof(p), "%s/.git/HEAD", d);
+    if ((f = fopen(p, "r")) != NULL)
+      break;
+    snprintf(p, sizeof(p), "%s/.git", d);
+    FILE *g = fopen(p, "r");
+    if (g) {
+      int ok = fgets(line, sizeof(line), g) && strncmp(line, "gitdir: ", 8) == 0;
+      fclose(g);
+      if (ok) {
+        line[strcspn(line, "\r\n")] = 0;
+        int n = line[8] == '/'
+                    ? snprintf(p, sizeof(p), "%s/HEAD", line + 8)
+                    : snprintf(p, sizeof(p), "%s/%s/HEAD", d, line + 8);
+        if (n > 0 && (size_t)n < sizeof(p))
+          f = fopen(p, "r");
+        break;
+      }
+    }
+    char *slash = strrchr(d, '/');
+    if (!slash || slash == d)
+      break;
+    *slash = 0;
+  }
+  if (!f)
     return;
-  const cst_agent_config_t *cfg = cst_agent_config(t->agent);
-  werase(t->header);
-  if (HAS_COLOR())
-    wbkgd(t->header, COLOR_PAIR(CP_HEADER));
-  if (!cfg) {
-    wrefresh(t->header);
-    return;
+  if (fgets(line, sizeof(line), f)) {
+    line[strcspn(line, "\r\n")] = 0;
+    const char *ref = strncmp(line, "ref: refs/heads/", 16) == 0 ? line + 16
+                                                                : line;
+    size_t n = ref == line ? 7 : strlen(ref);
+    if (n >= sz)
+      n = sz - 1;
+    memcpy(out, ref, n);
+    out[n] = 0;
   }
-  char line[640], right[96] = "";
-  const char *dot = g_ascii ? " | " : " · ";
-  long win = cst_model_context_tokens(cfg->model);
-  long used = cst_agent_last_prompt_tokens(t->agent);
-  int pct = win > 0 ? (int)(used * 100 / win) : 0;
-  const char *pc = pct >= 80 ? "\033[31m" : pct >= 60 ? "\033[33m" : "";
-  const char *eff = cst_effort_wire(cfg->provider, cfg->model, cfg->effort)
-                        ? cfg->effort
-                        : NULL;
-  int k = snprintf(line, sizeof(line),
-                   " CST-Agent%s%s/%s%s%s%s%s%sctx %s%d%%\033[39m", dot,
-                   cfg->provider, cfg->model, eff ? dot : "", eff ? eff : "",
-                   dot, cst_protocol_name(cfg->protocol), dot, pc, pct);
-  if (k > 0 && (size_t)k < sizeof(line) && t->title[0])
-    k += snprintf(line + k, sizeof(line) - (size_t)k, "%s%.40s", dot, t->title);
-  if (k > 0 && (size_t)k < sizeof(line) && cfg->auto_approve)
-    snprintf(line + k, sizeof(line) - (size_t)k, "%s\033[31;1mYOLO\033[0m", dot);
-  if (t->busy) {
-    static const char *const uni[] = {"⠋", "⠙", "⠹", "⠸", "⠼",
-                                      "⠴", "⠦", "⠧", "⠇", "⠏"};
-    static const char *const asc[] = {"|", "/", "-", "\\"};
-    const char *f = g_ascii ? asc[t->spin % 4] : uni[t->spin % 10];
-    snprintf(right, sizeof(right), "%s working %.0fs ", f,
-             since_ms(&t->turn_t0) / 1000.0);
-  }
-  int rw = utf8_cols(right, strlen(right));
-  draw_ansi_line(t->header, 0, t->cols - rw - 1, line, CP_HEADER, 1, 0);
-  if (rw) {
-    if (HAS_COLOR())
-      wattron(t->header, COLOR_PAIR(CP_PRIMARY));
-    mvwaddstr(t->header, 0, t->cols - rw - 1, right);
-    if (HAS_COLOR())
-      wattroff(t->header, COLOR_PAIR(CP_PRIMARY));
-  }
-  wrefresh(t->header);
+  fclose(f);
 }
 
+static void where_label(const char *ws, char *out, size_t sz) {
+  const char *home = getenv("HOME");
+  size_t hl = home ? strlen(home) : 0;
+  char br[128];
+  git_branch(ws, br, sizeof(br));
+  int tilde = hl > 1 && strncmp(ws, home, hl) == 0 && (ws[hl] == '/' || !ws[hl]);
+  int n = snprintf(out, sz, "%s%s%s%s", tilde ? "~" : "", tilde ? ws + hl : ws,
+                   br[0] ? ":" : "", br);
+  if (n < 0)
+    out[0] = 0;
+}
+
+/* Display columns of s, ignoring escape sequences. */
+static int vis_cols(const char *s) {
+  int cols = 0;
+  size_t n = strlen(s), i = 0;
+  while (i < n) {
+    size_t sk = ansi_skip(s + i, n - i);
+    if (sk) {
+      i += sk;
+      continue;
+    }
+    wchar_t wc;
+    size_t eaten;
+    utf8_decode(s + i, n - i, &wc, &eaten);
+    cols += utf8_width(wc);
+    i += eaten;
+  }
+  return cols;
+}
+
+static const char *spinner_frame(const tui_t *t) {
+  static const char *const uni[] = {"⠋", "⠙", "⠹", "⠸", "⠼",
+                                    "⠴", "⠦", "⠧", "⠇", "⠏"};
+  static const char *const asc[] = {"|", "/", "-", "\\"};
+  return g_ascii ? asc[t->spin % 4] : uni[t->spin % 10];
+}
+
+static void fmt_tokens(long n, char *out, size_t sz) {
+  if (n >= 1000000)
+    snprintf(out, sz, "%.1fM", (double)n / 1e6);
+  else if (n >= 1000)
+    snprintf(out, sz, "%.1fK", (double)n / 1e3);
+  else
+    snprintf(out, sz, "%ld", n);
+}
+
+static int ctx_percent(const tui_t *t, long *used) {
+  const cst_agent_config_t *cfg = cst_agent_config(t->agent);
+  long win = cfg ? cst_model_context_tokens(cfg->model) : 0;
+  *used = cst_agent_last_prompt_tokens(t->agent);
+  return win > 0 ? (int)(*used * 100 / win) : 0;
+}
+
+static int approval_mode(const tui_t *t) {
+  const cst_agent_config_t *cfg = cst_agent_config(t->agent);
+  if (!cfg)
+    return CST_APPROVAL_ASK;
+  return cfg->auto_approve ? CST_APPROVAL_YOLO : cfg->approval;
+}
+
+static void approval_label(const tui_t *t, char *out, size_t sz) {
+  int a = approval_mode(t);
+  if (a == CST_APPROVAL_YOLO)
+    snprintf(out, sz, "YOLO");
+  else if (a == CST_APPROVAL_AUTO)
+    snprintf(out, sz, "auto%s%s", dot_sep(), t->sandbox_name);
+  else
+    snprintf(out, sz, "ask");
+}
+
+/* Bottom row: where/status on the left, context + palette hint on the right. */
 static void draw_status(tui_t *t) {
   if (!t->status)
     return;
   werase(t->status);
   if (HAS_COLOR())
-    wbkgd(t->status, COLOR_PAIR(CP_STATUS));
-  const char *msg = t->status_msg[0] ? t->status_msg : "ready";
-  char line[600];
-  snprintf(line, sizeof(line), " %s", msg);
-  draw_ansi_line(t->status, 0, t->cols - 1, line, CP_STATUS, 0, 0);
+    wbkgd(t->status, COLOR_PAIR(CP_PANEL));
+  int w = getmaxx(t->status);
+  int sx = getbegx(t->status);
+  char right[160];
+  int rw;
+  t->cmd_x0 = t->cmd_x1 = -1;
+  if (t->home) {
+    snprintf(right, sizeof(right), "%s", CST_VERSION);
+    rw = utf8_cols(right, strlen(right));
+    draw_ansi_at(t->status, 0, w - rw, rw, right, CP_MUTED, 0, 0);
+  } else {
+    long used;
+    int pct = ctx_percent(t, &used);
+    char tok[32];
+    fmt_tokens(used, tok, sizeof(tok));
+    snprintf(right, sizeof(right), "%s (%d%%)%s\033[97mctrl+p\033[39m commands",
+             tok, pct, dot_sep());
+    rw = vis_cols(right);
+    if (rw > w)
+      rw = w;
+    draw_ansi_at(t->status, 0, w - rw, rw, right,
+                 pct >= 80 ? CP_ERROR : CP_MUTED, 0, 0);
+    t->cmd_x1 = sx + w - 1;
+    t->cmd_x0 = t->cmd_x1 - (int)strlen("ctrl+p commands") + 1;
+  }
+  int lw = w - rw - 2;
+  if (lw < 1)
+    return (void)wrefresh(t->status);
+  if (t->busy) {
+    char line[600];
+    snprintf(line, sizeof(line), "\033[33m%s\033[39m %s", spinner_frame(t),
+             t->status_msg[0] ? t->status_msg : "working");
+    draw_ansi_at(t->status, 0, 0, lw, line, CP_MUTED, 0, 0);
+  } else if (t->status_msg[0]) {
+    draw_ansi_at(t->status, 0, 0, lw, t->status_msg, CP_MUTED, 0, 0);
+  } else {
+    draw_ansi_at(t->status, 0, 0, lw, t->where, CP_MUTED, 0, 0);
+  }
   wrefresh(t->status);
+}
+
+/* "Build · model provider · effort" on the input box's last row. */
+static void draw_mode_line(tui_t *t, WINDOW *w, int y, int maxw) {
+  const cst_agent_config_t *cfg = cst_agent_config(t->agent);
+  if (!cfg)
+    return;
+  const char *eff = cst_effort_wire(cfg->provider, cfg->model, cfg->effort)
+                        ? cfg->effort
+                        : NULL;
+  char right[160];
+  int rpair = CP_BOX_MUTED;
+  if (t->busy) {
+    snprintf(right, sizeof(right), "%s %.0fs  esc interrupt", spinner_frame(t),
+             since_ms(&t->turn_t0) / 1000.0);
+    rpair = CP_BOX_PRIMARY;
+  } else {
+    approval_label(t, right, sizeof(right));
+    if (approval_mode(t) == CST_APPROVAL_YOLO)
+      rpair = CP_BOX_PRIMARY;
+  }
+  int rw = utf8_cols(right, strlen(right));
+  int x = 2, room = maxw - x - rw - 2;
+  if (room < 8) {
+    rw = 0;
+    room = maxw - x - 1;
+  }
+  x += draw_ansi_at(w, y, x, room, cfg->plan_mode ? "Plan" : "Build",
+                    cfg->plan_mode ? CP_BOX_PRIMARY : CP_BOX_ACCENT, 1, 0);
+  x += draw_ansi_at(w, y, x, room - x + 2, dot_sep(), CP_BOX_MUTED, 0, 0);
+  x += draw_ansi_at(w, y, x, room - x + 2, cfg->model, CP_BOX_BRIGHT, 0, 0);
+  x += draw_ansi_at(w, y, x, room - x + 2, " ", CP_BOX, 0, 0);
+  x += draw_ansi_at(w, y, x, room - x + 2, cfg->provider, CP_BOX_MUTED, 0, 0);
+  if (eff) {
+    x += draw_ansi_at(w, y, x, room - x + 2, dot_sep(), CP_BOX_MUTED, 0, 0);
+    draw_ansi_at(w, y, x, room - x + 2, eff, CP_BOX_PRIMARY, 0, 0);
+  }
+  if (rw)
+    draw_ansi_at(w, y, maxw - rw - 2, rw, right, rpair, 0, 0);
 }
 
 /* Visual position of every byte offset: soft wrap at the window edge plus
@@ -1632,11 +1898,14 @@ static void draw_status(tui_t *t) {
  * returns the row count; cursor row/col are reported for t->cur. */
 typedef void (*input_cell_fn)(void *ud, int row, int col, wchar_t wc, int cw);
 
+#define IN_COL 2 /* text column inside the input box (bar at 0) */
+
 static int input_layout(const tui_t *t, input_cell_fn fn, void *ud,
                         int *cur_row, int *cur_col) {
-  int row = 0, col = 3, right = t->cols - 1;
+  int row = 0, col = IN_COL;
+  int right = (t->in_w > 0 ? t->in_w : t->cols) - 2;
   *cur_row = 0;
-  *cur_col = 3;
+  *cur_col = IN_COL;
   size_t i = 0;
   while (i < t->in_len) {
     if (i == t->cur) {
@@ -1645,7 +1914,7 @@ static int input_layout(const tui_t *t, input_cell_fn fn, void *ud,
     }
     if (t->inbuf[i] == '\n') {
       row++;
-      col = 3;
+      col = IN_COL;
       i++;
       continue;
     }
@@ -1655,9 +1924,9 @@ static int input_layout(const tui_t *t, input_cell_fn fn, void *ud,
     if (wc == L'\t')
       wc = L' ';
     int cw = utf8_width(wc);
-    if (col + cw > right && col > 3) {
+    if (col + cw > right && col > IN_COL) {
       row++;
-      col = 3;
+      col = IN_COL;
     }
     if (fn)
       fn(ud, row, col, wc, cw);
@@ -1667,7 +1936,7 @@ static int input_layout(const tui_t *t, input_cell_fn fn, void *ud,
   if (t->cur >= t->in_len) {
     if (col >= right) {
       row++;
-      col = 3;
+      col = IN_COL;
     }
     *cur_row = row;
     *cur_col = col;
@@ -1678,6 +1947,7 @@ static int input_layout(const tui_t *t, input_cell_fn fn, void *ud,
 typedef struct {
   WINDOW *win;
   int top, h, attrs;
+  int row0; /* window row of the first visible input line */
 } input_draw_t;
 
 static void input_draw_cell(void *ud, int row, int col, wchar_t wc, int cw) {
@@ -1685,79 +1955,78 @@ static void input_draw_cell(void *ud, int row, int col, wchar_t wc, int cw) {
   input_draw_t *d = ud;
   if (row < d->top || row >= d->top + d->h)
     return;
-  put_wc(d->win, row - d->top, col, wc, d->attrs);
+  put_wc(d->win, d->row0 + row - d->top, col, wc, d->attrs);
 }
 
 static void draw_input(tui_t *t) {
   if (!t->input)
     return;
-  werase(t->input);
+  WINDOW *w = t->input;
   if (HAS_COLOR())
-    wbkgd(t->input, COLOR_PAIR(CP_INPUT));
+    wbkgd(w, COLOR_PAIR(CP_BOX));
+  werase(w);
+  int bh, bw;
+  getmaxyx(w, bh, bw);
   int h = t->input_rows > 0 ? t->input_rows : 1;
+  int pad = (bh - h - 1) / 2; /* rows above the text */
+  if (pad < 0)
+    pad = 0;
+  int bar = HAS_COLOR() ? (int)COLOR_PAIR(CP_BOX_ACCENT) : 0;
+  for (int r = 0; r < bh; r++)
+    put_wc(w, r, 0, L'┃', bar);
+  draw_mode_line(t, w, pad + h, bw);
   int cr, cc;
   input_layout(t, NULL, NULL, &cr, &cc);
   int top = cr >= h ? cr - h + 1 : 0;
-  for (int r = 0; r < h; r++)
-    mvwaddstr(t->input, r, 0,
-              r + top == 0 ? (t->busy ? (g_ascii ? " * " : " … ") : " > ")
-                           : "   ");
   if (top > 0)
-    mvwaddstr(t->input, 0, 0, g_ascii ? " ^ " : " ↑ ");
+    put_wc(w, pad, 1, g_ascii ? L'^' : L'↑',
+           HAS_COLOR() ? (int)COLOR_PAIR(CP_BOX_MUTED) : 0);
   if (t->in_len == 0) {
     const char *hint =
-        t->busy ? "working… Enter queues a message · Esc cancels"
-                : "Ask anything · / commands · @ files · Ctrl+N newline";
-    int attrs = A_DIM | (HAS_COLOR() ? (int)COLOR_PAIR(CP_MUTED) : 0);
-    wattron(t->input, attrs);
-    if (g_ascii)
-      hint = t->busy ? "working... Enter queues a message - Esc cancels"
-                     : "Ask anything - / commands - @ files - Ctrl+N newline";
-    size_t fit = utf8_fit_cols(hint, strlen(hint), t->cols - 5);
-    mvwaddnstr(t->input, 0, 3, hint, (int)fit);
-    wattroff(t->input, attrs);
-    wmove(t->input, 0, 3);
-    wrefresh(t->input);
+        t->busy ? "Enter queues a message"
+                : (g_ascii ? "Ask anything... \"Fix a TODO in this repo\""
+                           : "Ask anything… \"Fix a TODO in this repo\"");
+    draw_ansi_at(w, pad, IN_COL, bw - IN_COL - 1, hint, CP_BOX_MUTED, 0, 0);
+    wmove(w, pad, IN_COL);
+    wrefresh(w);
     return;
   }
-  input_draw_t d = {t->input, top, h,
-                    HAS_COLOR() ? (int)COLOR_PAIR(CP_INPUT) : 0};
+  input_draw_t d = {w, top, h, HAS_COLOR() ? (int)COLOR_PAIR(CP_BOX) : 0, pad};
   input_layout(t, input_draw_cell, &d, &cr, &cc);
-  if (cc >= t->cols)
-    cc = t->cols - 1;
-  wmove(t->input, cr - top, cc);
-  wrefresh(t->input);
+  if (cc >= bw)
+    cc = bw - 1;
+  wmove(w, pad + cr - top, cc);
+  wrefresh(w);
 }
 
-/* Popup rows at the bottom of the transcript, just above the input. */
-static void draw_completion(tui_t *t, int h, int w) {
+/* Popup of up to `room` rows at logw (y, x): growing upward from y when
+ * up, else downward. Rows are recorded for mouse picks. */
+static int g_comp_y0 = -1, g_comp_x0, g_comp_w;
+
+static void draw_completion(tui_t *t, int y, int x, int bw, int room, int up) {
   t->comp_drawn = t->comp_n;
-  if (t->comp_n <= 0 || h < 2)
+  g_comp_y0 = -1;
+  if (t->comp_n <= 0 || room < 1 || bw < 4)
     return;
-  int n = t->comp_n < h - 1 ? t->comp_n : h - 1;
-  int bw = w - 2 < 90 ? w - 2 : 90;
+  int n = t->comp_n < room ? t->comp_n : room;
+  int y0 = up ? y - n + 1 : y;
+  g_comp_y0 = t->log_y + y0;
+  g_comp_x0 = t->log_x + x;
+  g_comp_w = bw;
   for (int i = 0; i < n; i++) {
-    int y = h - n + i;
     const comp_item_t *c = &t->comp[i];
-    char line[420];
-    snprintf(line, sizeof(line), " %-22s %s", c->text, c->desc);
     int sel = i == t->comp_sel;
-    wmove(t->logw, y, 1);
-    for (int x = 0; x < bw; x++)
-      waddch(t->logw, ' ' | (sel ? A_REVERSE : 0) |
-                          (HAS_COLOR() ? COLOR_PAIR(CP_HEADER) : 0));
-    if (sel)
-      wattron(t->logw, A_REVERSE);
-    size_t fit = utf8_fit_cols(line, strlen(line), bw);
-    char cut[420];
-    snprintf(cut, sizeof(cut), "%.*s", (int)fit, line);
-    if (HAS_COLOR())
-      wattron(t->logw, COLOR_PAIR(sel ? CP_PRIMARY : CP_HEADER));
-    mvwaddstr(t->logw, y, 1, cut);
-    if (HAS_COLOR())
-      wattroff(t->logw, COLOR_PAIR(sel ? CP_PRIMARY : CP_HEADER));
-    if (sel)
-      wattroff(t->logw, A_REVERSE);
+    int attrs = HAS_COLOR() ? (int)COLOR_PAIR(sel ? CP_SEL : CP_BOX)
+                            : (sel ? A_REVERSE : 0);
+    for (int k = 0; k < bw; k++)
+      put_wc(t->logw, y0 + i, x + k, L' ', attrs);
+    char line[420];
+    snprintf(line, sizeof(line), "%-22s ", c->text);
+    int used = draw_ansi_at(t->logw, y0 + i, x + 1, bw - 2, line,
+                            sel ? CP_SEL : CP_BOX_BRIGHT, sel, 0);
+    if (bw - 2 - used > 0)
+      draw_ansi_at(t->logw, y0 + i, x + 1 + used, bw - 2 - used, c->desc,
+                   sel ? CP_SEL : CP_BOX_MUTED, 0, 0);
   }
 }
 
@@ -1790,7 +2059,7 @@ static void draw_todo(tui_t *t) {
   snprintf(head, sizeof(head), g_ascii ? " Tasks %d/%d done  (Ctrl+T hides)"
                                        : " Tasks %d/%d done  · Ctrl+T hides",
            total - open, total);
-  draw_ansi_line(t->todow, 0, t->cols - 1, head, CP_PRIMARY, 1, 0);
+  draw_ansi_line(t->todow, 0, getmaxx(t->todow) - 1, head, CP_PRIMARY, 1, 0);
   int row = 1, skipped = 0;
   int room = t->todo_rows - 1;
   /* keep the first unfinished item visible */
@@ -1824,7 +2093,7 @@ static void draw_todo(tui_t *t) {
       char line[400];
       if (row == room && total - idx > 0) {
         snprintf(line, sizeof(line), "   … %d more", total - idx + 1);
-        draw_ansi_line(t->todow, row, t->cols - 1, line, CP_MUTED, 0, 1);
+        draw_ansi_line(t->todow, row, getmaxx(t->todow) - 1, line, CP_MUTED, 0, 1);
         break;
       }
       const char *txt = p + 3;
@@ -1832,7 +2101,7 @@ static void draw_todo(tui_t *t) {
         txt++;
       snprintf(line, sizeof(line), "  %s %.*s", mark, (int)(p + len - txt),
                txt);
-      draw_ansi_line(t->todow, row++, t->cols - 1, line, pair, 0, dim);
+      draw_ansi_line(t->todow, row++, getmaxx(t->todow) - 1, line, pair, 0, dim);
     } else if (len >= 3) {
       skipped++;
     }
@@ -1840,6 +2109,207 @@ static void draw_todo(tui_t *t) {
   }
   (void)skipped;
   wrefresh(t->todow);
+}
+
+/* --- start screen ---------------------------------------------------------- */
+
+/* 3-row block font for "cstagent"; each glyph is 4 columns wide. */
+static const char *const LOGO[8][3] = {
+    {"█▀▀▀", "█   ", "▀▀▀▀"}, /* c */
+    {"█▀▀▀", "▀▀▀█", "▀▀▀▀"}, /* s */
+    {"▀█▀▀", " █  ", " ▀▀▀"}, /* t */
+    {"█▀▀█", "█▀▀█", "▀  ▀"}, /* a */
+    {"█▀▀▀", "█ ▀█", "▀▀▀▀"}, /* g */
+    {"█▀▀▀", "█▀▀ ", "▀▀▀▀"}, /* e */
+    {"█▀▀▄", "█  █", "▀  ▀"}, /* n */
+    {"▀█▀▀", " █  ", " ▀▀▀"}, /* t */
+};
+#define LOGO_W (8 * 5 - 1)
+#define LOGO_H 3
+
+static const char *const TIPS[] = {
+    "Tab switches between Build and Plan (read-only) mode",
+    "Shift+Tab cycles approval: ask, auto, yolo",
+    "Ctrl+P opens the command palette",
+    "Type @ to mention a file in your message",
+    "/effort sets reasoning effort: low, medium, high, max",
+    "/model lists the models your API key can use",
+    "/undo reverts the file changes of the last turn",
+    "/provider switches provider; keys are saved per provider",
+    "Click a tool card or Thought to expand it",
+    "Shift+drag selects text while mouse support is on",
+};
+
+static void draw_home(tui_t *t) {
+  int h, w;
+  getmaxyx(t->logw, h, w);
+  int box_top = t->in_y - t->log_y;
+  int box_bot = box_top + t->in_h;
+  if (g_ascii || !g_utf8) {
+    int x = (w - 8) / 2, y = box_top - 2;
+    if (y >= 0) {
+      draw_ansi_at(t->logw, y, x, 3, "cst", CP_LOGO_DIM, 1, 0);
+      draw_ansi_at(t->logw, y, x + 3, 5, "agent", CP_BRIGHT, 1, 0);
+    }
+  } else if (box_top - LOGO_H - 1 >= 0 && w >= LOGO_W) {
+    int x0 = (w - LOGO_W) / 2, y0 = box_top - LOGO_H - 1;
+    for (int g = 0; g < 8; g++)
+      for (int r = 0; r < LOGO_H; r++)
+        draw_ansi_at(t->logw, y0 + r, x0 + g * 5, 4, LOGO[g][r],
+                     g < 3 ? CP_LOGO_DIM : CP_BRIGHT, 0, 0);
+  }
+  int right = t->in_x - t->log_x + t->in_w;
+  if (box_bot + 1 < h) {
+    char hint[96];
+    snprintf(hint, sizeof(hint),
+             "\033[97mtab\033[39m modes  \033[97mctrl+p\033[39m commands");
+    int hw = vis_cols(hint);
+    if (right - hw >= 0)
+      draw_ansi_at(t->logw, box_bot + 1, right - hw, hw, hint, CP_MUTED, 0, 0);
+  }
+  if (t->tip && box_bot + 3 < h) {
+    char tip[256];
+    snprintf(tip, sizeof(tip), "\033[33m%s Tip\033[39m %s",
+             g_ascii ? "*" : "●", t->tip);
+    int tw = vis_cols(tip);
+    if (tw > w - 2)
+      tw = w - 2;
+    draw_ansi_at(t->logw, box_bot + 3, (w - tw) / 2, tw, tip, CP_MUTED, 0, 0);
+  }
+  int room = h - box_bot;
+  draw_completion(t, box_bot, t->in_x - t->log_x, t->in_w, room, 0);
+}
+
+/* --- sidebar --------------------------------------------------------------- */
+
+typedef struct {
+  char path[200];
+  int add, del;
+} mod_file_t;
+
+/* Files changed by write tools this session, newest stats merged per path. */
+static int collect_modified(const tui_t *t, mod_file_t *out, int max) {
+  int n = 0;
+  for (int i = 0; i < t->hist.n; i++) {
+    const block_t *b = &t->hist.items[i];
+    if (b->kind != BLK_TOOL || !cst_tool_is_write(b->tool_name) ||
+        strncmp(b->meta, "denied", 6) == 0 || !b->body || !b->body[0])
+      continue;
+    char path[256];
+    diff_extract_path(b->body, b->title, path, sizeof(path));
+    if (!path[0])
+      continue;
+    diff_stats_t st;
+    diff_count_stats(b->body, &st);
+    int k = 0;
+    while (k < n && strcmp(out[k].path, path) != 0)
+      k++;
+    if (k == n) {
+      if (n >= max)
+        continue;
+      snprintf(out[n].path, sizeof(out[n].path), "%.199s", path);
+      out[n].add = out[n].del = 0;
+      n++;
+    }
+    out[k].add += st.additions;
+    out[k].del += st.deletions;
+  }
+  return n;
+}
+
+static void draw_side(tui_t *t) {
+  if (!t->side)
+    return;
+  WINDOW *s = t->side;
+  if (HAS_COLOR())
+    wbkgd(s, COLOR_PAIR(CP_SIDE));
+  werase(s);
+  int h, w;
+  getmaxyx(s, h, w);
+  int x = 2, mw = w - 4, y = 1;
+  char line[512];
+
+  const char *title = t->title[0] ? t->title : "New session";
+  size_t fit = utf8_fit_cols(title, strlen(title), mw);
+  draw_ansi_at(s, y++, x, mw, title, CP_SIDE_BRIGHT, 1, 0);
+  if (fit < strlen(title) && y < h)
+    draw_ansi_at(s, y++, x, mw, title + fit, CP_SIDE_BRIGHT, 1, 0);
+  y++;
+
+  long used;
+  int pct = ctx_percent(t, &used);
+  draw_ansi_at(s, y++, x, mw, "Context", CP_SIDE_BRIGHT, 1, 0);
+  snprintf(line, sizeof(line), "%ld tokens", used);
+  draw_ansi_at(s, y++, x, mw, line, CP_SIDE_MUTED, 0, 0);
+  snprintf(line, sizeof(line), "%d%% used", pct);
+  draw_ansi_at(s, y++, x, mw, line, CP_SIDE_MUTED, 0, 0);
+  y++;
+
+  int bottom = h - 3; /* keep two rows for where + version */
+  char appr[64];
+  approval_label(t, appr, sizeof(appr));
+  if (y + 2 < bottom) {
+    draw_ansi_at(s, y++, x, mw, "Approval", CP_SIDE_BRIGHT, 1, 0);
+    draw_ansi_at(s, y++, x, mw, appr,
+                 approval_mode(t) == CST_APPROVAL_YOLO ? CP_SIDE_PRIMARY
+                                                       : CP_SIDE_MUTED,
+                 0, 0);
+    y++;
+  }
+
+  int total = 0;
+  if (t->show_todo && t->todo && todo_open_items(t->todo, &total) >= 0 &&
+      total > 0 && y + 2 < bottom) {
+    draw_ansi_at(s, y++, x, mw, "Todo", CP_SIDE_BRIGHT, 1, 0);
+    for (const char *p = t->todo; *p && y < bottom - 1;) {
+      const char *nl = strchr(p, '\n');
+      size_t len = nl ? (size_t)(nl - p) : strlen(p);
+      if (len >= 3) {
+        int pair = CP_SIDE;
+        const char *mark = "[ ]";
+        if (strncmp(p, "[x]", 3) == 0)
+          pair = CP_SIDE_MUTED, mark = "[✓]";
+        else if (strncmp(p, "[~]", 3) == 0)
+          pair = CP_SIDE_PRIMARY, mark = "[•]";
+        const char *txt = p + 3;
+        while (txt < p + len && *txt == ' ')
+          txt++;
+        snprintf(line, sizeof(line), "%s %.*s", mark, (int)(p + len - txt),
+                 txt);
+        draw_ansi_at(s, y++, x, mw, line, pair, 0, 0);
+      }
+      p = nl ? nl + 1 : p + len;
+    }
+    y++;
+  }
+
+  mod_file_t mods[16];
+  int nm = collect_modified(t, mods, 16);
+  if (nm > 0 && y + 2 < bottom) {
+    draw_ansi_at(s, y++, x, mw, "Modified Files", CP_SIDE_BRIGHT, 1, 0);
+    for (int i = 0; i < nm && y < bottom; i++) {
+      char stat[48];
+      snprintf(stat, sizeof(stat), "+%d -%d", mods[i].add, mods[i].del);
+      int sw = (int)strlen(stat);
+      draw_ansi_at(s, y, x, mw - sw - 1, mods[i].path, CP_SIDE_MUTED, 0, 0);
+      char pl[16], mi[16];
+      snprintf(pl, sizeof(pl), "+%d", mods[i].add);
+      snprintf(mi, sizeof(mi), "-%d", mods[i].del);
+      int px = x + mw - sw;
+      px += draw_ansi_at(s, y, px, (int)strlen(pl), pl, CP_SIDE_SUCCESS, 0, 0);
+      draw_ansi_at(s, y, px + 1, (int)strlen(mi), mi, CP_SIDE_PRIMARY, 0, 0);
+      y++;
+    }
+  }
+
+  if (h >= 4) {
+    draw_ansi_at(s, h - 3, x, mw, t->where, CP_SIDE_MUTED, 0, 0);
+    int dx = x + draw_ansi_at(s, h - 2, x, 2, g_ascii ? "*" : "●",
+                              CP_SIDE_SUCCESS, 0, 0);
+    dx += draw_ansi_at(s, h - 2, dx + 1, mw, "CST-Agent", CP_SIDE_BRIGHT, 1, 0);
+    draw_ansi_at(s, h - 2, dx + 2, mw - dx, CST_VERSION, CP_SIDE_MUTED, 0, 0);
+  }
+  wrefresh(s);
 }
 
 static void draw_log(tui_t *t) {
@@ -1852,6 +2322,15 @@ static void draw_log(tui_t *t) {
   getmaxyx(t->logw, h, w);
   if (h < 1 || w < 1)
     return;
+  if (t->home) {
+    draw_home(t);
+    wrefresh(t->logw);
+    if (t->input) {
+      touchwin(t->input);
+      wrefresh(t->input);
+    }
+    return;
+  }
 
   dlines_t dl = {0};
   build_display(t, &dl, w);
@@ -1867,12 +2346,27 @@ static void draw_log(tui_t *t) {
   if (start < 0)
     start = 0;
 
+  if (t->row_blk_cap < h) {
+    int *nb = realloc(t->row_blk, (size_t)h * sizeof(int));
+    if (nb) {
+      t->row_blk = nb;
+      t->row_blk_cap = h;
+    }
+  }
   for (int row = 0; row < h; row++) {
     int li = start + row;
+    if (row < t->row_blk_cap)
+      t->row_blk[row] = li >= 0 && li < dl.n ? dl.lines[li].blk : -1;
     if (li < 0 || li >= dl.n)
       continue;
     dline_t *L = &dl.lines[li];
-    draw_ansi_line(t->logw, row, w, L->text, L->pair, L->bold, L->dim);
+    if (L->fill && HAS_COLOR())
+      for (int x = 0; x < w; x++)
+        put_wc(t->logw, row, x, L' ', (int)COLOR_PAIR(L->fill));
+    draw_ansi_at(t->logw, row, L->indent, w - L->indent, L->text, L->pair,
+                 L->bold, L->dim);
+    if (L->bar)
+      put_wc(t->logw, row, 0, L'┃', HAS_COLOR() ? (int)COLOR_PAIR(L->bar) : 0);
   }
   if (t->log_scroll > 0 && h > 2) {
     char more[128];
@@ -1887,15 +2381,23 @@ static void draw_log(tui_t *t) {
     wattroff(t->logw, A_REVERSE);
   }
   dlines_free(&dl);
-  draw_completion(t, h, w);
+  draw_completion(t, h - 1, 0, w < 90 ? w : 90, h - 1, 1);
   wrefresh(t->logw);
 }
 
+static int is_home(const tui_t *t) {
+  return t->hist.n == 0 && !t->as_live && !t->busy;
+}
+
+static void layout(tui_t *t);
+
 static void redraw_all(tui_t *t) {
+  if (is_home(t) != t->home)
+    layout(t);
   theme_paint_root();
-  draw_header(t);
   draw_log(t);
   draw_todo(t);
+  draw_side(t);
   draw_status(t);
   draw_input(t);
 }
@@ -1913,20 +2415,6 @@ static void push_system_line(tui_t *t, const char *fmt, ...) {
     return;
   b->kind = BLK_SYSTEM;
   block_set_body(b, tmp, strlen(tmp));
-}
-
-static void print_welcome(tui_t *t) {
-  const cst_agent_config_t *cfg = cst_agent_config(t->agent);
-  push_system_line(t, "Welcome to CST-Agent");
-  push_system_line(t, "/ for commands (/help lists them) · @ to mention a file "
-                      "· Esc cancels a turn · Ctrl+C twice quits");
-  if (cfg)
-    push_system_line(t, "Model %s @ %s · protocol %s · tools %s", cfg->model,
-                     cfg->api_base, cst_protocol_name(cfg->protocol),
-                     cst_tool_profile_name(cfg->tool_profile));
-  if (cfg && cst_agent_notes(t->agent) && cst_agent_notes(t->agent)[0])
-    push_system_line(t, "Project notes loaded from AGENTS.md");
-  push_system_line(t, "");
 }
 
 typedef struct {
@@ -1967,8 +2455,6 @@ static void reload_hist_from_session(tui_t *t) {
   t->think_idx = -1;
   t->last_tool_idx = -1;
   t->focus_think_idx = -1;
-
-  print_welcome(t);
 
   cst_session_t *s = cst_agent_session(t->agent);
   if (!s)
@@ -2054,50 +2540,96 @@ static int input_visual_rows(const tui_t *t) {
   return rows;
 }
 
+static void apply_mouse(const tui_t *t) {
+  mousemask(t->mouse_on ? (mmask_t)ALL_MOUSE_EVENTS : 0, NULL);
+  mouseinterval(0);
+}
+
+static void free_windows(tui_t *t) {
+  WINDOW **ws[] = {&t->header, &t->logw, &t->status,
+                   &t->input,  &t->todow, &t->side};
+  for (size_t i = 0; i < sizeof(ws) / sizeof(ws[0]); i++)
+    drop_win(ws[i]);
+}
+
+static int clampi(int v, int lo, int hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/* Start screen: centered logo + box. Session: transcript column, input box
+ * and status row at the bottom, optional sidebar on the right. */
 static void layout(tui_t *t) {
   getmaxyx(stdscr, t->rows, t->cols);
+  if (t->rows < 4)
+    t->rows = 4;
+  if (t->cols < 20)
+    t->cols = 20;
   theme_paint_root();
-  if (t->header)
-    delwin(t->header);
-  if (t->logw)
-    delwin(t->logw);
-  if (t->status)
-    delwin(t->status);
-  if (t->input)
-    delwin(t->input);
-  if (t->todow)
-    delwin(t->todow);
-  t->todow = NULL;
+  free_windows(t);
+  t->home = is_home(t);
+  t->side_w = 0;
+  t->todo_rows = 0;
+  int pad = t->rows >= 20 ? 1 : 0;
 
+  if (t->home) {
+    t->in_w = t->cols - 8 < 72 ? t->cols - 8 : 72;
+    if (t->in_w < 24)
+      t->in_w = t->cols - 2;
+    t->in_x = (t->cols - t->in_w) / 2;
+  } else {
+    if (t->show_side && t->cols >= 120)
+      t->side_w = clampi(t->cols / 4, 32, 42);
+    int mw = t->cols - t->side_w;
+    t->in_x = 1;
+    t->in_w = mw - 2;
+  }
   t->input_rows = input_visual_rows(t);
-  int total = 0, open = t->show_todo ? todo_open_items(t->todo, &total) : 0;
-  t->todo_rows = open ? 1 + (total < TODO_PANEL_MAX ? total : TODO_PANEL_MAX)
-                      : 0;
-  if (t->rows < 16)
-    t->todo_rows = 0;
-  int chrome = 1 + 1 + t->input_rows + t->todo_rows;
-  if (chrome >= t->rows)
-    chrome = t->rows - 1;
-  int log_h = t->rows - chrome;
-  if (log_h < 1)
-    log_h = 1;
+  t->in_h = t->input_rows + 1 + 2 * pad;
+  if (t->in_h > t->rows - 2) {
+    t->input_rows = clampi(t->rows - 3, 1, INPUT_MAX_ROWS);
+    t->in_h = t->input_rows + 1;
+  }
 
-  t->header = newwin(1, t->cols, 0, 0);
-  t->logw = newwin(log_h, t->cols, 1, 0);
-  if (t->todo_rows)
-    t->todow = newwin(t->todo_rows, t->cols, 1 + log_h, 0);
-  t->status = newwin(1, t->cols, 1 + log_h + t->todo_rows, 0);
-  t->input = newwin(t->input_rows, t->cols, 1 + log_h + t->todo_rows + 1, 0);
+  if (t->home) {
+    int block = LOGO_H + 1 + t->in_h + 4;
+    int top = (t->rows - 1 - block) / 2;
+    t->in_y = clampi(top + LOGO_H + 1, 0, t->rows - 1 - t->in_h);
+    t->log_x = t->log_y = 0;
+    t->logw = newwin(t->rows - 1, t->cols, 0, 0);
+    t->status = newwin(1, t->cols - 2, t->rows - 1, 1);
+  } else {
+    int mw = t->cols - t->side_w;
+    t->in_y = t->rows - 1 - t->in_h;
+    int total = 0;
+    int open = t->show_todo && !t->side_w ? todo_open_items(t->todo, &total) : 0;
+    if (open && t->rows >= 16)
+      t->todo_rows = 1 + (total < TODO_PANEL_MAX ? total : TODO_PANEL_MAX);
+    t->log_x = 1;
+    t->log_y = t->rows >= 12 ? 1 : 0;
+    int log_h = t->in_y - 1 - t->todo_rows - t->log_y;
+    if (log_h < 1) {
+      t->todo_rows = 0;
+      log_h = t->in_y - t->log_y > 0 ? t->in_y - t->log_y : 1;
+    }
+    t->logw = newwin(log_h, mw - 2, t->log_y, 1);
+    if (t->todo_rows)
+      t->todow = newwin(t->todo_rows, mw - 2, t->log_y + log_h, 1);
+    t->status = newwin(1, mw - 2, t->rows - 1, 1);
+    if (t->side_w)
+      t->side = newwin(t->rows, t->side_w, 0, mw);
+  }
+  t->input = newwin(t->in_h, t->in_w, t->in_y, t->in_x);
   if (HAS_COLOR()) {
-    wbkgdset(t->header, COLOR_PAIR(CP_HEADER));
     wbkgdset(t->logw, COLOR_PAIR(CP_PANEL));
-    wbkgdset(t->status, COLOR_PAIR(CP_STATUS));
-    wbkgdset(t->input, COLOR_PAIR(CP_INPUT));
+    wbkgdset(t->status, COLOR_PAIR(CP_PANEL));
+    wbkgdset(t->input, COLOR_PAIR(CP_BOX));
+    if (t->side)
+      wbkgdset(t->side, COLOR_PAIR(CP_SIDE));
   }
   scrollok(t->logw, FALSE);
   keypad(t->input, TRUE);
-  mousemask(ALL_MOUSE_EVENTS | REPORT_MOUSE_POSITION, NULL);
-  mouseinterval(0);
+  wtimeout(t->input, 80);
+  apply_mouse(t);
 }
 
 static void redraw_all(tui_t *t);
@@ -2420,7 +2952,18 @@ static int on_permission(const char *tool_name, const char *detail,
   tui_lock(t);
   snprintf(t->perm_tool, sizeof(t->perm_tool), "%s",
            tool_name ? tool_name : "tool");
-  snprintf(t->perm_detail, sizeof(t->perm_detail), "%s", detail ? detail : "");
+  size_t sbl = strlen(CST_PERM_SANDBOX);
+  t->perm_sandbox = detail && strncmp(detail, CST_PERM_SANDBOX, sbl) == 0;
+  const char *dsrc = !detail ? "" : t->perm_sandbox ? detail + sbl : detail;
+  if (t->perm_sandbox) {
+    size_t dl = strlen(dsrc);
+    if (dl >= sizeof(t->perm_detail)) {
+      dsrc += dl - (sizeof(t->perm_detail) - 1);
+      while ((*dsrc & 0xC0) == 0x80)
+        dsrc++;
+    }
+  }
+  snprintf(t->perm_detail, sizeof(t->perm_detail), "%s", dsrc);
   free(t->perm_preview);
   t->perm_preview = preview ? xstrdup(preview) : NULL;
   t->perm_prefix[0] = 0;
@@ -2517,10 +3060,20 @@ static void draw_perm_modal(tui_t *t) {
     wbkgd(t->logw, COLOR_PAIR(CP_PANEL));
   dlines_t dl = {0};
   char head[700];
-  snprintf(head, sizeof(head), "Allow %s?", t->perm_tool);
+  if (t->perm_sandbox)
+    snprintf(head, sizeof(head),
+             "Blocked by the sandbox. Rerun outside the sandbox?");
+  else
+    snprintf(head, sizeof(head), "Allow %s?", t->perm_tool);
   dlines_push(&dl, head, CP_PRIMARY, 1, 0);
   int is_shell = strcmp(t->perm_tool, "run_shell") == 0;
-  if (is_shell && t->perm_preview) {
+  if (t->perm_sandbox) {
+    push_wrapped(&dl, "  $ ", t->perm_preview ? t->perm_preview : "", w,
+                 CP_TOOL, 1, 0, 0);
+    dlines_push(&dl, "", 0, 0, 0);
+    push_wrapped(&dl, "  ", "sandboxed output (tail):", w, CP_MUTED, 0, 0, 0);
+    push_diff_or_body(&dl, t->perm_detail, w, CP_MUTED, 1, 100000, 0);
+  } else if (is_shell && t->perm_preview) {
     push_wrapped(&dl, "  $ ", t->perm_preview, w, CP_TOOL, 1, 0, 0);
   } else {
     push_wrapped(&dl, "  ", t->perm_detail, w, CP_MUTED, 0, 0, 0);
@@ -2540,12 +3093,15 @@ static void draw_perm_modal(tui_t *t) {
     draw_ansi_line(t->logw, r, w, L->text, L->pair, L->bold, L->dim);
   }
   char keys[400];
-  int k = snprintf(keys, sizeof(keys), " [y] allow once  [a] always allow %s",
-                   t->perm_tool);
+  int k = t->perm_sandbox
+              ? snprintf(keys, sizeof(keys), " [y] rerun once outside")
+              : snprintf(keys, sizeof(keys),
+                         " [y] allow once  [a] always allow %s", t->perm_tool);
   if (t->perm_prefix[0])
     k += snprintf(keys + k, sizeof(keys) - (size_t)k,
                   "  [p] always allow `%.60s …`", t->perm_prefix);
-  snprintf(keys + k, sizeof(keys) - (size_t)k, "  [n/Esc] deny%s",
+  snprintf(keys + k, sizeof(keys) - (size_t)k, "  [n/Esc] %s%s",
+           t->perm_sandbox ? "keep result" : "deny",
            max_scroll ? "  ↑↓ scroll" : "");
   modal_footer(t, h, w, keys);
   dlines_free(&dl);
@@ -2590,99 +3146,201 @@ static void draw_ask_modal(tui_t *t) {
 
 /* --- modal picker (↑↓ Enter Esc) ------------------------------------------ */
 
-/* items: n rows of labels (each ≤127 chars). Returns index or -1. */
+static int ci_contains(const char *hay, const char *needle) {
+  if (!needle[0])
+    return 1;
+  for (const char *h = hay; *h; h++) {
+    size_t i = 0;
+    while (needle[i] && h[i] &&
+           tolower((unsigned char)h[i]) == tolower((unsigned char)needle[i]))
+      i++;
+    if (!needle[i])
+      return 1;
+  }
+  return 0;
+}
+
+/* Centered dialog over the current screen: type to filter, ↑↓ / wheel to
+ * move, Enter or click to pick. items: n labels (each ≤127 chars). Returns
+ * the original index or -1. */
 static int picker_run(tui_t *t, const char *title, char items[][128], int n,
                       int cur_idx) {
   if (n <= 0)
     return -1;
-  if (cur_idx < 0 || cur_idx >= n)
-    cur_idx = 0;
-
-  int sel = cur_idx;
-  int top = 0;
-  wtimeout(stdscr, -1);
-  keypad(stdscr, TRUE);
+  if (cur_idx >= n)
+    cur_idx = -1; /* -1: no current item */
+  int *vis = malloc((size_t)n * sizeof(int));
+  if (!vis)
+    return -1;
+  char query[64] = "";
+  size_t qlen = 0;
+  int sel = 0, top = 0, result = -1, nv = 0;
+  int first = 1, last_dh = -1, last_dw = -1;
+  WINDOW *dlg = NULL;
   curs_set(0);
 
   for (;;) {
+    nv = 0;
+    for (int i = 0; i < n; i++)
+      if (ci_contains(items[i], query))
+        vis[nv++] = i;
+    if (first) {
+      for (int k = 0; k < nv; k++)
+        if (vis[k] == cur_idx)
+          sel = k;
+      first = 0;
+    }
+    if (sel >= nv)
+      sel = nv > 0 ? nv - 1 : 0;
+
     int rows, cols;
     getmaxyx(stdscr, rows, cols);
-    int box_h = rows > 4 ? rows - 2 : rows;
-    if (box_h > n + 2)
-      box_h = n + 2;
-    if (box_h < 3)
-      box_h = rows > 0 ? rows : 3;
-    int visible = box_h - 2;
-    if (visible < 1)
-      visible = 1;
+    int dw = cols - 4 < 80 ? cols - 4 : 80;
+    int list_h = rows - 10;
+    if (list_h > n)
+      list_h = n;
+    if (list_h < 1)
+      list_h = 1;
+    int dh = list_h + 5;
+    if (dh > rows)
+      dh = rows;
+    if (dw < 10)
+      dw = cols;
+    int dy = (rows - dh) / 2, dx = (cols - dw) / 2;
     if (sel < top)
       top = sel;
-    if (sel >= top + visible)
-      top = sel - visible + 1;
+    if (sel >= top + list_h)
+      top = sel - list_h + 1;
+    if (top > 0 && top + list_h > nv)
+      top = nv > list_h ? nv - list_h : 0;
 
-    werase(stdscr);
+    drop_win(&dlg);
+    if (last_dh >= 0 && (dh != last_dh || dw != last_dw))
+      redraw_all(t); /* uncover what a larger dialog hid */
+    last_dh = dh;
+    last_dw = dw;
+    dlg = newwin(dh, dw, dy, dx);
+    if (!dlg)
+      break;
+    keypad(dlg, TRUE);
+    wtimeout(dlg, -1);
     if (HAS_COLOR())
-      wbkgd(stdscr, COLOR_PAIR(CP_PANEL));
-    mvprintw(0, 1, "%s  (↑↓ Enter · Esc cancel)", title ? title : "Select");
-    for (int i = 0; i < visible && top + i < n; i++) {
-      int idx = top + i;
-      int y = 1 + i;
-      if (idx == sel) {
-        if (HAS_COLOR())
-          attron(COLOR_PAIR(CP_PRIMARY) | A_BOLD);
-        else
-          attron(A_REVERSE);
-      } else if (HAS_COLOR()) {
-        attron(COLOR_PAIR(CP_MUTED));
-      }
-      mvprintw(y, 2, "%s %.*s", idx == cur_idx ? "*" : " ", cols - 6,
-               items[idx]);
-      if (idx == sel) {
-        if (HAS_COLOR())
-          attroff(COLOR_PAIR(CP_PRIMARY) | A_BOLD);
-        else
-          attroff(A_REVERSE);
-      } else if (HAS_COLOR()) {
-        attroff(COLOR_PAIR(CP_MUTED));
-      }
+      wbkgd(dlg, COLOR_PAIR(CP_BOX));
+    werase(dlg);
+    draw_ansi_at(dlg, 1, 2, dw - 8, title ? title : "Select", CP_BOX_BRIGHT, 1,
+                 0);
+    draw_ansi_at(dlg, 1, dw - 5, 3, "esc", CP_BOX_MUTED, 0, 0);
+    if (qlen)
+      draw_ansi_at(dlg, 2, 2, dw - 4, query, CP_BOX, 0, 0);
+    else
+      draw_ansi_at(dlg, 2, 2, dw - 4, "Search", CP_BOX_MUTED, 0, 0);
+    for (int i = 0; i < list_h && top + i < nv && 4 + i < dh; i++) {
+      int k = top + i, idx = vis[k], y = 3 + i + 1;
+      int on = k == sel;
+      int pair = on ? CP_SEL : CP_BOX;
+      int attrs = HAS_COLOR() ? (int)COLOR_PAIR(pair) : (on ? A_REVERSE : 0);
+      for (int x = 1; x < dw - 1; x++)
+        put_wc(dlg, y, x, L' ', attrs);
+      int used = draw_ansi_at(dlg, y, 2, 2,
+                              idx == cur_idx ? (g_ascii ? "*" : "●") : " ",
+                              on ? CP_SEL : CP_BOX_ACCENT, 0, 0);
+      draw_ansi_at(dlg, y, 2 + used + 1, dw - 6, items[idx],
+                   on ? CP_SEL : CP_BOX, on, 0);
     }
-    refresh();
+    if (nv == 0)
+      draw_ansi_at(dlg, 4, 2, dw - 4, "No matches", CP_BOX_MUTED, 0, 0);
+    wrefresh(dlg);
 
     wint_t wch = 0;
-    int rc = get_wch(&wch);
+    int rc = wget_wch(dlg, &wch);
     if (rc == ERR)
       continue;
     if (rc == KEY_CODE_YES) {
-      if (wch == KEY_UP) {
-        if (sel > 0)
-          sel--;
-        continue;
-      }
-      if (wch == KEY_DOWN) {
-        if (sel + 1 < n)
-          sel++;
-        continue;
-      }
-      if (wch == KEY_RESIZE)
-        continue;
-      if (wch == KEY_ENTER)
+      if (wch == KEY_UP && sel > 0)
+        sel--;
+      else if (wch == KEY_DOWN && sel + 1 < nv)
+        sel++;
+      else if (wch == KEY_PPAGE)
+        sel = sel > list_h ? sel - list_h : 0;
+      else if (wch == KEY_NPAGE)
+        sel = sel + list_h < nv ? sel + list_h : (nv > 0 ? nv - 1 : 0);
+      else if (wch == KEY_BACKSPACE && qlen)
+        query[qlen -= utf8_prev_len(query, qlen)] = 0, sel = 0, top = 0;
+      else if (wch == KEY_ENTER && nv > 0) {
+        result = vis[sel];
         break;
+      } else if (wch == KEY_RESIZE) {
+        layout(t);
+        redraw_all(t);
+      } else if (wch == KEY_MOUSE) {
+        MEVENT ev;
+        if (getmouse(&ev) != OK)
+          continue;
+        if (ev.bstate & BUTTON4_PRESSED) {
+          if (sel > 0)
+            sel--;
+        } else if (ev.bstate & BUTTON5_PRESSED) {
+          if (sel + 1 < nv)
+            sel++;
+        } else if (ev.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)) {
+          int k = top + (ev.y - dy - 4);
+          if (ev.y < dy || ev.y >= dy + dh || ev.x < dx || ev.x >= dx + dw)
+            break; /* click outside cancels */
+          if (ev.y >= dy + 4 && k >= 0 && k < nv) {
+            result = vis[k];
+            break;
+          }
+        }
+      }
       continue;
     }
-    if (wch == 10 || wch == 13) /* LF/CR */
+    if (wch == 10 || wch == 13) {
+      if (nv > 0) {
+        result = vis[sel];
+        break;
+      }
+      continue;
+    }
+    if (wch == 27 || wch == 3) /* Esc / Ctrl+C */
       break;
-    if (wch == 27) { /* Esc */
-      sel = -1;
-      break;
+    if (wch == 127 || wch == 8) {
+      if (qlen)
+        query[qlen -= utf8_prev_len(query, qlen)] = 0;
+      sel = top = 0;
+      continue;
+    }
+    if (wch == 21) { /* Ctrl+U */
+      qlen = 0;
+      query[0] = 0;
+      continue;
+    }
+    if (wch == 14 || wch == 16) { /* Ctrl+N / Ctrl+P */
+      if (wch == 14 && sel + 1 < nv)
+        sel++;
+      else if (wch == 16 && sel > 0)
+        sel--;
+      continue;
+    }
+    if (iswprint(wch)) {
+      char mb[8];
+      mbstate_t st;
+      memset(&st, 0, sizeof(st));
+      size_t k = wcrtomb(mb, (wchar_t)wch, &st);
+      if (k != (size_t)-1 && qlen + k < sizeof(query)) {
+        memcpy(query + qlen, mb, k);
+        qlen += k;
+        query[qlen] = 0;
+        sel = top = 0;
+      }
     }
   }
 
+  drop_win(&dlg);
+  free(vis);
   curs_set(1);
   layout(t);
-  wtimeout(t->input, 80);
-  keypad(t->input, TRUE);
   redraw_all(t);
-  return sel;
+  return result;
 }
 
 /* Full-screen hidden input (API keys). Returns 0 with out filled, -1 on
@@ -2771,25 +3429,176 @@ static int secret_input_run(tui_t *t, const char *title, const char *hint,
 }
 
 /* Saved / env key for the provider, else ask for one and save it. */
+/* --- /models probe ---------------------------------------------------------
+ * File-scope so a probe still running when the TUI exits writes nowhere
+ * stale. */
+
+#define AM_MAX 64
+enum { AM_NONE = 0, AM_RUNNING, AM_OK, AM_FAILED, AM_AUTH };
+
+static pthread_mutex_t g_am_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+  char provider[32];
+  char ids[AM_MAX][128];
+  int n;
+  int state;
+  char err[256];
+} g_am;
+static volatile int g_am_changed;
+static volatile int g_am_threads;
+
+typedef struct {
+  char provider[32];
+  char base[512];
+  char key[512];
+} probe_arg_t;
+
+static void am_store(const char *provider, int r, char ids[][128],
+                     const char *err) {
+  pthread_mutex_lock(&g_am_mu);
+  if (strcmp(g_am.provider, provider) == 0) {
+    g_am.state = r >= 0 ? AM_OK : r == CST_MODELS_AUTH ? AM_AUTH : AM_FAILED;
+    g_am.n = r > 0 ? r : 0;
+    for (int i = 0; i < g_am.n; i++)
+      memcpy(g_am.ids[i], ids[i], 128);
+    snprintf(g_am.err, sizeof(g_am.err), "%s", err ? err : "");
+    g_am_changed = 1;
+  }
+  pthread_mutex_unlock(&g_am_mu);
+}
+
+static void *probe_thread(void *arg) {
+  probe_arg_t *a = arg;
+  static char ids[AM_MAX][128]; /* one probe runs per provider switch */
+  char err[256];
+  int r = cst_llm_list_models(a->base, a->key, ids, AM_MAX, err, sizeof(err));
+  am_store(a->provider, r, ids, err);
+  memset(a->key, 0, sizeof(a->key));
+  free(a);
+  pthread_mutex_lock(&g_am_mu);
+  g_am_threads--;
+  pthread_mutex_unlock(&g_am_mu);
+  return NULL;
+}
+
+/* Base URL for a provider: the live config for the current one (it may be
+ * overridden), else the preset. */
+static const char *provider_base(const tui_t *t, const char *provider) {
+  const cst_agent_config_t *cfg = cst_agent_config(t->agent);
+  if (cfg && strcmp(cfg->provider, provider) == 0)
+    return cfg->api_base;
+  const cst_provider_t *p = cst_provider_find(provider);
+  return p ? p->api_base : "";
+}
+
+static void start_probe(tui_t *t) {
+  const cst_agent_config_t *cfg = cst_agent_config(t->agent);
+  if (!cfg || !cfg->api_key[0] || g_am_threads > 0)
+    return;
+  probe_arg_t *a = calloc(1, sizeof(*a));
+  if (!a)
+    return;
+  snprintf(a->provider, sizeof(a->provider), "%s", cfg->provider);
+  snprintf(a->base, sizeof(a->base), "%s", cfg->api_base);
+  snprintf(a->key, sizeof(a->key), "%s", cfg->api_key);
+  pthread_mutex_lock(&g_am_mu);
+  snprintf(g_am.provider, sizeof(g_am.provider), "%s", cfg->provider);
+  g_am.state = AM_RUNNING;
+  g_am.n = 0;
+  g_am_threads++;
+  pthread_mutex_unlock(&g_am_mu);
+  pthread_t th;
+  if (pthread_create(&th, NULL, probe_thread, a) != 0) {
+    pthread_mutex_lock(&g_am_mu);
+    g_am_threads--;
+    pthread_mutex_unlock(&g_am_mu);
+    free(a);
+    return;
+  }
+  pthread_detach(th);
+}
+
+/* Copies the API model list for provider; returns the count, or -1 if none
+ * is known yet. */
+static int am_models(const char *provider, char out[][128], int max) {
+  int n = -1;
+  pthread_mutex_lock(&g_am_mu);
+  if (strcmp(g_am.provider, provider) == 0 && g_am.state == AM_OK) {
+    n = g_am.n < max ? g_am.n : max;
+    for (int i = 0; i < n; i++)
+      memcpy(out[i], g_am.ids[i], 128);
+  }
+  pthread_mutex_unlock(&g_am_mu);
+  return n;
+}
+
+/* After a probe: flag a model the API does not list. */
+static void am_check_model(tui_t *t) {
+  const cst_agent_config_t *cfg = cst_agent_config(t->agent);
+  char msg[400] = "";
+  pthread_mutex_lock(&g_am_mu);
+  if (cfg && strcmp(g_am.provider, cfg->provider) == 0) {
+    if (g_am.state == AM_AUTH) {
+      snprintf(msg, sizeof(msg), "the %s API key was rejected — /key to "
+                                 "replace it", cfg->provider);
+    } else if (g_am.state == AM_OK && g_am.n > 0) {
+      int found = 0;
+      for (int i = 0; i < g_am.n && !found; i++)
+        found = strcmp(g_am.ids[i], cfg->model) == 0;
+      if (!found)
+        snprintf(msg, sizeof(msg), "%s is not in %s's model list — /model "
+                                   "to pick one", cfg->model, cfg->provider);
+    }
+  }
+  pthread_mutex_unlock(&g_am_mu);
+  if (msg[0])
+    set_status(t, msg);
+}
+
 static int obtain_key(tui_t *t, const char *provider, char *out, size_t n,
                       int force_ask) {
   if (!force_ask && cst_creds_resolve(provider, out, n, NULL) == 0)
     return 0;
-  const cst_provider_t *p = cst_provider_find(provider);
   char dir[1024] = "the config directory";
   os_config_dir(dir, sizeof(dir));
+  const char *base = provider_base(t, provider);
   char title[128], hint[1300];
   snprintf(title, sizeof(title), "API key for %s", provider);
-  snprintf(hint, sizeof(hint), "%s · saved to %s/credentials (only you can "
-                               "read it)",
-           p ? p->api_base : "", dir);
-  if (secret_input_run(t, title, hint, out, n) != 0)
-    return -1;
+  snprintf(hint, sizeof(hint), "%.200s · saved to %.900s/credentials (only you "
+                               "can read it)",
+           base, dir);
+  char note[300] = "";
+  for (;;) {
+    if (secret_input_run(t, title, hint, out, n) != 0)
+      return -1;
+    set_status(t, "checking the key…");
+    draw_status(t);
+    static char ids[AM_MAX][128];
+    char err[256];
+    int r = cst_llm_list_models(base, out, ids, AM_MAX, err, sizeof(err));
+    if (r == CST_MODELS_AUTH) {
+      snprintf(hint, sizeof(hint), "%s rejected that key (%.200s) — paste "
+                                   "another one",
+               base, err);
+      continue;
+    }
+    pthread_mutex_lock(&g_am_mu);
+    snprintf(g_am.provider, sizeof(g_am.provider), "%s", provider);
+    pthread_mutex_unlock(&g_am_mu);
+    am_store(provider, r, ids, err);
+    if (r < 0)
+      snprintf(note, sizeof(note), "could not verify the key (%.200s); "
+                                   "saved anyway",
+               err);
+    break;
+  }
   if (cst_creds_save(provider, out) != 0)
-    push_system_line(t, "warning: could not save the key; it is used for "
-                        "this run only");
+    set_status(t, "warning: could not save the key; it is used for this run "
+                  "only");
+  else if (note[0])
+    set_status(t, note);
   else
-    push_system_line(t, "(saved the %s API key)", provider);
+    set_status(t, "API key verified and saved");
   return 0;
 }
 
@@ -2870,10 +3679,14 @@ static void cmd_help(tui_t *t, char *arg, int *quit) {
                       "newlines");
   push_system_line(t, "  ←→ Home End Ctrl+A/E move · Ctrl+W/U/K delete word/"
                       "to start/to end · Delete");
-  push_system_line(t, "  ↑↓ history (or lines) · Tab complete / toggle thought "
-                      "· Ctrl+O last tool · Ctrl+T tasks");
-  push_system_line(t, "  PgUp/PgDn wheel scroll · Esc cancel turn · Ctrl+C "
-                      "twice or Ctrl+D quit");
+  push_system_line(t, "  ↑↓ history (or lines) · Tab Build/Plan (completes / "
+                      "and @) · Shift+Tab approval mode");
+  push_system_line(t, "  Ctrl+P command palette · Ctrl+O toggle thought · "
+                      "Ctrl+T tasks · /sidebar");
+  push_system_line(t, "  Mouse: click cards / Thought to expand, wheel scrolls, "
+                      "Shift+drag selects · /mouse");
+  push_system_line(t, "  PgUp/PgDn scroll · Esc cancel turn · Ctrl+C twice or "
+                      "Ctrl+D quit");
   push_system_line(t, "");
 }
 
@@ -2885,9 +3698,7 @@ static void cmd_new(tui_t *t, char *arg, int *quit) {
     push_system_line(t, "Error: failed to create session");
     return;
   }
-  char note[192];
-  snprintf(note, sizeof(note), "(new session %s)", id);
-  after_session_change(t, note);
+  after_session_change(t, NULL); /* empty transcript → start screen */
 }
 
 static int session_labels(tui_t *t, char ids[][128], char labels[][128],
@@ -3003,17 +3814,48 @@ static void cmd_model(tui_t *t, char *arg, int *quit) {
   (void)quit;
   cst_agent_config_t *cfg = cst_agent_config_mut(t->agent);
   if (!arg || !arg[0]) {
-    char models[32][128];
-    int n = cst_models_list(cfg->model, models, 32);
-    int cur_idx = 0;
+    static char names[AM_MAX + 32][128], labels[AM_MAX + 32][128];
+    int na = am_models(cfg->provider, names, AM_MAX);
+    if (na < 0 && cfg->api_key[0]) {
+      set_status(t, "fetching the model list…");
+      draw_status(t);
+      char err[256];
+      na = cst_llm_list_models(cfg->api_base, cfg->api_key, names, AM_MAX, err,
+                               sizeof(err));
+      pthread_mutex_lock(&g_am_mu);
+      snprintf(g_am.provider, sizeof(g_am.provider), "%s", cfg->provider);
+      pthread_mutex_unlock(&g_am_mu);
+      am_store(cfg->provider, na, names, err);
+      if (na < 0)
+        set_status(t, err);
+      else
+        status_idle(t);
+    }
+    if (na < 0)
+      na = 0;
+    for (int i = 0; i < na; i++)
+      snprintf(labels[i], 128, "%.100s  (api)", names[i]);
+    char builtin[32][128];
+    int nb = cst_models_list(cfg->model, builtin, 32);
+    int n = na;
+    for (int i = 0; i < nb && n < AM_MAX + 32; i++) {
+      int dup = 0;
+      for (int k = 0; k < na && !dup; k++)
+        dup = strcmp(names[k], builtin[i]) == 0;
+      if (dup)
+        continue;
+      memcpy(names[n], builtin[i], 128);
+      memcpy(labels[n], builtin[i], 128);
+      n++;
+    }
+    int cur_idx = -1;
     for (int i = 0; i < n; i++)
-      if (strcmp(models[i], cfg->model) == 0)
+      if (strcmp(names[i], cfg->model) == 0)
         cur_idx = i;
-    int pick = picker_run(t, "Model", models, n, cur_idx);
+    int pick = picker_run(t, "Model", labels, n, cur_idx);
     if (pick < 0)
       return;
-    arg = models[pick];
-    snprintf(cfg->model, sizeof(cfg->model), "%s", arg);
+    snprintf(cfg->model, sizeof(cfg->model), "%s", names[pick]);
   } else {
     snprintf(cfg->model, sizeof(cfg->model), "%.127s", arg);
   }
@@ -3115,6 +3957,10 @@ static void cmd_provider(tui_t *t, char *arg, int *quit) {
   cst_settings_remember(cfg);
   push_system_line(t, "(provider → %s · %s · model %s)", p->name, p->api_base,
                    cfg->model);
+  if (am_models(p->name, NULL, 0) < 0)
+    start_probe(t);
+  else
+    am_check_model(t);
 }
 
 static void cmd_protocol(tui_t *t, char *arg, int *quit) {
@@ -3210,14 +4056,67 @@ static void cmd_permissions(tui_t *t, char *arg, int *quit) {
   push_system_line(t, "  saved in .agent/permissions.json · /permissions reset");
 }
 
+static void set_approval(tui_t *t, int a) {
+  cst_agent_config_t *cfg = cst_agent_config_mut(t->agent);
+  cfg->approval = a;
+  cfg->auto_approve = a == CST_APPROVAL_YOLO;
+  if (a != CST_APPROVAL_YOLO) /* YOLO lasts for this session only */
+    cst_settings_remember_approval(a);
+}
+
+static const char *approval_help(int a) {
+  switch (a) {
+  case CST_APPROVAL_YOLO:
+    return "shell, writes and web run without asking";
+  case CST_APPROVAL_AUTO:
+    return "edits run, shell runs in the sandbox or by safe rules, else asks";
+  default:
+    return "shell, writes and web ask first";
+  }
+}
+
 static void cmd_yolo(tui_t *t, char *arg, int *quit) {
   (void)arg;
   (void)quit;
-  cst_agent_config_t *cfg = cst_agent_config_mut(t->agent);
-  cfg->auto_approve = !cfg->auto_approve;
-  push_system_line(t, cfg->auto_approve
-                          ? "(YOLO on: shell, writes and web run without asking)"
-                          : "(YOLO off: risky tools ask again)");
+  int on = approval_mode(t) != CST_APPROVAL_YOLO;
+  set_approval(t, on ? CST_APPROVAL_YOLO : CST_DEFAULT_APPROVAL);
+  push_system_line(t, "(approval %s: %s)", cst_approval_name(approval_mode(t)),
+                   approval_help(approval_mode(t)));
+}
+
+static void cmd_approval(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  int a;
+  if (arg && arg[0]) {
+    if (cst_approval_parse(arg, &a) != 0) {
+      push_system_line(t, "Usage: /approval ask|auto|yolo");
+      return;
+    }
+    set_approval(t, a);
+  }
+  a = approval_mode(t);
+  char label[64];
+  approval_label(t, label, sizeof(label));
+  push_system_line(t, "(approval %s: %s)", label, approval_help(a));
+}
+
+static void cmd_sidebar(tui_t *t, char *arg, int *quit) {
+  (void)arg;
+  (void)quit;
+  t->show_side = !t->show_side;
+  t->need_layout = 1;
+  if (t->show_side && t->cols < 120)
+    push_system_line(t, "(the sidebar shows when the terminal is at least 120 "
+                        "columns wide)");
+}
+
+static void cmd_mouse(tui_t *t, char *arg, int *quit) {
+  (void)arg;
+  (void)quit;
+  t->mouse_on = !t->mouse_on;
+  apply_mouse(t);
+  push_system_line(t, t->mouse_on ? "(mouse on · Shift+drag selects text)"
+                                  : "(mouse off · the terminal selects text)");
 }
 
 static void cmd_max_steps(tui_t *t, char *arg, int *quit) {
@@ -3266,9 +4165,12 @@ static void cmd_status(tui_t *t, char *arg, int *quit) {
   push_system_line(t, "  protocol   %s · tools %s · max steps %d",
                    cst_protocol_name(cfg->protocol),
                    cst_tool_profile_name(cfg->tool_profile), cfg->max_steps);
-  push_system_line(t, "  approval   %s",
-                   cfg->auto_approve ? "YOLO (no confirmation)"
-                                     : "asks for shell / writes / web");
+  char appr[64];
+  approval_label(t, appr, sizeof(appr));
+  push_system_line(t, "  approval   %s — %s", appr,
+                   approval_help(approval_mode(t)));
+  push_system_line(t, "  mode       %s",
+                   cfg->plan_mode ? "Plan (read-only tools)" : "Build");
   const char *notes = cst_agent_notes(t->agent);
   push_system_line(t, "  notes      %s",
                    notes && notes[0] ? "AGENTS.md loaded" : "(no AGENTS.md)");
@@ -3503,7 +4405,12 @@ static const slash_cmd_t SLASH[] = {
      cmd_tools},
     {"permissions", "perms", "[reset]", "show saved always-allow rules", 1,
      cmd_permissions},
-    {"yolo", "", "", "toggle auto-approve for this run", 1, cmd_yolo},
+    {"approval", "", "[ask|auto|yolo]", "how tools get approved (Shift+Tab)",
+     1, cmd_approval},
+    {"yolo", "", "", "toggle approving everything", 1, cmd_yolo},
+    {"sidebar", "", "", "show or hide the session sidebar", 1, cmd_sidebar},
+    {"mouse", "", "", "toggle mouse support (Shift+drag selects)", 1,
+     cmd_mouse},
     {"max-steps", "", "[N]", "tool steps allowed per turn", 1, cmd_max_steps},
     {"status", "", "", "session, model, context and settings", 1, cmd_status},
     {"todo", "tasks", "", "show the agent's task list", 1, cmd_todo},
@@ -3589,8 +4496,11 @@ static int handle_slash(tui_t *t, const char *line, int *should_quit) {
                      c->name);
     return 1;
   }
+  char before[sizeof(t->status_msg)];
+  memcpy(before, t->status_msg, sizeof(before));
   c->fn(t, arg, should_quit);
-  status_idle(t);
+  if (strcmp(before, t->status_msg) == 0)
+    status_idle(t);
   return 1;
 }
 
@@ -3762,6 +4672,19 @@ static void *turn_thread(void *arg) {
     if (t->hist.items[i].kind == BLK_TOOL)
       attach_tool_output_from_session(t, &t->hist.items[i]);
   }
+  if (rc == 0) {
+    const cst_agent_config_t *cfg = cst_agent_config(t->agent);
+    block_t *fb = blocks_push(&t->hist);
+    if (fb && cfg) {
+      char line[256];
+      int n = snprintf(line, sizeof(line), "\033[97m%s\033[39m %s %s %s %.1fs",
+                       cfg->plan_mode ? "Plan" : "Build", g_ascii ? "-" : "·",
+                       cfg->model, g_ascii ? "-" : "·",
+                       since_ms(&t->turn_t0) / 1000.0);
+      fb->kind = BLK_FOOTER;
+      block_set_body(fb, line, n > 0 ? strlen(line) : 0);
+    }
+  }
   t->turn_done = 1;
   t->busy = 0;
   tui_mark_dirty(t);
@@ -3903,6 +4826,189 @@ static int submit_input(tui_t *t, int busy) {
   return start_turn(t, prompt);
 }
 
+/* Byte offset nearest to visual (row, col) of the input, matching
+ * input_layout's wrapping. */
+static size_t input_hit(const tui_t *t, int want_row, int want_col) {
+  int row = 0, col = IN_COL;
+  int right = (t->in_w > 0 ? t->in_w : t->cols) - 2;
+  size_t i = 0, best = t->in_len;
+  while (i < t->in_len) {
+    if (row == want_row && col >= want_col)
+      return i;
+    if (row > want_row)
+      return best;
+    if (t->inbuf[i] == '\n') {
+      if (row == want_row)
+        return i;
+      row++;
+      col = IN_COL;
+      i++;
+      continue;
+    }
+    wchar_t wc;
+    size_t eaten;
+    utf8_decode(t->inbuf + i, t->in_len - i, &wc, &eaten);
+    int cw = utf8_width(wc == L'\t' ? L' ' : wc);
+    if (col + cw > right && col > IN_COL) {
+      if (row == want_row)
+        return i;
+      row++;
+      col = IN_COL;
+    }
+    best = i + eaten;
+    col += cw;
+    i += eaten;
+  }
+  return t->in_len;
+}
+
+static void toggle_plan(tui_t *t);
+static int run_palette(tui_t *t, int busy, int *quit);
+static void after_edit(tui_t *t);
+
+/* Returns -2 to quit (palette → /quit), else 0. */
+static int handle_click(tui_t *t, int y, int x, int busy) {
+  /* completion rows */
+  if (g_comp_y0 >= 0 && t->comp_n > 0 && y >= g_comp_y0 &&
+      y < g_comp_y0 + t->comp_n && x >= g_comp_x0 && x < g_comp_x0 + g_comp_w) {
+    t->comp_sel = y - g_comp_y0;
+    accept_completion(t);
+    after_edit(t);
+    redraw_all(t);
+    return 0;
+  }
+  /* input box */
+  if (y >= t->in_y && y < t->in_y + t->in_h && x >= t->in_x &&
+      x < t->in_x + t->in_w) {
+    int h = t->input_rows > 0 ? t->input_rows : 1;
+    int pad = (t->in_h - h - 1) / 2;
+    int ry = y - t->in_y;
+    if (ry == pad + h) {
+      if (x - t->in_x < IN_COL + 6)
+        toggle_plan(t);
+      return 0;
+    }
+    int cr, cc;
+    input_layout(t, NULL, NULL, &cr, &cc);
+    int top = cr >= h ? cr - h + 1 : 0;
+    int row = ry - pad + top;
+    if (row < 0)
+      row = 0;
+    t->cur = input_hit(t, row, x - t->in_x);
+    draw_input(t);
+    return 0;
+  }
+  /* status row: "ctrl+p commands" */
+  if (y == t->rows - 1 && t->cmd_x0 >= 0 && x >= t->cmd_x0 && x <= t->cmd_x1) {
+    int quit = 0;
+    return run_palette(t, busy, &quit) == -2 || quit ? -2 : 0;
+  }
+  /* transcript blocks */
+  if (!t->home && t->logw) {
+    int lh, lw;
+    getmaxyx(t->logw, lh, lw);
+    int ry = y - t->log_y, rx = x - t->log_x;
+    if (ry < 0 || ry >= lh || rx < 0 || rx >= lw || ry >= t->row_blk_cap)
+      return 0;
+    int bi = t->row_blk[ry];
+    if (bi < 0 || bi >= t->hist.n)
+      return 0;
+    block_t *b = &t->hist.items[bi];
+    if (b->kind == BLK_THINK) {
+      t->focus_think_idx = bi;
+      b->expanded = !b->expanded;
+    } else if (b->kind == BLK_TOOL) {
+      t->last_tool_idx = bi;
+      b->expanded = !b->expanded;
+    } else {
+      return 0;
+    }
+    draw_log(t);
+  }
+  return 0;
+}
+
+/* Tab completes after "/" at the start or an "@word" under the cursor. */
+static int wants_completion(const tui_t *t) {
+  if (t->in_len && t->inbuf[0] == '/')
+    return 1;
+  size_t i = t->cur;
+  while (i > 0 && t->inbuf[i - 1] != ' ' && t->inbuf[i - 1] != '\n')
+    i--;
+  return i < t->cur && t->inbuf[i] == '@';
+}
+
+static void toggle_plan(tui_t *t) {
+  cst_agent_config_t *cfg = cst_agent_config_mut(t->agent);
+  cfg->plan_mode = !cfg->plan_mode;
+  set_status(t, cfg->plan_mode ? "Plan mode: read-only tools, answers with a "
+                                 "plan"
+                               : "Build mode: all tools");
+  draw_status(t);
+  draw_input(t);
+}
+
+/* Ctrl+P: every slash command plus a few key actions, filterable. */
+static int run_palette(tui_t *t, int busy, int *quit) {
+  enum { PAL_MODE = -1, PAL_APPROVAL = -2, PAL_THOUGHT = -3 };
+  static const struct {
+    int id;
+    const char *label;
+  } extra[] = {
+      {PAL_MODE, "Switch Build / Plan mode          tab"},
+      {PAL_APPROVAL, "Cycle approval ask/auto/yolo      shift+tab"},
+      {PAL_THOUGHT, "Toggle the last thought           ctrl+o"},
+  };
+  int ne = (int)(sizeof(extra) / sizeof(extra[0]));
+  int nc;
+  const slash_cmd_t *tab = slash_table(&nc);
+  static char items[96][128];
+  int map[96];
+  int n = 0;
+  for (int i = 0; i < ne && n < 96; i++, n++) {
+    snprintf(items[n], sizeof(items[n]), "%s", extra[i].label);
+    map[n] = extra[i].id;
+  }
+  for (int i = 0; i < nc && n < 96; i++, n++) {
+    snprintf(items[n], sizeof(items[n]), "/%-12s %.100s", tab[i].name,
+             tab[i].desc);
+    map[n] = i;
+  }
+  int pick = picker_run(t, "Commands", items, n, -1);
+  if (pick < 0)
+    return 0;
+  switch (map[pick]) {
+  case PAL_MODE:
+    toggle_plan(t);
+    return 0;
+  case PAL_APPROVAL:
+    set_approval(t, (approval_mode(t) + 1) % 3);
+    redraw_all(t);
+    return 0;
+  case PAL_THOUGHT:
+    toggle_think(t);
+    return 0;
+  default:
+    break;
+  }
+  const slash_cmd_t *c = &tab[map[pick]];
+  char line[64];
+  snprintf(line, sizeof(line), "/%s", c->name);
+  if (c->args[0] == '<') { /* needs an argument: let the user type it */
+    snprintf(line, sizeof(line), "/%s ", c->name);
+    input_set(t, line);
+    redraw_all(t);
+    return 0;
+  }
+  if (busy) {
+    handle_slash(t, line, quit);
+    redraw_all(t);
+    return *quit ? -2 : 0;
+  }
+  char *p = xstrdup(line);
+  return p ? start_turn(t, p) : 0;
+}
+
 /* --- modal key loops ------------------------------------------------------ */
 
 static void perm_answer(tui_t *t, int ans) {
@@ -3952,7 +5058,7 @@ static void run_perm_modal(tui_t *t) {
       request_cancel_ui(t);
       break;
     }
-    if (wch == L'a' || wch == L'A') {
+    if ((wch == L'a' || wch == L'A') && !t->perm_sandbox) {
       perm_answer(t, CST_PERM_ALWAYS_TOOL);
       break;
     }
@@ -4052,16 +5158,8 @@ static void tui_free(tui_t *t) {
   free(t->pending_prompt);
   free(t->perm_preview);
   live_end_cleanup(t);
-  if (t->header)
-    delwin(t->header);
-  if (t->logw)
-    delwin(t->logw);
-  if (t->todow)
-    delwin(t->todow);
-  if (t->status)
-    delwin(t->status);
-  if (t->input)
-    delwin(t->input);
+  free_windows(t);
+  free(t->row_blk);
   blocks_free(&t->hist);
   pthread_mutex_destroy(&t->mu);
 }
@@ -4129,6 +5227,15 @@ int cst_tui_run(cst_agent_t *agent) {
   t.focus_think_idx = -1;
   t.hist_browse = -1;
   t.show_todo = 1;
+  t.show_side = 1;
+  t.mouse_on = 1;
+  {
+    int sk = cst_sandbox_probe();
+    t.sandbox_name = sk == CST_SANDBOX_NONE ? "rules" : cst_sandbox_name(sk);
+  }
+  t.tip = TIPS[(unsigned)time(NULL) % (sizeof(TIPS) / sizeof(TIPS[0]))];
+  where_label(cst_agent_config(agent)->workspace_root, t.where,
+              sizeof(t.where));
   pthread_mutex_init(&t.mu, NULL);
   blocks_init(&t.hist);
   if (!t.hist.items) {
@@ -4162,9 +5269,16 @@ int cst_tui_run(cst_agent_t *agent) {
     memset(key, 0, sizeof(key));
   }
   cst_settings_remember(cfg);
+  if (am_models(cfg->provider, NULL, 0) < 0)
+    start_probe(&t);
   redraw_all(&t);
 
   for (;;) {
+    if (g_am_changed) {
+      g_am_changed = 0;
+      am_check_model(&t);
+      draw_status(&t);
+    }
     tui_lock(&t);
     int dirty = t.dirty;
     int turn_done = t.turn_done;
@@ -4190,7 +5304,7 @@ int cst_tui_run(cst_agent_t *agent) {
       redraw_all(&t);
     if (busy) {
       t.spin++;
-      draw_header(&t);
+      draw_status(&t);
       draw_input(&t);
     }
 
@@ -4253,7 +5367,11 @@ int cst_tui_run(cst_agent_t *agent) {
             if (t.log_scroll < 0)
               t.log_scroll = 0;
             draw_log(&t);
+          } else if (ev.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)) {
+            if (handle_click(&t, ev.y, ev.x, busy) == -2)
+              goto out;
           }
+          draw_input(&t); /* keep the terminal cursor in the box */
         }
         continue;
       }
@@ -4338,6 +5456,15 @@ int cst_tui_run(cst_agent_t *agent) {
         if (t.comp_n > 0) {
           t.comp_sel = (t.comp_sel + t.comp_n - 1) % t.comp_n;
           draw_log(&t);
+          draw_input(&t);
+        } else {
+          set_approval(&t, (approval_mode(&t) + 1) % 3);
+          char label[64];
+          approval_label(&t, label, sizeof(label));
+          char msg[160];
+          snprintf(msg, sizeof(msg), "approval: %s", label);
+          set_status(&t, msg);
+          redraw_all(&t);
         }
         continue;
       case KEY_ENTER:
@@ -4459,8 +5586,14 @@ int cst_tui_run(cst_agent_t *agent) {
       insert_newline(&t);
       continue;
     case 15: /* Ctrl+O */
-      toggle_last_tool(&t);
+      toggle_think(&t);
       continue;
+    case 16: { /* Ctrl+P */
+      int quit = 0;
+      if (run_palette(&t, busy, &quit) == -2 || quit)
+        goto out;
+      continue;
+    }
     case 20: /* Ctrl+T */
       t.show_todo = !t.show_todo;
       layout(&t);
@@ -4477,13 +5610,13 @@ int cst_tui_run(cst_agent_t *agent) {
       if (t.comp_n > 0) {
         accept_completion(&t);
         after_edit(&t);
-      } else if (t.in_len == 0) {
-        toggle_think(&t);
-      } else {
+      } else if (wants_completion(&t)) {
         t.comp_off = 0;
         update_completion(&t);
         draw_log(&t);
         draw_input(&t);
+      } else {
+        toggle_plan(&t);
       }
       continue;
     case 127:
@@ -4500,12 +5633,14 @@ int cst_tui_run(cst_agent_t *agent) {
       after_edit(&t);
     }
   }
-
+out:
   if (t.busy) {
     cst_agent_request_cancel(t.agent);
     for (int i = 0; i < 50 && t.busy; i++)
       usleep(100000);
   }
+  for (int i = 0; i < 20 && g_am_threads > 0; i++)
+    usleep(100000); /* let a /models probe finish before curl cleanup */
 
   tui_free(&t);
 #ifdef NCURSES_VERSION

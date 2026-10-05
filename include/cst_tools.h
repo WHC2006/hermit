@@ -40,6 +40,7 @@ typedef struct cst_tool_ctx {
   /* todo_write: the list was replaced (text form, one item per line). */
   void (*set_todo)(const char *text, void *ud);
   void *todo_ud;
+  int sandbox; /* run_shell: confine to the workspace (cst_sandbox.h) */
 } cst_tool_ctx_t;
 
 typedef int (*cst_tool_run_fn)(const cst_tool_ctx_t *ctx,
