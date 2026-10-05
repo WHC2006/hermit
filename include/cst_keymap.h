@@ -90,6 +90,14 @@ int cst_key_parse(const char *s);
 /* code → canonical name ("ctrl+x", "tab", "alt+up", ...). */
 const char *cst_key_name(int code, char *buf, size_t n);
 
+/* Kitty keyboard protocol ("disambiguate" flag): the report CSI cp;1+mods u
+ * (mods: 1 shift, 2 alt, 4 ctrl) → the input a legacy terminal would send,
+ * so the rest of the TUI needs no changes. Alt becomes an Esc prefix;
+ * shift/ctrl+enter become alt+enter (newline) and ctrl+backspace becomes
+ * alt+backspace (delete word); shift+tab is CST_K_BTAB. Writes up to two codes
+ * to out and returns how many (0 when the report means nothing to us). */
+int cst_key_from_kitty(int cp, int mods, int out[2]);
+
 #define CST_KEYMAP_MAX 128
 typedef struct {
   int action;
