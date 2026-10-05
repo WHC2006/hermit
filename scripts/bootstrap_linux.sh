@@ -99,6 +99,7 @@ main() {
   run_make install PREFIX="$prefix" >/dev/null
   cat >"$prefix/bin/cst-agent-update" <<EOF
 #!$(command -v bash)
+export CST_AGENT_PREFIX="\${CST_AGENT_PREFIX:-$prefix}"
 exec bash "$dir/scripts/bootstrap_linux.sh" "$dir" "\$@"
 EOF
   chmod 0755 "$prefix/bin/cst-agent-update"
