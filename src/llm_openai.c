@@ -805,11 +805,11 @@ int cst_llm_list_models(const char *api_base, const char *api_key,
   }
   CURL *curl = curl_easy_init();
   if (!curl) {
-      snprintf(err, err_sz, "curl init failed");
-      return -1;
-    }
-    llm_apply_ca_bundle(curl);
-    char url[1024];
+    snprintf(err, err_sz, "curl init failed");
+    return -1;
+  }
+  llm_apply_ca_bundle(curl);
+  char url[1024];
   size_t bl = strlen(api_base);
   while (bl && api_base[bl - 1] == '/')
     bl--;
