@@ -127,7 +127,7 @@ jobs:
           $SUDO apt-get update
           $SUDO apt-get install -y --no-install-recommends \
             ca-certificates curl git cmake ninja-build make pkg-config \
-            python3 zip perl xz-utils
+            python3 zip unzip perl xz-utils
       - name: Install Nix (TUNA)
         run: |
           if ! command -v nix-shell >/dev/null; then
