@@ -192,6 +192,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "warning: the process code page is not UTF-8 (Windows 10 "
                     "1903 or later is required); non-ASCII text may break\n");
   os_set_prog_path(argv[0]);
+  os_temp_dir_export();
   curl_global_init(CURL_GLOBAL_DEFAULT);
 
   cst_agent_config_t cfg = {0};

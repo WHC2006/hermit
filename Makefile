@@ -114,7 +114,8 @@ TESTS = \
 	tests/test_subagent \
 	tests/test_lowil \
 	tests/test_win_utf8 \
-	tests/test_os_dir
+	tests/test_os_dir \
+	tests/test_tmpdir
 
 TEST_LIBS = -lm $(CURL_LIBS) $(PTHREAD_LIBS)
 
