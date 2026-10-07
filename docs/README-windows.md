@@ -160,12 +160,19 @@ scripts/bootstrap_msys2.sh
 
 ### 发布
 
+CI：推 `main` 或 `v*` tag 且 `windows-cross` 成功后，自动把 zip / `.sha256` 发到
+Gitea Release `vVERSION`（版本来自 `include/cst_version.h`；同名资源替换）。仓库 Secrets
+可设 `RELEASE_TOKEN`（`write:repository`），没有则用 Actions 自带 token。
+
+本地：
+
 ```bash
 GITEA_TOKEN=... scripts/release_windows.sh --build
 ```
 
 创建（或复用）`vVERSION` Release，上传 zip 和 `.sha256`。token 只从环境变量读取，经 stdin
-交给 curl，不会出现在命令行参数、磁盘或输出里。
+交给 curl，不会出现在命令行参数、磁盘或输出里。发版前先 bump `cst_version.h`；推
+`vX.Y.Z` tag 时必须与头文件一致。
 
 ## 已知限制
 
