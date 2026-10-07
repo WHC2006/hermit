@@ -237,9 +237,10 @@ foreach(t ${_CST_SMALL_TESTS})
   elseif(t STREQUAL test_json_baseline)
     add_executable(${t} tests/${t}.c src/json_baseline.c vendor/cjson/cJSON.c)
   elseif(t STREQUAL test_replay_starvation OR t STREQUAL test_replay_real)
-    # cst_test_util.h static helpers reference os_*; gcc -O0 keeps unused ones
+    # cst_test_util.h static helpers reference os_*; gcc -O0 keeps unused ones.
+    # On Windows os_win.c also needs util.c (cst_buf_*, cst_utf8_valid).
     add_executable(${t} tests/${t}.c src/ctl_parse.c src/json_baseline.c
-      vendor/cjson/cJSON.c src/os_compat.c src/os_win.c)
+      vendor/cjson/cJSON.c src/os_compat.c src/os_win.c src/util.c)
     if(WIN32)
       target_link_libraries(${t} PRIVATE advapi32 user32)
     endif()

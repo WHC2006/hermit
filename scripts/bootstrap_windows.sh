@@ -41,7 +41,8 @@ echo "==> cmake (Windows, TUI)"
 cmake -S . -B build-win-tui -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
   -DCMAKE_BUILD_TYPE=Release -DCST_BUILD_TUI=ON
-cmake --build build-win-tui
+# Package only needs the agent binary; skip host-unrunnable Win32 tests.
+cmake --build build-win-tui --target cst-agent
 
 echo "==> package"
 scripts/package_windows.sh
