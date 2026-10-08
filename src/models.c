@@ -1,6 +1,11 @@
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+
 #include "cst_agent.h"
 
 #include <string.h>
+#include <time.h>
 
 /* Provider and model data live in model_registry.c (cst_models.h). */
 

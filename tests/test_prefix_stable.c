@@ -210,7 +210,7 @@ static void test_vision(const char *root) {
   snprintf(cfg.workspace_root, sizeof(cfg.workspace_root), "%s", root);
   snprintf(cfg.session_path, sizeof(cfg.session_path), "%s/blind.jsonl", dir);
   snprintf(cfg.api_base, sizeof(cfg.api_base), "http://replay/v1");
-  snprintf(cfg.model, sizeof(cfg.model), "deepseek-flash");
+  snprintf(cfg.model, sizeof(cfg.model), "deepseek-v4-pro");
   snprintf(cfg.provider, sizeof(cfg.provider), "deepseek");
   cfg.protocol = CST_PROTO_NATIVE_EOS;
   cfg.max_steps = 4;
@@ -220,7 +220,7 @@ static void test_vision(const char *root) {
   EXPECT(a != NULL, "blind agent");
   if (!a)
     return;
-  EXPECT(cst_agent_sees_images(a) == 0, "deepseek-flash is text only");
+  EXPECT(cst_agent_sees_images(a) == 0, "deepseek-v4-pro is text only");
   EXPECT(cst_agent_attach_bytes(a, "shot.png", (const char *)png, pn, err,
                                 sizeof(err)) == 0,
          "attach to a blind model");

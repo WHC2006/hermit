@@ -31,6 +31,9 @@
   "models": [
     {"match": "deepseek", "context": 1000000, "vision": false,
      "price": {"currency": "¥", "miss": 2, "hit": 0.04, "out": 8, "offpeak_half": true}},
+    {"match": "deepseek-flash", "vision": true},
+    {"match": "deepseek-chat", "vision": true},
+    {"match": "deepseek-reasoner", "vision": true},
     {"match": "deepseek-v4-pro",
      "price": {"currency": "¥", "miss": 9, "hit": 0.3, "out": 27, "offpeak_half": true}},
     {"match": "deepseek-vl", "vision": true},

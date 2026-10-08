@@ -162,7 +162,14 @@ static void parts_add_text(cJSON *parts, cJSON *txt) {
     cJSON_Delete(txt);
     return;
   }
-  cJSON_AddItemToArray(parts, txt);
+  if (!txt->valuestring || !txt->valuestring[0]) {
+    cJSON_Delete(txt);
+    return;
+  }
+  cJSON *t = cJSON_CreateObject();
+  cJSON_AddStringToObject(t, "type", "text");
+  cJSON_AddItemToObject(t, "text", txt);
+  cJSON_AddItemToArray(parts, t);
 }
 
 /* One stored image as an image_url part, or NULL with why filled in. */
