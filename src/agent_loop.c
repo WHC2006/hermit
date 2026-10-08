@@ -3,7 +3,9 @@
 #endif
 
 #include "cJSON.h"
+#include "cst_attach.h"
 #include "cst_agent.h"
+#include "cst_mcp.h"
 #include "cst_metrics.h"
 #include "cst_perms.h"
 #include "cst_sandbox.h"
@@ -324,24 +326,32 @@ static void os_label(char *out, size_t n) {
 #endif
 }
 
-static void put_env(cst_buf_t *b, const cst_agent_config_t *cfg) {
-  char osl[256], br[128], day[32];
-  os_label(osl, sizeof(osl));
+static void today(char *out, size_t n) {
   time_t now = time(NULL);
   struct tm tmv;
   os_localtime(&now, &tmv);
-  strftime(day, sizeof(day), "%Y-%m-%d", &tmv);
+  strftime(out, n, "%Y-%m-%d", &tmv);
+}
+
+static const char *approval_desc(const cst_agent_config_t *cfg) {
+  return cfg->auto_approve ? "yolo (no confirmations)"
+         : cfg->approval == CST_APPROVAL_ASK
+             ? "ask (the user confirms writes and commands)"
+         : cfg->approval == CST_APPROVAL_AUTO
+             ? "auto (edits run; risky commands need confirmation)"
+             : "yolo (no confirmations)";
+}
+
+static void put_env(cst_buf_t *b, const cst_agent_config_t *cfg) {
+  char osl[256], br[128], day[32];
+  os_label(osl, sizeof(osl));
+  today(day, sizeof(day));
   git_branch(cfg->workspace_root, br, sizeof(br));
   cst_buf_printf(b, "\nEnvironment:\n- OS: %s; date: %s\n- Workspace: %s%s%s%s\n",
                  osl, day, cfg->workspace_root[0] ? cfg->workspace_root : ".",
                  br[0] ? " (git: " : " (not a git repo", br,
                  ")");
-  const char *ap = cfg->auto_approve ? "yolo (no confirmations)"
-                   : cfg->approval == CST_APPROVAL_ASK
-                       ? "ask (the user confirms writes and commands)"
-                   : cfg->approval == CST_APPROVAL_AUTO
-                       ? "auto (edits run; risky commands need confirmation)"
-                       : "yolo (no confirmations)";
+  const char *ap = approval_desc(cfg);
   if (tool_on(cfg, "run_shell")) {
     int sb = cst_sandbox_probe();
     cst_buf_printf(b, "- Approval: %s; shell sandbox: %s\n", ap,
@@ -495,6 +505,27 @@ struct cst_agent {
   char undo_tag[64];
   long last_prompt_tokens;
   cst_perms_t *perms;
+  /* Images the user picked for the next turn (owned; consumed on send). */
+  cst_attachment_t *pending;
+  int npending, cappending;
+  /* Prefix cache: the request is the frozen system prompt + tools snapshot
+   * followed by the session, which only grows until a rebase. */
+  cst_model_caps_t caps;
+  char caps_model[128];
+  char *tools_json;  /* frozen tools[] (owned) */
+  uint64_t tools_sig; /* tool settings it was built from */
+  int win_start;      /* first session message still sent (chunked window) */
+  uint64_t *prev_hash; /* per-message hashes of the previous request */
+  int nprev, capprev;
+  uint64_t prev_tools;
+  char prev_model[128];
+  int rebased;     /* the session was compacted since the last request */
+  int prefix_off;  /* DeepSeek refused prefix completion */
+  int hints_off;   /* the provider refused cache hints (HTTP 400) */
+  int images_off;  /* the provider refused a request with images (HTTP 400) */
+  char images_off_model[128]; /* ...for this model */
+  char cache_key[128];
+  cst_usage_t usage, turn_usage;
 };
 
 typedef enum {
@@ -514,6 +545,8 @@ typedef struct {
   pc_status_t status;
   char *output;
   size_t output_len;
+  cst_attachment_t *attach; /* images the tool produced (owned) */
+  int nattach;
   const char *origin; /* native / ctl / xml */
   double t_open, t_ready, t_exec_start, t_exec_end;
 } pcall_t;
@@ -527,8 +560,13 @@ typedef struct {
   double t0;
   cst_buf_t text; /* confirmed answer text (no tool syntax) */
   cst_buf_t raw;  /* visible stream with tool syntax, think stripped */
+  cst_buf_t think; /* reasoning, kept for providers that want it back */
   size_t raw_mark;
   int in_think;
+  int native_opened; /* a native tool call started streaming */
+  int cont;          /* prefix continuations done in this step */
+  int prefix_break;  /* first message that differs from the last request */
+  const char *prefix_reason;
   char tagbuf[16];
   size_t taglen;
   ctl_parser_t *ctl;
@@ -615,12 +653,14 @@ static void turn_free(turn_t *t) {
     cst_tool_call_clear(&t->calls[i].call);
     free(t->calls[i].raw_args);
     free(t->calls[i].output);
+    cst_attachments_free(t->calls[i].attach, t->calls[i].nattach);
   }
   free(t->calls);
   t->calls = NULL;
   t->ncalls = t->cap = 0;
   cst_buf_free(&t->text);
   cst_buf_free(&t->raw);
+  cst_buf_free(&t->think);
   if (t->mm)
     mm_scan_destroy(t->mm);
   if (t->ctl)
@@ -892,6 +932,20 @@ static void exec_begin(turn_t *t, pcall_t *pc, exec_t *x) {
     hook_status(t, "unknown tool");
     return;
   }
+  /* Plan mode keeps these in tools[] (a stable prefix) and refuses here. */
+  if (a->cfg.plan_mode &&
+      (def->perm == CST_TP_WRITE || def->perm == CST_TP_SHELL)) {
+    char msg[320];
+    snprintf(msg, sizeof(msg),
+             "error: Plan mode is on (read-only), so %.64s was not run. Keep "
+             "investigating with read-only tools and answer with a plan; the "
+             "user switches to Build mode to carry it out.",
+             c->name);
+    set_output(pc, msg, strlen(msg), 1);
+    pc->status = PC_DENIED;
+    hook_tool(t, "denied", c, detail);
+    return;
+  }
   if (pc->invalid) {
     const char *msg = "error: tool arguments are not a valid JSON object (or "
                       "exceed 1 MiB); nothing was executed";
@@ -1024,6 +1078,11 @@ static void exec_end(turn_t *t, pcall_t *pc, exec_t *x) {
       }
     }
     set_output(pc, tr->out ? tr->out : "", tr->out_len, tr->exit_code);
+    if (tr->attach && tr->nattach > 0) {
+      cst_attachments_free(pc->attach, pc->nattach);
+      pc->attach = cst_attachments_dup(tr->attach, tr->nattach);
+      pc->nattach = pc->attach ? tr->nattach : 0;
+    }
     cst_tool_result_free(tr);
     if (x->mutating)
       a->write_epoch++;
@@ -1239,6 +1298,8 @@ static void feed_visible(turn_t *t, const char *data, size_t len) {
 }
 
 static void think_out(turn_t *t, const char *s, size_t n) {
+  if (n && t->a->caps.reasoning_passback)
+    cst_buf_append(&t->think, s, n);
   if (t->hooks && t->hooks->on_think_delta && n)
     t->hooks->on_think_delta(s, n, t->hooks->userdata);
 }
@@ -1297,6 +1358,7 @@ static void on_native_open(int index, const char *id, const char *name,
                            void *ud) {
   turn_t *t = ud;
   flush_held_text(t);
+  t->native_opened = 1;
   if (index >= 0 && index < 64)
     t->native_open_t[index] = rel_ms(t);
   ctl_tool_call_t tmp;
@@ -1334,6 +1396,7 @@ static void on_native_tool(const char *id, const char *name,
 typedef struct {
   cst_message_t *msgs;
   int n;
+  int ntail; /* trailing request-only messages (nudge, prefix) */
   char **owned;
   int nowned;
 } req_msgs_t;
@@ -1426,126 +1489,84 @@ static char *render_calls_as_text(cst_protocol_t p, const char *content,
   return cst_buf_steal(&b);
 }
 
-static int ctx_window(void) {
-  const char *e = getenv("CST_CTX_WINDOW");
-  if (e && atoi(e) > 0)
-    return atoi(e);
-  return CST_AGENT_CTX_WINDOW;
+int cst_message_is_note(const cst_message_t *m) {
+  return m && m->role == CST_ROLE_USER && m->meta_json &&
+         strstr(m->meta_json, "\"kind\":\"note\"");
 }
+#define msg_is_note cst_message_is_note
 
-/* Big tool outputs from turns this far back go out as a one-line stub (the
- * session file keeps them whole). */
-#define STUB_TURNS 3
-#define STUB_MIN (2 * 1024)
-
-/* "path"/"pattern"/"cmd"/"url" argument of call id in a tool_calls array. */
-static void call_hint(const cJSON *calls, const char *id, char *out,
-                      size_t n) {
-  out[0] = 0;
-  const cJSON *tc = NULL;
-  cJSON_ArrayForEach(tc, calls) {
-    const cJSON *cid = cJSON_GetObjectItemCaseSensitive(tc, "id");
-    if (!cJSON_IsString(cid) || strcmp(cid->valuestring, id) != 0)
-      continue;
-    const cJSON *fn = cJSON_GetObjectItemCaseSensitive(tc, "function");
-    const cJSON *ar = cJSON_GetObjectItemCaseSensitive(fn, "arguments");
-    cJSON *args = cJSON_IsString(ar) ? cJSON_Parse(ar->valuestring) : NULL;
-    static const char *const keys[] = {"path", "pattern", "cmd", "command",
-                                       "url"};
-    for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
-      const cJSON *v = cJSON_GetObjectItemCaseSensitive(args, keys[k]);
-      if (cJSON_IsString(v)) {
-        size_t l = strlen(v->valuestring);
-        size_t keep = cst_utf8_floor(v->valuestring, l > 80 ? 80 : l);
-        snprintf(out, n, " %.*s%s", (int)keep, v->valuestring,
-                 keep < l ? "…" : "");
-        for (char *q = out; *q; q++)
-          if (*q == '\n')
-            *q = ' ';
+/* Where the request starts in the session. Normally the very first message,
+ * so every request extends the previous one. CST_CTX_WINDOW=N keeps the
+ * start fixed until more than N messages follow it, then jumps so N/2
+ * remain: one cache miss per jump instead of one per step. When the last
+ * request filled 85% of the context window the oldest half is dropped. */
+static int window_start(cst_agent_t *a, int n) {
+  int start = a->win_start > 0 && a->win_start < n ? a->win_start : 0;
+  const char *e = getenv("CST_CTX_WINDOW");
+  int win = e ? atoi(e) : 0;
+  int count = 0;
+  for (int i = start; i < n; i++)
+    count += cst_session_get(a->session, i)->role != CST_ROLE_SYSTEM;
+  int keep = -1;
+  if (win > 0 && count > win)
+    keep = win / 2 > 0 ? win / 2 : 1;
+  long ctx = cst_model_context_tokens(a->cfg.model);
+  if (ctx > 0 && a->last_prompt_tokens > ctx / 100 * 85 && count > 2) {
+    int half = count / 2;
+    keep = keep < 0 || half < keep ? half : keep;
+    a->last_prompt_tokens = 0; /* once until the next usage report */
+  }
+  if (keep >= 0) {
+    int seen = 0;
+    for (int i = n - 1; i > start; i--) {
+      if (cst_session_get(a->session, i)->role == CST_ROLE_SYSTEM)
+        continue;
+      if (++seen >= keep) {
+        start = i;
         break;
       }
     }
-    cJSON_Delete(args);
-    return;
   }
-}
-
-static char *stub_text(const char *name, const char *hint, const char *body,
-                       size_t n) {
-  size_t lines = 0;
-  for (size_t i = 0; i < n; i++)
-    lines += body[i] == '\n';
-  if (n && body[n - 1] != '\n')
-    lines++;
-  cst_buf_t b = {0};
-  cst_buf_printf(&b,
-                 "[output elided: %s%s returned %zu line%s (%.1f KB) in an "
-                 "earlier turn; call it again if you still need it]",
-                 name && name[0] ? name : "tool", hint, lines,
-                 lines == 1 ? "" : "s", (double)n / 1024.0);
-  return cst_buf_steal(&b);
+  a->win_start = start;
+  return start;
 }
 
 static int build_request_msgs(cst_agent_t *a, cst_protocol_t proto,
                               const char *nudge, req_msgs_t *r) {
   memset(r, 0, sizeof(*r));
   int n = cst_session_count(a->session);
-  r->msgs = calloc((size_t)n + 2, sizeof(cst_message_t));
-  r->owned = calloc((size_t)n + 3, sizeof(char *));
+  r->msgs = calloc((size_t)n + 3, sizeof(cst_message_t));
+  r->owned = calloc((size_t)n + 4, sizeof(char *));
   if (!r->msgs || !r->owned) {
     req_msgs_free(r);
     return -1;
   }
+  /* the system prompt frozen in the session (see ensure_system) */
+  const cst_message_t *sys = NULL;
+  for (int i = 0; i < n && !sys; i++) {
+    const cst_message_t *m = cst_session_get(a->session, i);
+    if (m->role == CST_ROLE_SYSTEM)
+      sys = m;
+  }
   r->msgs[r->n].role = CST_ROLE_SYSTEM;
   r->msgs[r->n].content =
-      own(r, cst_agent_build_prompt(&a->cfg, proto, a->notes));
+      sys ? sys->content
+          : own(r, cst_agent_build_prompt(&a->cfg, proto, a->notes));
   r->n++;
 
-  int nonsys = 0;
-  for (int i = 0; i < n; i++) {
-    if (cst_session_get(a->session, i)->role != CST_ROLE_SYSTEM)
-      nonsys++;
-  }
-  int skip = nonsys > ctx_window() ? nonsys - ctx_window() : 0;
   int text_proto = cst_protocol_is_text(proto);
   int leading = 1;
-  /* real user messages after each index (drives stubbing) */
-  int *later = NULL;
-  if (a->cfg.tool_profile != CST_TOOLS_MINIMAL && n > 0) {
-    later = calloc((size_t)n, sizeof(int));
-    int cnt = 0;
-    for (int i = n - 1; later && i >= 0; i--) {
-      later[i] = cnt;
-      const cst_message_t *m = cst_session_get(a->session, i);
-      if (m->role == CST_ROLE_USER && !m->tool_call_id[0])
-        cnt++;
-    }
-  }
-  cJSON *calls = NULL;
-  for (int i = 0; i < n; i++) {
+  for (int i = window_start(a, n); i < n; i++) {
     const cst_message_t *m = cst_session_get(a->session, i);
     if (m->role == CST_ROLE_SYSTEM)
       continue;
-    if (m->role == CST_ROLE_ASSISTANT && later) {
-      cJSON_Delete(calls);
-      calls = m->tool_calls_json && later[i] >= STUB_TURNS
-                  ? cJSON_Parse(m->tool_calls_json)
-                  : NULL;
-    }
-    if (skip > 0) {
-      skip--;
-      continue;
-    }
-    int stub = later && later[i] >= STUB_TURNS && m->content &&
-               strlen(m->content) > STUB_MIN &&
-               (m->role == CST_ROLE_TOOL ||
-                (m->role == CST_ROLE_USER && m->tool_call_id[0]));
     /* never start the window with orphan results */
     if (leading && (m->role == CST_ROLE_TOOL ||
                     (m->role == CST_ROLE_USER && m->tool_call_id[0])))
       continue;
     leading = 0;
     cst_message_t mm = *m;
+    mm.prefix = 0;
     if (text_proto && m->role == CST_ROLE_ASSISTANT && m->tool_calls_json) {
       mm.content = own(r, render_calls_as_text(proto, m->content,
                                                m->tool_calls_json));
@@ -1559,58 +1580,241 @@ static int build_request_msgs(cst_agent_t *a, cst_protocol_t proto,
       const char *nl = strchr(body, '\n');
       if (strncmp(body, "[tool ", 6) == 0 && nl)
         body = nl + 1;
-      char *st = NULL;
-      if (stub) {
-        char hint[128];
-        call_hint(calls, m->tool_call_id, hint, sizeof(hint));
-        st = stub_text(m->tool_name, hint, body, strlen(body));
-        if (st)
-          body = st;
-      }
       mm.role = CST_ROLE_USER;
       mm.content = own(r, result_frame(m->tool_call_id, code, body,
                                        strlen(body), a->cfg.tool_out_cap));
-      free(st);
-    } else if (stub && m->role == CST_ROLE_TOOL) {
-      const char *nl = strchr(m->content, '\n');
-      size_t hl = nl && strncmp(m->content, "[tool ", 6) == 0
-                      ? (size_t)(nl - m->content) + 1
-                      : 0;
-      char hint[128];
-      call_hint(calls, m->tool_call_id, hint, sizeof(hint));
-      char *st = stub_text(m->tool_name, hint, m->content + hl,
-                           strlen(m->content + hl));
-      cst_buf_t b = {0};
-      cst_buf_append(&b, m->content, hl);
-      cst_buf_puts(&b, st ? st : "");
-      free(st);
-      mm.content = own(r, cst_buf_steal(&b));
-    } else if (stub && text_proto && strncmp(m->content, "result ", 7) == 0) {
-      /* text-protocol frame: "result <id> exit=<c> <n>\n<body>\nend" */
-      const char *ex = strstr(m->content, " exit=");
-      const char *nl = strchr(m->content, '\n');
-      size_t len = strlen(m->content);
-      if (ex && nl && len >= 4 && strcmp(m->content + len - 4, "\nend") == 0 &&
-          nl < m->content + len - 4) {
-        const char *body = nl + 1;
-        size_t bn = (size_t)(m->content + len - 4 - body);
-        char *st = stub_text(m->tool_name, "", body, bn);
-        if (st)
-          mm.content = own(r, result_frame(m->tool_call_id, atoi(ex + 6), st,
-                                           strlen(st), 0));
-        free(st);
-      }
     }
     r->msgs[r->n++] = mm;
   }
-  cJSON_Delete(calls);
-  free(later);
   if (nudge) {
     r->msgs[r->n].role = CST_ROLE_USER;
     r->msgs[r->n].content = (char *)nudge;
     r->n++;
+    r->ntail++;
   }
   return 0;
+}
+
+/* Request-only assistant prefix the model continues (DeepSeek beta). */
+static void push_prefix(req_msgs_t *r, const char *text) {
+  cst_message_t *m = &r->msgs[r->n++];
+  memset(m, 0, sizeof(*m));
+  m->role = CST_ROLE_ASSISTANT;
+  m->content = own(r, strdup(text ? text : ""));
+  m->prefix = 1;
+  r->ntail++;
+}
+
+/* --- prefix cache bookkeeping -------------------------------------------- */
+
+static uint64_t hash_str(uint64_t h, const char *s) {
+  h = cst_fnv1a64(h, s ? s : "", s ? strlen(s) : 0);
+  return cst_fnv1a64(h, "\x1f", 1);
+}
+
+static uint64_t msg_hash(const cst_message_t *m, int with_reasoning) {
+  uint64_t h = cst_fnv1a64(CST_FNV_INIT, &m->role, sizeof(m->role));
+  h = hash_str(h, m->content);
+  h = hash_str(h, m->tool_call_id);
+  h = hash_str(h, m->tool_calls_json);
+  if (with_reasoning)
+    h = hash_str(h, m->reasoning);
+  for (int i = 0; i < m->nattach; i++)
+    h = hash_str(h, m->attach[i].id);
+  return h;
+}
+
+/* Compare this request with the previous one: t->prefix_break is the first
+ * message that differs (-1: the request only appends; -2: no previous
+ * request to compare with). */
+static void check_prefix(cst_agent_t *a, turn_t *t, const req_msgs_t *r,
+                         const char *tools_json) {
+  int n = r->n - r->ntail;
+  uint64_t th = hash_str(CST_FNV_INIT, tools_json);
+  int brk = -1;
+  const char *why = NULL;
+  if (a->nprev == 0) {
+    brk = -2;
+  } else if (strcmp(a->prev_model, a->cfg.model) != 0) {
+    brk = 0;
+    why = "model";
+  } else if (th != a->prev_tools) {
+    brk = 0;
+    why = "tools";
+  }
+  if (n > a->capprev) {
+    uint64_t *nh = realloc(a->prev_hash, (size_t)n * sizeof(*nh));
+    if (!nh) {
+      a->nprev = 0;
+      t->prefix_break = -2;
+      return;
+    }
+    a->prev_hash = nh;
+    a->capprev = n;
+  }
+  for (int i = 0; i < n; i++) {
+    uint64_t h = msg_hash(&r->msgs[i], a->caps.reasoning_passback);
+    if (brk == -1 && i < a->nprev && h != a->prev_hash[i]) {
+      brk = i;
+      why = i == 0 ? "system" : "history";
+    }
+    a->prev_hash[i] = h;
+  }
+  if (brk == -1 && n < a->nprev) {
+    brk = n;
+    why = "shrunk";
+  }
+  if (brk >= 0 && a->rebased)
+    why = "rebase";
+  a->rebased = 0;
+  a->nprev = n;
+  a->prev_tools = th;
+  snprintf(a->prev_model, sizeof(a->prev_model), "%s", a->cfg.model);
+  t->prefix_break = brk;
+  t->prefix_reason = why;
+}
+
+static int images_blocked(const cst_agent_t *a) {
+  return a->caps.vision == 0 ||
+         (a->images_off && strcmp(a->images_off_model, a->cfg.model) == 0);
+}
+
+static int msgs_have_images(const req_msgs_t *r) {
+  for (int i = 0; i < r->n; i++)
+    if (r->msgs[i].nattach > 0)
+      return 1;
+  return 0;
+}
+
+static uint64_t tools_sig(const cst_agent_t *a) {
+  const cst_agent_config_t *c = &a->cfg;
+  uint64_t h = hash_str(CST_FNV_INIT, c->tools_off);
+  h = hash_str(h, c->tools_only);
+  h = cst_fnv1a64(h, &c->read_only, sizeof(c->read_only));
+  h = cst_fnv1a64(h, &c->depth, sizeof(c->depth));
+  int blind = images_blocked(a);
+  h = cst_fnv1a64(h, &blind, sizeof(blind));
+  return cst_fnv1a64(h, &c->tool_profile, sizeof(c->tool_profile));
+}
+
+/* tools[] as sent, frozen for the session: rebuilt only when the tool
+ * settings change or at a rebase, so MCP servers that come up later do not
+ * reshuffle the cached prefix mid-session. */
+static const char *agent_tools_json(cst_agent_t *a) {
+  uint64_t sig = tools_sig(a);
+  if (a->tools_json && sig == a->tools_sig)
+    return a->tools_json;
+  if (!a->tools_json) {
+    const char *e = getenv("CST_MCP_WAIT_MS");
+    cst_mcp_wait_ready(e && atoi(e) >= 0 ? atoi(e) : 3000);
+  }
+  cst_agent_config_t c = a->cfg;
+  if (images_blocked(a)) /* a model that cannot see gets no view_image */
+    cst_tool_set_disabled(&c, "view_image", 1);
+  cJSON *arr = cst_tools_schema_cfg(&c);
+  char *s = arr ? cJSON_PrintUnformatted(arr) : NULL;
+  cJSON_Delete(arr);
+  if (!s)
+    return a->tools_json;
+  free(a->tools_json);
+  a->tools_json = s;
+  a->tools_sig = sig;
+  return s;
+}
+
+static void reset_prefix_state(cst_agent_t *a) {
+  free(a->tools_json);
+  a->tools_json = NULL;
+  a->win_start = 0;
+  a->rebased = 1;
+}
+
+/* "https://api.deepseek.com/v1" -> "https://api.deepseek.com/beta" */
+static void beta_base(const char *base, char *out, size_t n) {
+  size_t l = strlen(base);
+  while (l && base[l - 1] == '/')
+    l--;
+  if (l >= 3 && strncmp(base + l - 3, "/v1", 3) == 0)
+    l -= 3;
+  else if (l >= 5 && strncmp(base + l - 5, "/beta", 5) == 0)
+    l -= 5;
+  snprintf(out, n, "%.*s/beta", (int)l, base);
+}
+
+static void fill_request(cst_agent_t *a, cst_llm_request_t *req,
+                         const req_msgs_t *rm, cst_protocol_t proto) {
+  memset(req, 0, sizeof(*req));
+  cst_model_caps(a->cfg.provider, a->cfg.api_base, a->cfg.model, &a->caps);
+  req->api_base = a->cfg.api_base;
+  req->api_key = a->cfg.api_key;
+  req->model = a->cfg.model;
+  req->reasoning_effort =
+      cst_effort_wire(a->cfg.provider, a->cfg.model, a->cfg.effort);
+  req->msgs = rm->msgs;
+  req->nmsgs = rm->n;
+  req->session_path = cst_session_path(a->session);
+  req->cancel_flag = &a->cancel;
+  req->tool_out_cap = a->cfg.tool_out_cap;
+  if (cst_protocol_is_native(proto)) {
+    req->enable_tools = 1;
+    req->tool_cfg = &a->cfg;
+    req->tools_json = agent_tools_json(a);
+  }
+  req->send_reasoning = a->caps.reasoning_passback;
+  req->images_off = images_blocked(a);
+  if (!a->hints_off) {
+    req->cache_style = a->caps.cache_style;
+    cst_agent_session_id(a, a->cache_key, sizeof(a->cache_key));
+    req->cache_key = a->cache_key;
+    req->cache_ttl = getenv("CST_CACHE_TTL");
+  }
+}
+
+/* Count one response into the session and turn totals; returns its cost,
+ * or -1 when the model has no known price. */
+static double account(cst_agent_t *a, const cst_llm_stats_t *st) {
+  if (st->prompt_tokens <= 0 && st->completion_tokens <= 0)
+    return -1;
+  cst_price_t p;
+  int priced = cst_model_price(a->cfg.model, &p) == 0;
+  double c = priced ? cst_price_cost(&p, st->cache_miss_tokens,
+                                     st->cached_tokens, st->cache_write_tokens,
+                                     st->completion_tokens, time(NULL))
+                    : -1;
+  cst_usage_t *us[2] = {&a->usage, &a->turn_usage};
+  for (int i = 0; i < 2; i++) {
+    cst_usage_t *u = us[i];
+    if (u->requests == 0) {
+      u->priced = 1;
+      snprintf(u->currency, sizeof(u->currency), "%s",
+               priced ? p.currency : "");
+    }
+    u->requests++;
+    u->prompt += st->prompt_tokens;
+    u->cached += st->cached_tokens;
+    u->miss += st->cache_miss_tokens;
+    u->write += st->cache_write_tokens;
+    u->out += st->completion_tokens;
+    if (priced && strcmp(u->currency, p.currency) == 0)
+      u->cost += c;
+    else
+      u->priced = 0;
+  }
+  return c;
+}
+
+void cst_agent_usage(const cst_agent_t *a, cst_usage_t *session,
+                     cst_usage_t *turn) {
+  if (session)
+    memset(session, 0, sizeof(*session));
+  if (turn)
+    memset(turn, 0, sizeof(*turn));
+  if (!a)
+    return;
+  if (session)
+    *session = a->usage;
+  if (turn)
+    *turn = a->turn_usage;
 }
 
 /* --- persistence --------------------------------------------------------- */
@@ -1625,21 +1829,47 @@ static char *meta_json(const char *kind, cst_protocol_t p) {
   return s;
 }
 
-static void append_msg(cst_agent_t *a, cst_role_t role, const char *content,
-                       const char *tool_id, const char *tool_name,
-                       const char *tool_calls_json, char *meta) {
+static void append_msg_full(cst_agent_t *a, cst_role_t role,
+                            const char *content, const char *tool_id,
+                            const char *tool_name, const char *tool_calls_json,
+                            char *meta, const cst_attachment_t *attach,
+                            int nattach, const char *reasoning) {
   cst_message_t m;
   memset(&m, 0, sizeof(m));
   m.role = role;
   m.content = (char *)(content ? content : "");
+  m.reasoning = (char *)reasoning;
   if (tool_id)
     snprintf(m.tool_call_id, sizeof(m.tool_call_id), "%s", tool_id);
   if (tool_name)
     snprintf(m.tool_name, sizeof(m.tool_name), "%s", tool_name);
   m.tool_calls_json = (char *)tool_calls_json;
   m.meta_json = meta;
+  if (attach && nattach > 0) {
+    m.attach = cst_attachments_dup(attach, nattach);
+    m.nattach = m.attach ? nattach : 0;
+  }
   cst_session_append(a->session, &m);
+  cst_attachments_free(m.attach, m.nattach);
   free(meta);
+}
+
+static void append_msg(cst_agent_t *a, cst_role_t role, const char *content,
+                       const char *tool_id, const char *tool_name,
+                       const char *tool_calls_json, char *meta) {
+  append_msg_full(a, role, content, tool_id, tool_name, tool_calls_json, meta,
+                  NULL, 0, NULL);
+}
+
+/* An assistant reply, with the turn's reasoning when the provider wants the
+ * history to keep it (DeepSeek thinking + tools). */
+static void append_reply(turn_t *t, const char *content,
+                         const char *tool_calls_json, char *meta) {
+  const char *r = t->a->caps.reasoning_passback && t->think.len
+                      ? t->think.buf
+                      : NULL;
+  append_msg_full(t->a, CST_ROLE_ASSISTANT, content, NULL, NULL,
+                  tool_calls_json, meta, NULL, 0, r);
 }
 
 static char *build_tool_calls_json(const turn_t *t) {
@@ -1680,8 +1910,7 @@ static void persist_calls(turn_t *t) {
       memcpy(raw, t->raw.buf ? t->raw.buf : "", n);
       raw[n] = 0;
     }
-    append_msg(a, CST_ROLE_ASSISTANT, raw ? raw : "", NULL, NULL, NULL,
-               meta_json(NULL, t->proto));
+    append_reply(t, raw ? raw : "", NULL, meta_json(NULL, t->proto));
     free(raw);
     for (int i = 0; i < t->ncalls; i++) {
       pcall_t *pc = &t->calls[i];
@@ -1695,8 +1924,8 @@ static void persist_calls(turn_t *t) {
     return;
   }
   char *tcj = build_tool_calls_json(t);
-  append_msg(a, CST_ROLE_ASSISTANT, t->text.buf ? trim_left(t->text.buf) : "",
-             NULL, NULL, tcj, meta_json(NULL, t->proto));
+  append_reply(t, t->text.buf ? trim_left(t->text.buf) : "", tcj,
+               meta_json(NULL, t->proto));
   free(tcj);
   for (int i = 0; i < t->ncalls; i++) {
     pcall_t *pc = &t->calls[i];
@@ -1704,8 +1933,8 @@ static void persist_calls(turn_t *t) {
     cst_buf_printf(&b, "[tool %s id=%s exit=%d]\n", pc->call.name, pc->call.id,
                    pc->exit_code);
     cst_buf_append(&b, pc->output ? pc->output : "", pc->output_len);
-    append_msg(a, CST_ROLE_TOOL, b.buf, pc->call.id, pc->call.name, NULL,
-               meta_json(NULL, t->proto));
+    append_msg_full(a, CST_ROLE_TOOL, b.buf, pc->call.id, pc->call.name, NULL,
+                    meta_json(NULL, t->proto), pc->attach, pc->nattach, NULL);
     cst_buf_free(&b);
   }
 }
@@ -1728,6 +1957,122 @@ void cst_agent_session_id(const cst_agent_t *a, char *out, size_t out_sz) {
   out[n] = 0;
   if (n > 6 && strcmp(out + n - 6, ".jsonl") == 0)
     out[n - 6] = 0;
+}
+
+const char *cst_agent_session_path(const cst_agent_t *a) {
+  return a && a->session ? cst_session_path(a->session) : NULL;
+}
+
+void cst_agent_pending_clear(cst_agent_t *a) {
+  if (!a)
+    return;
+  cst_attachments_free(a->pending, a->npending);
+  a->pending = NULL;
+  a->npending = a->cappending = 0;
+}
+
+int cst_agent_pending_count(const cst_agent_t *a) { return a ? a->npending : 0; }
+
+int cst_agent_pending_describe(const cst_agent_t *a, int i, char *out,
+                               size_t out_sz) {
+  if (!a || !out || i < 0 || i >= a->npending)
+    return -1;
+  cst_attach_describe(&a->pending[i], out, out_sz);
+  return 0;
+}
+
+int cst_agent_sees_images(const cst_agent_t *a) {
+  if (!a)
+    return 0;
+  cst_model_caps_t c;
+  cst_model_caps(a->cfg.provider, a->cfg.api_base, a->cfg.model, &c);
+  if (c.vision == 0 ||
+      (a->images_off && strcmp(a->images_off_model, a->cfg.model) == 0))
+    return 0;
+  return c.vision;
+}
+
+/* Room for one more picked image: the session to store it in, or NULL. */
+static const char *pending_room(cst_agent_t *a, long long *total, char *err,
+                                size_t err_sz) {
+  if (a->npending >= CST_ATTACH_MAX_COUNT) {
+    snprintf(err, err_sz, "at most %d images per message", CST_ATTACH_MAX_COUNT);
+    return NULL;
+  }
+  *total = 0;
+  for (int i = 0; i < a->npending; i++)
+    *total += a->pending[i].bytes;
+  if (*total >= CST_ATTACH_MAX_TOTAL) {
+    snprintf(err, err_sz, "the images already picked fill %d MB",
+             (int)(CST_ATTACH_MAX_TOTAL >> 20));
+    return NULL;
+  }
+  const char *session = cst_agent_session_path(a);
+  if (!session || !session[0]) {
+    snprintf(err, err_sz, "no session to store the image in");
+    return NULL;
+  }
+  return session;
+}
+
+static int pending_add(cst_agent_t *a, cst_attachment_t *one, long long total,
+                       char *err, size_t err_sz) {
+  if (!one)
+    return -1;
+  int rc = 0;
+  if (one->bytes > CST_ATTACH_MAX_TOTAL - total ||
+      cst_attachments_push(&a->pending, &a->npending, &a->cappending, one) !=
+          0) {
+    snprintf(err, err_sz, "the images together exceed %d MB",
+             (int)(CST_ATTACH_MAX_TOTAL >> 20));
+    rc = -1;
+  }
+  cst_attach_free(one);
+  return rc;
+}
+
+int cst_agent_attach_file(cst_agent_t *a, const char *path, char *err,
+                          size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!a || !path || !path[0]) {
+    snprintf(err, err_sz, "no file to attach");
+    return -1;
+  }
+  long long total;
+  const char *session = pending_room(a, &total, err, err_sz);
+  if (!session)
+    return -1;
+  char full[OS_PATH_MAX];
+  if (os_realpath(path, full, sizeof(full)) != 0)
+    snprintf(full, sizeof(full), "%s", path);
+  return pending_add(a, cst_attach_import_file(session, full, err, err_sz),
+                     total, err, err_sz);
+}
+
+int cst_agent_attach_bytes(cst_agent_t *a, const char *name, const char *data,
+                           size_t n, char *err, size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!a) {
+    snprintf(err, err_sz, "no agent");
+    return -1;
+  }
+  long long total;
+  const char *session = pending_room(a, &total, err, err_sz);
+  if (!session)
+    return -1;
+  return pending_add(
+      a, cst_attach_import_bytes(session, name, data, n, err, err_sz), total,
+      err, err_sz);
 }
 
 const char *cst_agent_todo(const cst_agent_t *a) { return a ? a->todo : NULL; }
@@ -1843,19 +2188,32 @@ char *cst_agent_rewind_last_turn(cst_agent_t *a) {
   for (int i = n - 1; i > 0; i--) {
     const cst_message_t *m = cst_session_get(s, i);
     if (m->role == CST_ROLE_USER && !m->tool_call_id[0] && m->content &&
+        !msg_is_note(m) &&
         strncmp(m->content, "[session compacted", 18) != 0) {
       idx = i;
       break;
     }
   }
   char *prompt = idx > 0 ? strdup(cst_session_get(s, idx)->content) : NULL;
+  int nimg = 0;
+  cst_attachment_t *imgs = NULL;
+  if (prompt) {
+    const cst_message_t *m = cst_session_get(s, idx);
+    imgs = cst_attachments_dup(m->attach, m->nattach);
+    nimg = imgs ? m->nattach : 0;
+  }
   cst_session_unlock(s);
   if (!prompt)
     return NULL;
   if (cst_session_rewrite(s, cst_session_get(s, 0), idx) != 0) {
     free(prompt);
+    cst_attachments_free(imgs, nimg);
     return NULL;
   }
+  /* the prompt's images go back to the queue with its text */
+  for (int i = 0; i < nimg && a->npending < CST_ATTACH_MAX_COUNT; i++)
+    cst_attachments_push(&a->pending, &a->npending, &a->cappending, &imgs[i]);
+  cst_attachments_free(imgs, nimg);
   a->write_epoch++;
   return prompt;
 }
@@ -1868,13 +2226,194 @@ int cst_agent_undo_available(const cst_agent_t *a) {
   return cst_undo_count(a->cfg.workspace_root, sid);
 }
 
-static void seed_system(cst_agent_t *a) {
-  if (cst_session_count(a->session) == 0) {
-    char *sp = cst_agent_build_prompt(&a->cfg, a->cfg.protocol, a->notes);
-    append_msg(a, CST_ROLE_SYSTEM, sp, NULL, NULL, NULL,
-               meta_json(NULL, a->cfg.protocol));
-    free(sp);
+/* --- frozen system prompt ------------------------------------------------
+ * Every request starts with the session's system message. It is written
+ * once (Build mode, the state at that moment) and changes only at a rebase;
+ * later changes reach the model as persisted notes appended to the history,
+ * which keeps the cached prefix intact. */
+
+#define PROMPT_VERSION 2
+
+typedef struct {
+  int plan;
+  char approval[96];
+  char branch[128];
+  char day[16];
+  char notes[24]; /* hash of AGENTS.md, "" = none */
+} pstate_t;
+
+static void state_now(const cst_agent_t *a, pstate_t *s) {
+  memset(s, 0, sizeof(*s));
+  s->plan = a->cfg.plan_mode;
+  snprintf(s->approval, sizeof(s->approval), "%s", approval_desc(&a->cfg));
+  git_branch(a->cfg.workspace_root, s->branch, sizeof(s->branch));
+  today(s->day, sizeof(s->day));
+  if (a->notes && a->notes[0])
+    snprintf(s->notes, sizeof(s->notes), "%016llx",
+             (unsigned long long)cst_fnv1a64(CST_FNV_INIT, a->notes,
+                                             strlen(a->notes)));
+}
+
+static cJSON *state_json(const pstate_t *s) {
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddNumberToObject(o, "plan", s->plan);
+  cJSON_AddStringToObject(o, "approval", s->approval);
+  cJSON_AddStringToObject(o, "branch", s->branch);
+  cJSON_AddStringToObject(o, "day", s->day);
+  cJSON_AddStringToObject(o, "notes", s->notes);
+  return o;
+}
+
+static void state_parse(const cJSON *o, pstate_t *s) {
+  memset(s, 0, sizeof(*s));
+  const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, "plan");
+  s->plan = cJSON_IsNumber(v) ? v->valueint : 0;
+#define STATE_STR(key, field)                                                  \
+  v = cJSON_GetObjectItemCaseSensitive(o, key);                                \
+  if (cJSON_IsString(v))                                                       \
+    snprintf(s->field, sizeof(s->field), "%s", v->valuestring);
+  STATE_STR("approval", approval)
+  STATE_STR("branch", branch)
+  STATE_STR("day", day)
+  STATE_STR("notes", notes)
+#undef STATE_STR
+}
+
+static char *system_meta(const cst_agent_t *a, const pstate_t *s) {
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddStringToObject(o, "protocol", cst_protocol_name(a->cfg.protocol));
+  cJSON_AddNumberToObject(o, "pv", PROMPT_VERSION);
+  cJSON_AddNumberToObject(o, "tools", a->cfg.tool_profile);
+  cJSON_AddItemToObject(o, "state", state_json(s));
+  char *out = cJSON_PrintUnformatted(o);
+  cJSON_Delete(o);
+  return out;
+}
+
+static char *frozen_prompt(const cst_agent_t *a, pstate_t *st) {
+  cst_agent_config_t c = a->cfg;
+  c.plan_mode = 0;
+  state_now(a, st);
+  st->plan = 0;
+  return cst_agent_build_prompt(&c, c.protocol, a->notes);
+}
+
+static int system_current(const cst_message_t *m, const cst_agent_config_t *c) {
+  cJSON *meta = m->meta_json ? cJSON_Parse(m->meta_json) : NULL;
+  const cJSON *pv = cJSON_GetObjectItemCaseSensitive(meta, "pv");
+  const cJSON *pr = cJSON_GetObjectItemCaseSensitive(meta, "protocol");
+  const cJSON *tp = cJSON_GetObjectItemCaseSensitive(meta, "tools");
+  int ok = cJSON_IsNumber(pv) && pv->valueint == PROMPT_VERSION &&
+           cJSON_IsString(pr) &&
+           strcmp(pr->valuestring, cst_protocol_name(c->protocol)) == 0 &&
+           cJSON_IsNumber(tp) && tp->valueint == c->tool_profile;
+  cJSON_Delete(meta);
+  return ok;
+}
+
+/* Sessions from older versions, or after a protocol / tool profile change,
+ * get a new system prompt (a one-time cache miss). */
+static void ensure_system(cst_agent_t *a) {
+  cst_session_t *s = a->session;
+  int n = cst_session_count(s);
+  for (int i = 0; i < n; i++) {
+    const cst_message_t *m = cst_session_get(s, i);
+    if (m->role != CST_ROLE_SYSTEM)
+      continue;
+    if (system_current(m, &a->cfg))
+      return;
+    break;
   }
+  pstate_t st;
+  char *sp = frozen_prompt(a, &st);
+  char *meta = system_meta(a, &st);
+  if (n == 0) {
+    append_msg(a, CST_ROLE_SYSTEM, sp, NULL, NULL, NULL, meta);
+    free(sp);
+    return;
+  }
+  cst_message_t *v = calloc((size_t)n + 1, sizeof(*v));
+  if (v) {
+    v[0].role = CST_ROLE_SYSTEM;
+    v[0].content = sp;
+    v[0].meta_json = meta;
+    int k = 1;
+    for (int i = 0; i < n; i++) {
+      const cst_message_t *m = cst_session_get(s, i);
+      if (m->role != CST_ROLE_SYSTEM)
+        v[k++] = *m;
+    }
+    cst_session_rewrite(s, v, k);
+    free(v);
+  }
+  free(sp);
+  free(meta);
+  reset_prefix_state(a);
+}
+
+/* State as of the newest note, or the system prompt. */
+static void last_state(cst_agent_t *a, pstate_t *st) {
+  memset(st, 0, sizeof(*st));
+  for (int i = cst_session_count(a->session) - 1; i >= 0; i--) {
+    const cst_message_t *m = cst_session_get(a->session, i);
+    if (!m->meta_json || !strstr(m->meta_json, "\"state\""))
+      continue;
+    cJSON *meta = cJSON_Parse(m->meta_json);
+    state_parse(cJSON_GetObjectItemCaseSensitive(meta, "state"), st);
+    cJSON_Delete(meta);
+    return;
+  }
+}
+
+/* One persisted note for whatever changed since the last one. */
+static void sync_notes(cst_agent_t *a) {
+  pstate_t was, now;
+  last_state(a, &was);
+  state_now(a, &now);
+  cst_buf_t b = {0};
+  if (now.plan != was.plan)
+    cst_buf_puts(&b,
+                 now.plan
+                     ? "[cst] Plan mode is now ON: you may only read and "
+                       "research; tools that change files or run shell "
+                       "commands are refused. Investigate, then answer with a "
+                       "concrete step-by-step plan: files to touch, what to "
+                       "change, how to verify. The user switches to Build "
+                       "mode to carry it out.\n"
+                     : "[cst] Plan mode is now OFF (Build mode): every tool "
+                       "is available again.\n");
+  if (strcmp(now.approval, was.approval) != 0)
+    cst_buf_printf(&b, "[cst] Approval mode is now %s.\n", now.approval);
+  if (strcmp(now.branch, was.branch) != 0)
+    cst_buf_printf(&b, "[cst] The git branch is now %s.\n",
+                   now.branch[0] ? now.branch : "(none)");
+  if (strcmp(now.day, was.day) != 0)
+    cst_buf_printf(&b, "[cst] Today's date is now %s.\n", now.day);
+  if (strcmp(now.notes, was.notes) != 0) {
+    if (now.notes[0]) {
+      size_t len = strlen(a->notes);
+      if (len > PROJECT_NOTES_MAX)
+        len = cst_utf8_floor(a->notes, PROJECT_NOTES_MAX);
+      cst_buf_puts(&b, "[cst] The workspace's AGENTS.md changed; follow "
+                       "these project instructions from now on:\n");
+      cst_buf_append(&b, a->notes, len);
+      cst_buf_puts(&b, "\n");
+    } else {
+      cst_buf_puts(&b, "[cst] The workspace's AGENTS.md was removed; its "
+                       "earlier instructions no longer apply.\n");
+    }
+  }
+  if (!b.len)
+    return;
+  while (b.len && b.buf[b.len - 1] == '\n')
+    b.buf[--b.len] = 0;
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddStringToObject(o, "kind", "note");
+  cJSON_AddItemToObject(o, "state", state_json(&now));
+  char *meta = cJSON_PrintUnformatted(o);
+  cJSON_Delete(o);
+  append_msg(a, CST_ROLE_USER, b.buf, NULL, NULL, NULL, meta);
+  cst_buf_free(&b);
 }
 
 cst_agent_t *cst_agent_create(const cst_agent_config_t *cfg) {
@@ -1900,7 +2439,8 @@ cst_agent_t *cst_agent_create(const cst_agent_config_t *cfg) {
            cst_session_path(a->session));
   a->perms = cst_perms_open(a->cfg.workspace_root);
   cst_agent_reload_notes(a);
-  seed_system(a);
+  cst_model_caps(a->cfg.provider, a->cfg.api_base, a->cfg.model, &a->caps);
+  ensure_system(a);
   restore_todo(a);
   estimate_tokens(a);
   return a;
@@ -1914,6 +2454,9 @@ void cst_agent_destroy(cst_agent_t *a) {
   cst_session_close(a->session);
   free(a->notes);
   free(a->todo);
+  free(a->tools_json);
+  free(a->prev_hash);
+  cst_agent_pending_clear(a);
   cst_perms_close(a->perms);
   free(a);
 }
@@ -1938,7 +2481,8 @@ int cst_agent_run_turn(cst_agent_t *a, const char *user_text, char *err,
   return cst_agent_run_turn_ex(a, user_text, NULL, err, err_sz);
 }
 
-static void emit_step_metrics(turn_t *t, const cst_llm_stats_t *st, int lrc) {
+static void emit_step_metrics(turn_t *t, const cst_llm_stats_t *st, int lrc,
+                              double cost) {
   cJSON *o = cJSON_CreateObject();
   cJSON_AddStringToObject(o, "type", "step");
   cJSON_AddNumberToObject(o, "turn", t->a->turn_no);
@@ -1955,6 +2499,18 @@ static void emit_step_metrics(turn_t *t, const cst_llm_stats_t *st, int lrc) {
   cJSON_AddNumberToObject(o, "completion_tokens",
                           (double)st->completion_tokens);
   cJSON_AddNumberToObject(o, "cached_tokens", (double)st->cached_tokens);
+  cJSON_AddNumberToObject(o, "cache_miss_tokens",
+                          (double)st->cache_miss_tokens);
+  if (st->cache_write_tokens)
+    cJSON_AddNumberToObject(o, "cache_write_tokens",
+                            (double)st->cache_write_tokens);
+  if (cost >= 0)
+    cJSON_AddNumberToObject(o, "cost", cost);
+  cJSON_AddNumberToObject(o, "prefix_break", t->prefix_break);
+  if (t->prefix_reason)
+    cJSON_AddStringToObject(o, "prefix_reason", t->prefix_reason);
+  if (t->cont)
+    cJSON_AddNumberToObject(o, "continuation", t->cont);
   cJSON_AddNumberToObject(o, "retries", st->retries);
   cJSON_AddBoolToObject(o, "client_stopped", st->client_stopped);
   cJSON_AddNumberToObject(o, "calls", t->ncalls);
@@ -1994,19 +2550,48 @@ static void emit_turn_metrics(cst_agent_t *a, int steps, int rc,
   cst_metrics_emit(a->metrics, o);
 }
 
-/* Compact before a turn when the last request used most of the window. */
+/* DeepSeek can resume a reply that was cut off (max tokens, dropped stream)
+ * from its own text via prefix completion, instead of a fresh step. */
+static int can_continue(const cst_agent_t *a, const turn_t *t,
+                        const cst_llm_stats_t *st, int lrc,
+                        cst_protocol_t proto) {
+  if (!cst_protocol_is_native(proto) || !a->caps.prefix_completion ||
+      a->prefix_off || a->cancel || t->stop || t->cont >= 2 || t->ncalls ||
+      t->native_opened || t->in_think || !t->raw.len)
+    return 0;
+  if (lrc == 0)
+    return strcmp(st->finish_reason, "length") == 0;
+  return st->http_status > 0 && st->http_status < 400 && !st->client_stopped;
+}
+
+/* Prompt size at which the session is compacted: CST_CTX_BUDGET, else 60% of
+ * the context window capped at 256K tokens. Even a cached prompt is billed
+ * on every step, so huge windows are not worth filling. */
+static long ctx_budget(const cst_agent_t *a) {
+  const char *e = getenv("CST_CTX_BUDGET");
+  if (e && atol(e) > 0)
+    return atol(e);
+  long win = cst_model_context_tokens(a->cfg.model);
+  if (win <= 0)
+    return 0;
+  long b = win / 10 * 6;
+  return b > 262144 ? 262144 : b;
+}
+
+/* Compact before a turn when the last request crossed the budget. */
 static void maybe_auto_compact(cst_agent_t *a, const cst_agent_hooks_t *hooks) {
   const char *e = getenv("CST_AUTO_COMPACT");
   if (e && e[0] == '0')
     return;
-  long win = cst_model_context_tokens(a->cfg.model);
-  if (a->last_prompt_tokens <= 0 || win <= 0 ||
-      a->last_prompt_tokens * 10 < win * 8)
+  long budget = ctx_budget(a);
+  if (a->last_prompt_tokens <= 0 || budget <= 0 ||
+      a->last_prompt_tokens < budget)
     return;
   if (hooks && hooks->on_status) {
     char msg[128];
-    snprintf(msg, sizeof(msg), "context %ld%% full — compacting...",
-             a->last_prompt_tokens * 100 / win);
+    snprintf(msg, sizeof(msg),
+             "prompt %ldK tokens (budget %ldK) — compacting...",
+             a->last_prompt_tokens / 1000, budget / 1000);
     hooks->on_status(msg, hooks->userdata);
   }
   char err[256];
@@ -2049,8 +2634,13 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *user_text,
   os_set_cancel_flag(&a->cancel);
   const cst_protocol_t proto = a->cfg.protocol;
   const double turn_t0 = os_now_ms();
+  memset(&a->turn_usage, 0, sizeof(a->turn_usage));
 
-  append_msg(a, CST_ROLE_USER, user_text, NULL, NULL, NULL, NULL);
+  ensure_system(a);
+  sync_notes(a);
+  append_msg_full(a, CST_ROLE_USER, user_text, NULL, NULL, NULL,
+                  meta_json(NULL, proto), a->pending, a->npending, NULL);
+  cst_agent_pending_clear(a); /* the images now live in the session */
 
   int empty_retries = 0, ctl_retries = 0, tools_ran = 0;
   const char *nudge = NULL;
@@ -2076,6 +2666,8 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *user_text,
       break;
     }
 
+    if (step > 0)
+      sync_notes(a);
     req_msgs_t rm;
     if (build_request_msgs(a, proto, nudge, &rm) != 0) {
       turn_free(&t);
@@ -2089,33 +2681,77 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *user_text,
       hook_status(&t, t.final_pass ? "final answer pass..." : s);
     }
 
+    /* The final pass keeps tools and tool_choice as they were: changing
+     * either would miss the cache for the whole prompt. Calls it still
+     * makes are dropped below. */
     cst_llm_stats_t st;
     cst_llm_request_t req;
-    memset(&req, 0, sizeof(req));
-    req.api_base = a->cfg.api_base;
-    req.api_key = a->cfg.api_key;
-    req.model = a->cfg.model;
-    req.reasoning_effort =
-        cst_effort_wire(a->cfg.provider, a->cfg.model, a->cfg.effort);
-    req.msgs = rm.msgs;
-    req.nmsgs = rm.n;
+    fill_request(a, &req, &rm, proto);
     req.on_delta = on_delta;
     req.userdata = &t;
-    req.cancel_flag = &a->cancel;
     req.stop_flag = &t.stop;
     req.stats = &st;
-    req.tool_out_cap = a->cfg.tool_out_cap;
     if (cst_protocol_is_native(proto)) {
       req.on_native_tool = on_native_tool;
       req.on_native_open = on_native_open;
-      req.enable_tools = 1;
-      req.tool_cfg = &a->cfg;
-      req.tool_choice_none = t.final_pass;
     }
+    check_prefix(a, &t, &rm, req.tools_json);
 
     t.t0 = os_now_ms();
     char lerr[512];
     int lrc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
+    if (lrc != 0 && st.http_status == 400 &&
+        req.cache_style != CST_CACHE_AUTO && !t.raw.len && !t.ncalls &&
+        !a->cancel) {
+      a->hints_off = 1; /* the gateway rejects cache hints */
+      req.cache_style = CST_CACHE_AUTO;
+      req.cache_key = NULL;
+      req.cache_ttl = NULL;
+      lrc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
+    }
+    if (lrc != 0 && st.http_status == 400 && !req.images_off &&
+        msgs_have_images(&rm) && !t.raw.len && !t.ncalls && !a->cancel) {
+      a->images_off = 1; /* unknown model turned out not to take images */
+      snprintf(a->images_off_model, sizeof(a->images_off_model), "%s",
+               a->cfg.model);
+      req.images_off = 1;
+      if (req.tools_json)
+        req.tools_json = agent_tools_json(a);
+      hook_status(&t, "the model refused images — sending notes instead...");
+      lrc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
+    }
+    const int lrc0 = lrc;
+    while (can_continue(a, &t, &st, lrc, proto)) {
+      emit_step_metrics(&t, &st, lrc, account(a, &st));
+      if (st.prompt_tokens > 0)
+        a->last_prompt_tokens = st.prompt_tokens;
+      t.cont++;
+      t.prefix_break = -1;
+      t.prefix_reason = NULL;
+      cst_buf_t pre = {0};
+      cst_buf_append(&pre, t.raw.buf ? t.raw.buf : "", t.raw.len);
+      cst_buf_append(&pre, t.tagbuf, t.taglen);
+      push_prefix(&rm, pre.buf);
+      cst_buf_free(&pre);
+      if (a->caps.reasoning_passback && t.think.len)
+        rm.msgs[rm.n - 1].reasoning = t.think.buf;
+      char beta[1024];
+      beta_base(a->cfg.api_base, beta, sizeof(beta));
+      req.api_base = beta;
+      req.msgs = rm.msgs;
+      req.nmsgs = rm.n;
+      hook_status(&t, "output cut off — continuing where it stopped...");
+      lrc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
+      rm.n--;
+      rm.ntail--;
+      req.api_base = a->cfg.api_base;
+      if (lrc != 0 && st.http_status >= 400) {
+        if (st.http_status == 400 || st.http_status == 404)
+          a->prefix_off = 1; /* no prefix completion behind this base */
+        lrc = lrc0;
+        break;
+      }
+    }
     req_msgs_free(&rm);
 
     /* flush a dangling partial tag */
@@ -2135,7 +2771,7 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *user_text,
                "malformed tool block, nothing could be parsed");
     }
 
-    emit_step_metrics(&t, &st, lrc);
+    emit_step_metrics(&t, &st, lrc, account(a, &st));
     if (st.prompt_tokens > 0)
       a->last_prompt_tokens = st.prompt_tokens;
 
@@ -2149,6 +2785,7 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *user_text,
           cst_tool_call_clear(&t.calls[i].call);
           free(t.calls[i].raw_args);
           free(t.calls[i].output);
+          cst_attachments_free(t.calls[i].attach, t.calls[i].nattach);
         }
       }
       t.ncalls = kept;
@@ -2230,8 +2867,7 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *user_text,
     }
 
     if (has_text) {
-      append_msg(a, CST_ROLE_ASSISTANT, body, NULL, NULL, NULL,
-                 meta_json(NULL, proto));
+      append_reply(&t, body, NULL, meta_json(NULL, proto));
       turn_free(&t);
       hook_status(&t, "done");
       rc = 0;
@@ -2283,10 +2919,16 @@ static int agent_reopen_session(cst_agent_t *a, const char *path) {
     return -1;
   cst_session_close(a->session);
   a->session = ns;
+  cst_agent_pending_clear(a); /* images belong to the session that made them */
   snprintf(a->cfg.session_path, sizeof(a->cfg.session_path), "%s", path);
   cst_metrics_close(a->metrics);
   a->metrics = cst_metrics_open(a->cfg.workspace_root, path);
-  seed_system(a);
+  reset_prefix_state(a);
+  a->nprev = 0;
+  a->prefix_off = a->hints_off = a->images_off = 0;
+  memset(&a->usage, 0, sizeof(a->usage));
+  memset(&a->turn_usage, 0, sizeof(a->turn_usage));
+  ensure_system(a);
   restore_todo(a);
   estimate_tokens(a);
   return 0;
@@ -2334,29 +2976,60 @@ static void acc_feed(const char *data, size_t len, void *ud) {
   cst_buf_append((cst_buf_t *)ud, data, len);
 }
 
-int cst_agent_compact(cst_agent_t *a, char *err, size_t err_sz) {
-  char dummy[8];
-  if (!err || !err_sz) {
-    err = dummy;
-    err_sz = sizeof(dummy);
-  }
-  err[0] = 0;
-  if (!a || !a->session)
-    return -1;
+#define COMPACT_ASK                                                            \
+  "Summarize the coding session so work can continue from the summary "        \
+  "alone. Keep: the user's goals, files and paths involved, decisions made, "  \
+  "current state (what works, what fails), and open items. Write it in the "   \
+  "language the user used. Do not call tools; output only the summary."
+#define COMPACT_HEAD "[session compacted — summary of earlier conversation]\n"
 
+/* The summary request reuses the session's own prefix (system prompt, tools,
+ * history) and only appends the ask, so it reads almost entirely from the
+ * cache. DeepSeek also gets the summary heading as an assistant prefix. */
+static int compact_same_prefix(cst_agent_t *a, cst_buf_t *acc, char *lerr,
+                               size_t lerr_sz) {
+  const cst_protocol_t proto = a->cfg.protocol;
+  req_msgs_t rm;
+  if (build_request_msgs(a, proto, "[cst] " COMPACT_ASK, &rm) != 0)
+    return -1;
+  cst_llm_stats_t st;
+  cst_llm_request_t req;
+  fill_request(a, &req, &rm, proto);
+  req.on_delta = acc_feed;
+  req.userdata = acc;
+  req.stats = &st;
+  char beta[1024];
+  int prefix = cst_protocol_is_native(proto) && a->caps.prefix_completion &&
+               !a->prefix_off;
+  if (prefix) {
+    push_prefix(&rm, COMPACT_HEAD);
+    beta_base(a->cfg.api_base, beta, sizeof(beta));
+    req.api_base = beta;
+    req.nmsgs = rm.n;
+  }
+  int rc = cst_llm_chat_stream(&req, lerr, lerr_sz);
+  if (rc != 0 && prefix && !a->cancel &&
+      (st.http_status == 400 || st.http_status == 404)) {
+    a->prefix_off = 1;
+    req.nmsgs = --rm.n;
+    rm.ntail--;
+    req.api_base = a->cfg.api_base;
+    acc->len = 0;
+    if (acc->buf)
+      acc->buf[0] = 0;
+    rc = cst_llm_chat_stream(&req, lerr, lerr_sz);
+  }
+  account(a, &st);
+  req_msgs_free(&rm);
+  return rc;
+}
+
+/* Fallback: a standalone request carrying a condensed transcript. */
+static int compact_blob(cst_agent_t *a, cst_buf_t *acc, char *lerr,
+                        size_t lerr_sz) {
   int n = cst_session_count(a->session);
-  if (n <= 1) {
-    snprintf(err, err_sz, "nothing to compact");
-    return -1;
-  }
-
   cst_buf_t blob = {0};
-  cst_buf_puts(&blob,
-               "Summarize the coding session below so work can continue from "
-               "the summary alone. Keep: the user's goals, files and paths "
-               "involved, decisions made, current state (what works, what "
-               "fails), and open items. Write it in the language the user "
-               "used. Do not call tools; output only the summary.\n\n---\n");
+  cst_buf_puts(&blob, COMPACT_ASK "\n\n---\n");
   for (int i = 0; i < n && blob.len < 120000; i++) {
     const cst_message_t *m = cst_session_get(a->session, i);
     if (!m || m->role == CST_ROLE_SYSTEM)
@@ -2380,7 +3053,7 @@ int cst_agent_compact(cst_agent_t *a, char *err, size_t err_sz) {
   reqs[1].role = CST_ROLE_USER;
   reqs[1].content = blob.buf;
 
-  cst_buf_t acc = {0};
+  cst_llm_stats_t st;
   cst_llm_request_t req;
   memset(&req, 0, sizeof(req));
   req.api_base = a->cfg.api_base;
@@ -2391,21 +3064,21 @@ int cst_agent_compact(cst_agent_t *a, char *err, size_t err_sz) {
   req.msgs = reqs;
   req.nmsgs = 2;
   req.on_delta = acc_feed;
-  req.userdata = &acc;
+  req.userdata = acc;
   req.cancel_flag = &a->cancel;
-
-  char lerr[512];
-  lerr[0] = 0;
-  int rc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
+  req.stats = &st;
+  int rc = cst_llm_chat_stream(&req, lerr, lerr_sz);
   cst_buf_free(&blob);
-  if (rc != 0 || !acc.buf || acc.len == 0) {
-    cst_buf_free(&acc);
-    snprintf(err, err_sz, "compact llm: %s", lerr[0] ? lerr : "empty");
-    return -1;
-  }
+  account(a, &st);
+  return rc;
+}
 
-  /* Strip <think>...</think> blocks from summary. */
-  char *src = acc.buf, *dst = acc.buf;
+/* Strip <think>...</think> blocks and surrounding blanks; returns the
+ * length left. */
+static size_t clean_summary(cst_buf_t *acc) {
+  if (!acc->buf)
+    return 0;
+  char *src = acc->buf, *dst = acc->buf;
   while (*src) {
     if (strncmp(src, "<think>", 7) == 0) {
       char *end = strstr(src, "</think>");
@@ -2417,34 +3090,74 @@ int cst_agent_compact(cst_agent_t *a, char *err, size_t err_sz) {
     *dst++ = *src++;
   }
   *dst = 0;
-  acc.len = (size_t)(dst - acc.buf);
-  while (acc.len > 0 &&
-         (acc.buf[acc.len - 1] == '\n' || acc.buf[acc.len - 1] == ' '))
-    acc.buf[--acc.len] = 0;
+  acc->len = (size_t)(dst - acc->buf);
+  while (acc->len > 0 &&
+         (acc->buf[acc->len - 1] == '\n' || acc->buf[acc->len - 1] == ' '))
+    acc->buf[--acc->len] = 0;
+  return acc->len;
+}
+
+int cst_agent_compact(cst_agent_t *a, char *err, size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!a || !a->session)
+    return -1;
+
+  int n = cst_session_count(a->session);
+  if (n <= 1) {
+    snprintf(err, err_sz, "nothing to compact");
+    return -1;
+  }
+
+  cst_buf_t acc = {0};
+  char lerr[512];
+  lerr[0] = 0;
+  int rc = compact_same_prefix(a, &acc, lerr, sizeof(lerr));
+  if ((rc != 0 || clean_summary(&acc) < 8) && !a->cancel) {
+    cst_buf_free(&acc);
+    lerr[0] = 0;
+    rc = compact_blob(a, &acc, lerr, sizeof(lerr));
+    if (rc == 0)
+      clean_summary(&acc);
+  }
+  if (rc != 0 || acc.len == 0) {
+    cst_buf_free(&acc);
+    snprintf(err, err_sz, "compact llm: %s", lerr[0] ? lerr : "empty");
+    return -1;
+  }
   if (acc.len < 8) {
     cst_buf_free(&acc);
     snprintf(err, err_sz, "compact produced empty summary");
     return -1;
   }
 
+  const char *body = trim_left(acc.buf);
+  if (strncmp(body, COMPACT_HEAD, strlen(COMPACT_HEAD) - 1) == 0)
+    body += strlen(COMPACT_HEAD) - 1;
   cst_buf_t summary = {0};
-  cst_buf_printf(&summary, "[session compacted — summary of earlier "
-                           "conversation]\n%s",
-                 trim_left(acc.buf));
+  cst_buf_printf(&summary, COMPACT_HEAD "%s", trim_left(body));
   cst_buf_free(&acc);
 
+  pstate_t st;
   cst_message_t keep[2];
   memset(keep, 0, sizeof(keep));
   keep[0].role = CST_ROLE_SYSTEM;
-  keep[0].content = cst_agent_build_prompt(&a->cfg, a->cfg.protocol, a->notes);
+  keep[0].content = frozen_prompt(a, &st);
+  keep[0].meta_json = system_meta(a, &st);
   keep[1].role = CST_ROLE_USER;
   keep[1].content = summary.buf;
   rc = cst_session_rewrite(a->session, keep, 2);
   free(keep[0].content);
+  free(keep[0].meta_json);
   cst_buf_free(&summary);
   if (rc != 0) {
     snprintf(err, err_sz, "rewrite session failed");
     return -1;
   }
+  reset_prefix_state(a);
   return 0;
 }
