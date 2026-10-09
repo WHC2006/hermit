@@ -4,14 +4,16 @@
  * gate and the anchored popovers. Protocol: docs/webui.md. */
 'use strict';
 
-/* --- token: from ?token= / #token= once, then kept in a cookie by the
- * server; the query parameter is appended to every request so EventSource
- * (which cannot set headers) works as well. --- */
+/* --- token: from ?token= / #token=; the query parameter is appended to
+ * every request so EventSource (which cannot set headers) works as well,
+ * and a same-site cookie carries it for the <img> tags in rendered
+ * Markdown. --- */
 const TOKEN = (() => {
   const q = new URLSearchParams(location.search);
   if (q.get('token')) return q.get('token');
   return new URLSearchParams(location.hash.replace(/^#/, '')).get('token') || '';
 })();
+if (TOKEN) document.cookie = 'cst_token=' + encodeURIComponent(TOKEN) + '; path=/; SameSite=Strict';
 const qs = (extra) => {
   const p = new URLSearchParams(extra || {});
   if (TOKEN) p.set('token', TOKEN);
@@ -259,7 +261,11 @@ function ensureLive() {
   if (live) return live;
   const b = bubble('assistant');
   b.body.classList.add('live');
-  live = { root: b.root, body: b.body, html: '' };
+  /* the answer gets its own box: rewriting body.innerHTML would drop the
+   * reasoning <details> that thinkInto keeps at the top of body */
+  const out = el('div', 'live-html');
+  b.body.appendChild(out);
+  live = { root: b.root, body: b.body, out, html: '' };
   return live;
 }
 function ensureSteps() {
@@ -501,7 +507,7 @@ function applyState(s) {
       const x = el('button', 'icon tiny');
       x.appendChild(icon('close'));
       x.title = '清空待发图片';
-      x.onclick = () => post('api/attach', {}).catch(() => {});
+      x.onclick = () => api('api/attach', { method: 'DELETE' }).catch(() => {});
       chip.appendChild(x);
       p.appendChild(chip);
     }
@@ -525,7 +531,7 @@ function connect() {
     markBusy();
     const l = ensureLive();
     l.html += d.text || '';
-    l.body.innerHTML = l.html;
+    l.out.innerHTML = l.html;
     scrollDown(false);
   });
   on('think_delta', (d) => {
@@ -553,7 +559,20 @@ function connect() {
     if (d && d.rc) bubble('error').body.textContent = d.error || ('rc=' + d.rc);
     loadSession().then(loadSessions).catch(() => {});
   });
-  es.onerror = () => { $('status').textContent = '连接中断，重连中…'; };
+  /* the browser resumes from Last-Event-ID; a restarted server has none of
+   * those events, so its state (and maybe session) is fetched afresh */
+  let dropped = false;
+  es.onerror = () => { dropped = true; $('status').textContent = '连接中断，重连中…'; };
+  es.onopen = () => {
+    if (!dropped) return;
+    dropped = false;
+    if (!busy) $('status').textContent = '就绪';
+    const was = state.session;
+    getJSON('api/state').then((s) => {
+      applyState(s);
+      if (s.session !== was) loadSession().then(loadSessions).catch(() => {});
+    }).catch(() => {});
+  };
 }
 
 /* --- approval gate ------------------------------------------------------- */
@@ -579,7 +598,7 @@ function showGate(ev) {
     b.onclick = () => answerGate(a.v);
     row.appendChild(b);
   }
-  $('gate-keys').textContent = '按 y 允许一次，按 n 拒绝；超时未回答会被拒绝。';
+  $('gate-keys').textContent = '焦点不在输入框时，按 y 允许一次，按 n 拒绝；超时未回答会被拒绝。';
   $('status').textContent = '等待你的许可…';
   let left = 600;
   clearInterval(gateTimer);
@@ -590,7 +609,6 @@ function showGate(ev) {
   tick();
   gateTimer = setInterval(tick, 1000);
   scrollDown(true);
-  $('input').focus();
 }
 function hideGate() {
   clearInterval(gateTimer);
@@ -612,7 +630,10 @@ async function answerGate(value) {
   }
 }
 window.addEventListener('keydown', (e) => {
-  if (permReq && !$('gate').hidden) {
+  /* typing "3" or "y" into the box must not grant a permission */
+  const typing = e.isComposing || e.ctrlKey || e.metaKey || e.altKey ||
+    (e.target && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)));
+  if (permReq && !$('gate').hidden && !typing) {
     if (e.key === '1' || e.key.toLowerCase() === 'y') answerGate(1);
     else if (e.key === '2') answerGate(2);
     else if (e.key === '3') answerGate(3);

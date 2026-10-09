@@ -4,8 +4,11 @@
 
 #include "cst_http.h"
 #include "cst_util.h"
+#include "os_compat.h"
 
+#include <errno.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +47,9 @@ struct cst_http_conn {
   int sent;
   int streaming;
   int failed;
+  int nreq;            /* requests served on this connection */
+  int expect_continue; /* the client waits for "100 Continue" */
+  int keep_alive_req;  /* what the client asked for */
   cst_http_conn_t *prev, *next;
 };
 
@@ -72,10 +78,15 @@ static const char *status_text(int code) {
 
 /* --- reading -------------------------------------------------------------- */
 
-static int fill(cst_http_conn_t *c, int timeout_ms) {
+/* deadline: os_now_ms() value; the whole read must be done by then, so a
+ * client trickling one byte at a time cannot hold the thread forever. */
+static int fill(cst_http_conn_t *c, double deadline) {
   if (c->rpos < c->rlen)
     return 1;
-  long r = os_net_recv(c->sock, c->rbuf, sizeof(c->rbuf), timeout_ms);
+  double left = deadline - os_now_ms();
+  if (left <= 0)
+    return -2;
+  long r = os_net_recv(c->sock, c->rbuf, sizeof(c->rbuf), (int)left + 1);
   if (r <= 0)
     return (int)r; /* 0 eof, -1 error, -2 timeout */
   c->rpos = 0;
@@ -83,10 +94,12 @@ static int fill(cst_http_conn_t *c, int timeout_ms) {
   return 1;
 }
 
-static int rd_line(cst_http_conn_t *c, char *out, size_t cap, int timeout_ms) {
+#define RD_TOO_LONG (-3)
+
+static int rd_line(cst_http_conn_t *c, char *out, size_t cap, double deadline) {
   size_t n = 0;
   for (;;) {
-    int rc = fill(c, timeout_ms);
+    int rc = fill(c, deadline);
     if (rc <= 0)
       return rc;
     while (c->rpos < c->rlen) {
@@ -98,7 +111,7 @@ static int rd_line(cst_http_conn_t *c, char *out, size_t cap, int timeout_ms) {
         return 1;
       }
       if (n + 2 >= cap)
-        return -1;
+        return RD_TOO_LONG;
       out[n++] = ch;
     }
   }
@@ -132,7 +145,8 @@ static char *rd_body(cst_http_conn_t *c, size_t n, int timeout_ms) {
   return buf;
 }
 
-static void url_decode(const char *in, char *out, size_t cap, int plus_space) {
+/* -1 when the input encodes a NUL (out then holds what came before it). */
+static int url_decode(const char *in, char *out, size_t cap, int plus_space) {
   size_t o = 0;
   for (const char *p = in; *p && o + 1 < cap; p++) {
     if (*p == '%' && p[1] && p[2]) {
@@ -146,8 +160,10 @@ static void url_decode(const char *in, char *out, size_t cap, int plus_space) {
                                             : -1;
       if (hi >= 0 && lo >= 0) {
         char ch = (char)((hi << 4) | lo);
-        if (ch == 0)
-          return; /* a decoded NUL would truncate the path */
+        if (ch == 0) {
+          out[o] = 0;
+          return -1;
+        }
         out[o++] = ch;
         p += 2;
         continue;
@@ -156,6 +172,23 @@ static void url_decode(const char *in, char *out, size_t cap, int plus_space) {
     out[o++] = (*p == '+' && plus_space) ? ' ' : *p;
   }
   out[o] = 0;
+  return 0;
+}
+
+/* Comma-separated header tokens, compared without case ("Close"). */
+static int has_token(const char *val, const char *tok) {
+  size_t n = strlen(tok);
+  for (const char *p = val; p && *p;) {
+    while (*p == ' ' || *p == '\t' || *p == ',')
+      p++;
+    size_t i = 0;
+    while (i < n && p[i] && (p[i] | 0x20) == (tok[i] | 0x20))
+      i++;
+    if (i == n && (p[i] == 0 || p[i] == ',' || p[i] == ' ' || p[i] == '\t'))
+      return 1;
+    p = strchr(p, ',');
+  }
+  return 0;
 }
 
 static int key_is(const char *line, const char *key) {
@@ -189,12 +222,16 @@ static int read_request(cst_http_conn_t *c, size_t *want_body) {
   cst_http_server_t *s = c->srv;
   char line[HTTP_LINE_MAX];
   cst_http_req_t *r = &c->req;
-  int first = c->rpos >= c->rlen; /* nothing buffered: this is a new client */
+  int first = c->nreq == 0; /* a keep-alive pause gets the idle timeout */
   memset(r, 0, sizeof(*r));
   c->hdrs_used = 0;
+  c->expect_continue = 0;
   *want_body = 0;
   int rc = rd_line(c, line, sizeof(line),
-                   first ? s->o.read_timeout_ms : s->o.idle_timeout_ms);
+                   os_now_ms() + (first ? s->o.read_timeout_ms
+                                        : s->o.idle_timeout_ms));
+  if (rc == RD_TOO_LONG)
+    return -1;
   if (rc <= 0)
     return 0;
   char *sp1 = strchr(line, ' ');
@@ -214,9 +251,10 @@ static int read_request(cst_http_conn_t *c, size_t *want_body) {
   r->keep_alive = strncmp(version, "HTTP/1.", 7) == 0 &&
                   version[7] >= '1' && version[7] <= '9';
   /* absolute-form ("http://host/path") is legal: keep the path */
-  char *scheme = strstr(target, "://");
-  if (scheme)
-    target = strchr(scheme + 3, '/');
+  if (target[0] != '/') {
+    char *scheme = strstr(target, "://");
+    target = scheme ? strchr(scheme + 3, '/') : NULL;
+  }
   if (!target || target[0] != '/')
     return -1;
   {
@@ -227,7 +265,8 @@ static int read_request(cst_http_conn_t *c, size_t *want_body) {
       *q = 0;
       snprintf(r->query, sizeof(r->query), "%s", q + 1);
     }
-    url_decode(raw, r->path, sizeof(r->path), 0);
+    if (url_decode(raw, r->path, sizeof(r->path), 0) != 0)
+      return -1;
     size_t plen = strlen(r->path);
     if (plen == 0 || strstr(r->path, ".."))
       return -1;
@@ -235,8 +274,9 @@ static int read_request(cst_http_conn_t *c, size_t *want_body) {
   size_t hdr_bytes = 0;
   size_t content_length = 0;
   int have_length = 0;
+  double deadline = os_now_ms() + s->o.read_timeout_ms;
   for (;;) {
-    rc = rd_line(c, line, sizeof(line), s->o.read_timeout_ms);
+    rc = rd_line(c, line, sizeof(line), deadline);
     if (rc <= 0)
       return -1;
     if (!line[0])
@@ -251,18 +291,29 @@ static int read_request(cst_http_conn_t *c, size_t *want_body) {
     while (*val == ' ' || *val == '\t')
       val++;
     if (key_is(line, "content-length")) {
-      content_length = (size_t)strtoul(val, NULL, 10);
+      /* digits only, and one value: "5x" or two lengths would let the
+       * rest of the body run as a second request behind a proxy */
+      char *end = NULL;
+      errno = 0;
+      unsigned long long v = strtoull(val, &end, 10);
+      while (end && (*end == ' ' || *end == '\t'))
+        end++;
+      if (*val < '0' || *val > '9' || !end || *end || errno == ERANGE ||
+          v > (unsigned long long)SIZE_MAX ||
+          (have_length && content_length != (size_t)v))
+        return -1;
+      content_length = (size_t)v;
       have_length = 1;
     } else if (key_is(line, "transfer-encoding")) {
       return -1; /* chunked request bodies are not supported */
     } else if (key_is(line, "connection")) {
-      if (strstr(val, "close"))
+      if (has_token(val, "close"))
         r->keep_alive = 0;
-      else if (strstr(val, "keep-alive"))
+      else if (has_token(val, "keep-alive"))
         r->keep_alive = 1;
     } else if (key_is(line, "expect")) {
-      const char *cont = "HTTP/1.1 100 Continue\r\n\r\n";
-      os_net_send_all(c->sock, cont, strlen(cont), 5000);
+      /* answered once auth and the size cap have passed */
+      c->expect_continue = has_token(val, "100-continue");
     } else if (key_is(line, "authorization")) {
       r->authorization = store_str(c, val);
     } else if (key_is(line, "cookie")) {
@@ -275,6 +326,8 @@ static int read_request(cst_http_conn_t *c, size_t *want_body) {
       r->content_type = store_str(c, val);
     } else if (key_is(line, "user-agent")) {
       r->user_agent = store_str(c, val);
+    } else if (key_is(line, "last-event-id")) {
+      r->last_event_id = store_str(c, val);
     }
   }
   if (have_length)
@@ -429,24 +482,30 @@ int cst_http_query(const cst_http_req_t *req, const char *key, char *out,
 
 /* --- connections ---------------------------------------------------------- */
 
-static void dispatch(cst_http_server_t *s, cst_http_conn_t *c) {
-  const cst_http_route_t *route = NULL;
+static const cst_http_route_t *find_route(const cst_http_server_t *s,
+                                          const cst_http_req_t *req) {
   const cst_http_route_t *fallback = NULL;
   for (int i = 0; i < s->nroutes; i++) {
     const cst_http_route_t *r = &s->routes[i];
-    if (strcmp(r->method, "*") != 0 && strcmp(r->method, c->req.method) != 0)
+    if (strcmp(r->method, "*") != 0 && strcmp(r->method, req->method) != 0)
       continue;
     if (strcmp(r->path, "*") == 0) {
       fallback = r;
       continue;
     }
-    if (strcmp(r->path, c->req.path) == 0) {
-      route = r;
-      break;
-    }
+    if (strcmp(r->path, req->path) == 0)
+      return r;
   }
-  if (!route)
-    route = fallback;
+  return fallback;
+}
+
+/* Route, auth and the size cap are settled before the body is read: an
+ * unauthenticated client must not make us buffer 32 MiB. */
+static void serve(cst_http_server_t *s, cst_http_conn_t *c, size_t want) {
+  const cst_http_route_t *route = find_route(s, &c->req);
+  size_t cap = route && route->max_body ? route->max_body : s->o.max_body;
+  if (want > 0)
+    c->req.keep_alive = 0; /* until the body is read, the stream is ours */
   if (!route) {
     cst_http_send_err(c, 404, "not found");
     return;
@@ -454,6 +513,25 @@ static void dispatch(cst_http_server_t *s, cst_http_conn_t *c) {
   if (route->auth && s->o.auth && s->o.auth(&c->req, s->o.auth_ud) != 0) {
     cst_http_send_err(c, 401, "unauthorized");
     return;
+  }
+  if (want > cap) {
+    cst_http_send_err(c, 413, "request body too large");
+    return;
+  }
+  if (want > 0) {
+    if (c->expect_continue) {
+      const char *cont = "HTTP/1.1 100 Continue\r\n\r\n";
+      os_net_send_all(c->sock, cont, strlen(cont), 5000);
+    }
+    char *body = rd_body(c, want, s->o.read_timeout_ms);
+    if (!body) {
+      c->failed = 1;
+      return;
+    }
+    c->body = body;
+    c->req.body = body;
+    c->req.body_len = want;
+    c->req.keep_alive = c->keep_alive_req;
   }
   int rc = route->fn(c, route->ud);
   if (!c->sent)
@@ -477,32 +555,14 @@ static void *conn_main(void *arg) {
     }
     if (rc == 0)
       break;
-    size_t cap = s->o.max_body;
-    for (int i = 0; i < s->nroutes; i++) {
-      const cst_http_route_t *r = &s->routes[i];
-      if (r->max_body && strcmp(r->method, c->req.method) == 0 &&
-          strcmp(r->path, c->req.path) == 0)
-        cap = r->max_body;
-    }
-    if (want > cap) {
-      c->req.keep_alive = 0;
-      cst_http_send_err(c, 413, "request body too large");
-      break;
-    }
-    if (want > 0) {
-      char *body = rd_body(c, want, s->o.read_timeout_ms);
-      if (!body)
-        break;
-      c->body = body;
-      c->req.body = body;
-      c->req.body_len = want;
-    }
+    c->nreq++;
     c->sent = 0;
     c->streaming = 0;
-    dispatch(s, c);
+    c->keep_alive_req = c->req.keep_alive;
+    serve(s, c, want);
     if (s->o.on_log) {
       char line[512];
-      snprintf(line, sizeof(line), "%s %s -> %d", c->req.method, c->req.path,
+      snprintf(line, sizeof(line), "%s %.480s -> %d", c->req.method, c->req.path,
                c->failed ? 499 : (c->sent ? 200 : 500));
       s->o.on_log(line, s->o.log_ud);
     }
@@ -512,11 +572,12 @@ static void *conn_main(void *arg) {
     c->req.body_len = 0;
     c->req.authorization = c->req.cookie = c->req.origin = NULL;
     c->req.host = c->req.content_type = c->req.user_agent = NULL;
+    c->req.last_event_id = NULL;
     if (!c->req.keep_alive || s->stopping || c->failed)
       break;
   }
-  os_net_shutdown(c->sock);
-  os_net_close(c->sock);
+  /* unlink first: stop() shuts down every listed socket, and a closed fd
+   * number may already belong to someone else */
   pthread_mutex_lock(&s->mu);
   if (c->prev)
     c->prev->next = c->next;
@@ -524,10 +585,14 @@ static void *conn_main(void *arg) {
     s->conns_first = c->next;
   if (c->next)
     c->next->prev = c->prev;
+  pthread_mutex_unlock(&s->mu);
+  os_net_shutdown(c->sock);
+  os_net_close(c->sock);
+  free(c);
+  pthread_mutex_lock(&s->mu);
   s->nconn--;
   pthread_cond_broadcast(&s->cv);
   pthread_mutex_unlock(&s->mu);
-  free(c);
   return NULL;
 }
 
@@ -536,8 +601,22 @@ static void *accept_main(void *arg) {
   while (!s->stopping) {
     int timed_out = 0;
     os_socket_t sock = os_net_accept(s->listener, 500, &timed_out);
-    if (sock == OS_SOCKET_BAD)
+    if (sock == OS_SOCKET_BAD) {
+      if (!timed_out) { /* EMFILE and friends: the listener stays readable */
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 100000000;
+        if (ts.tv_nsec >= 1000000000) {
+          ts.tv_sec++;
+          ts.tv_nsec -= 1000000000;
+        }
+        pthread_mutex_lock(&s->mu);
+        if (!s->stopping)
+          pthread_cond_timedwait(&s->cv, &s->mu, &ts);
+        pthread_mutex_unlock(&s->mu);
+      }
       continue;
+    }
     if (s->stopping) {
       os_net_close(sock);
       break;
@@ -644,9 +723,9 @@ int cst_http_stopping(const cst_http_server_t *s) {
   return s ? s->stopping : 1;
 }
 
-void cst_http_stop(cst_http_server_t *s) {
+int cst_http_stop(cst_http_server_t *s) {
   if (!s)
-    return;
+    return 0;
   pthread_mutex_lock(&s->mu);
   s->stopping = 1;
   for (cst_http_conn_t *c = s->conns_first; c; c = c->next)
@@ -670,13 +749,20 @@ void cst_http_stop(cst_http_server_t *s) {
     }
     pthread_cond_timedwait(&s->cv, &s->mu, &ts);
   }
+  int left = s->nconn;
   pthread_mutex_unlock(&s->mu);
   os_net_close(s->listener);
+  return left;
 }
 
 void cst_http_free(cst_http_server_t *s) {
   if (!s)
     return;
+  pthread_mutex_lock(&s->mu);
+  int left = s->nconn;
+  pthread_mutex_unlock(&s->mu);
+  if (left > 0)
+    return; /* a handler still runs on it (see stop()): leak, not crash */
   pthread_mutex_destroy(&s->mu);
   pthread_cond_destroy(&s->cv);
   free(s->routes);

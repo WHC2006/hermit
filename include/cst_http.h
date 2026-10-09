@@ -32,6 +32,7 @@ typedef struct {
   const char *host;
   const char *content_type;
   const char *user_agent;
+  const char *last_event_id; /* an EventSource reconnecting */
   int keep_alive;
 } cst_http_req_t;
 
@@ -72,8 +73,10 @@ cst_http_server_t *cst_http_start(const cst_http_opts_t *o, char *err,
 int cst_http_port(const cst_http_server_t *s);
 /* Non-zero once stop() was called: long-lived handlers must return. */
 int cst_http_stopping(const cst_http_server_t *s);
-/* Close the listener and every connection, then wait for the threads. */
-void cst_http_stop(cst_http_server_t *s);
+/* Close the listener and every connection, then wait (30 s at most) for the
+ * handler threads. Returns how many still run: their ud must stay alive. */
+int cst_http_stop(cst_http_server_t *s);
+/* Does nothing while handlers still run on s. */
 void cst_http_free(cst_http_server_t *s);
 
 /* --- inside a handler --- */
