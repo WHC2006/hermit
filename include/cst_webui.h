@@ -17,6 +17,10 @@
 extern "C" {
 #endif
 
+/* What --web listens on when --web-port/CST_WEB_PORT says nothing (the
+ * README and --help quote this number, so keep them in sync). */
+#define CST_WEBUI_DEFAULT_PORT 8787
+
 typedef struct {
   const char *host;  /* NULL = 127.0.0.1; "0.0.0.0" = every interface */
   int port;          /* 0 = pick a free port */

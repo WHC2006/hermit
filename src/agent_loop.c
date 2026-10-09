@@ -2558,9 +2558,9 @@ static int can_continue(const cst_agent_t *a, const turn_t *t,
   return st->http_status > 0 && st->http_status < 400 && !st->client_stopped;
 }
 
-/* Prompt size at which the session is compacted: CST_CTX_BUDGET, else 60% of
- * the context window capped at 256K tokens. Even a cached prompt is billed
- * on every step, so huge windows are not worth filling. */
+/* Prompt size at which the session is compacted: CST_CTX_BUDGET, else 75% of
+ * the context window, capped at 256K tokens. Even a cached prompt is billed on
+ * every step, so a 1M-token window is not worth filling. */
 static long ctx_budget(const cst_agent_t *a) {
   const char *e = getenv("CST_CTX_BUDGET");
   if (e && atol(e) > 0)
@@ -2568,7 +2568,7 @@ static long ctx_budget(const cst_agent_t *a) {
   long win = cst_model_context_tokens(a->cfg.model);
   if (win <= 0)
     return 0;
-  long b = win / 10 * 6;
+  long b = win / 4 * 3;
   return b > 262144 ? 262144 : b;
 }
 
@@ -2945,6 +2945,42 @@ int cst_agent_new_session(cst_agent_t *a, char *id_out, size_t id_sz) {
   cst_agent_store_set_current(a->cfg.workspace_root, id);
   if (id_out && id_sz)
     snprintf(id_out, id_sz, "%s", id);
+  return 0;
+}
+
+int cst_agent_set_workspace(cst_agent_t *a, const char *path, char *err,
+                            size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!a || !path || !path[0]) {
+    snprintf(err, err_sz, "empty path");
+    return -1;
+  }
+  char abs[sizeof(a->cfg.workspace_root)];
+  if (os_realpath(path, abs, sizeof(abs)) != 0) {
+    snprintf(err, err_sz, "no such directory: %s", path);
+    return -1;
+  }
+  /* a file, or a tree we may not write to, fails here instead of halfway
+   * through the next turn */
+  if (cst_agent_store_ensure(abs) != 0) {
+    snprintf(err, err_sz, "cannot use as a workspace: %s", abs);
+    return -1;
+  }
+  snprintf(a->cfg.workspace_root, sizeof(a->cfg.workspace_root), "%s", abs);
+  /* everything that is kept per workspace follows the new root */
+  cst_perms_close(a->perms);
+  a->perms = cst_perms_open(a->cfg.workspace_root);
+  cst_metrics_close(a->metrics);
+  a->metrics = cst_metrics_open(a->cfg.workspace_root,
+                                cst_session_path(a->session));
+  cst_agent_reload_notes(a);
+  ensure_system(a);          /* the prompt names the directory */
+  a->last_prompt_tokens = 0; /* the old budget was measured elsewhere */
   return 0;
 }
 

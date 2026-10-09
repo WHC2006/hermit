@@ -601,7 +601,10 @@ int os_run_capture_token(const char *cwd, const char *const argv[],
   buf[0] = 0;
   int truncated = 0, killed = 0, reaped = 0, bg_killed = 0;
   double reaped_at = 0, killed_at = 0;
-  double deadline = os_now_ms() + os_run_timeout_effective() * 1000.0;
+  /* no timeout unless one was asked for: a deadline far in the future keeps
+   * every `now > deadline` check working without a second code path */
+  int timeout_s = os_run_timeout_effective();
+  double deadline = timeout_s > 0 ? os_now_ms() + timeout_s * 1000.0 : 1e18;
   int idle = 0; /* empty polls in a row: wait longer once output stalls */
   for (;;) {
     DWORD avail = 0;
