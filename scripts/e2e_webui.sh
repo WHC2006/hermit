@@ -282,6 +282,9 @@ if command -v python3 > /dev/null; then
   echo "== HTTP hardening"
   CST_AGENT="$BIN" python3 "$ROOT/scripts/e2e_webui_http.py" > "$WORK/http.txt" 2>&1 ||
     { cat "$WORK/http.txt"; fail "the HTTP hardening checks"; }
+  echo "== settings and streaming"
+  CST_AGENT="$BIN" python3 "$ROOT/scripts/e2e_webui_settings.py" > "$WORK/settings.txt" 2>&1 ||
+    { cat "$WORK/settings.txt"; fail "the settings checks"; }
 fi
 
 echo "== OK: (events: $(grep -c '^event: ' "$EVENTS"))"

@@ -280,8 +280,38 @@ static void test_sanitize(void) {
   }
 }
 
+/* Streamed deltas cut anywhere must reach the browser as whole characters. */
+static void test_utf8_hold(void) {
+  const char *src = "思考：先读 main.c，再改 😀 emoji。";
+  size_t len = strlen(src);
+  for (size_t step = 1; step <= 5; step++) {
+    cst_utf8_hold_t h = {0};
+    cst_buf_t out = {0};
+    for (size_t i = 0; i < len; i += step) {
+      size_t n = len - i < step ? len - i : step;
+      size_t got = 0;
+      char *piece = cst_utf8_hold_feed(&h, src + i, n, &got);
+      CHECK(piece != NULL);
+      CHECK(h.n < 4);
+      CHECK(cst_utf8_valid(piece, got));
+      CHECK(cst_buf_append(&out, piece, got) == 0);
+      free(piece);
+    }
+    CHECK(h.n == 0);
+    CHECK(out.len == len && memcmp(out.buf, src, len) == 0);
+    cst_buf_free(&out);
+  }
+  /* a stray continuation byte is not held forever */
+  cst_utf8_hold_t h = {0};
+  size_t got = 0;
+  char *piece = cst_utf8_hold_feed(&h, "\x80\x80\x80\x80", 4, &got);
+  CHECK(piece && got == 4 && h.n == 0);
+  free(piece);
+}
+
 int main(void) {
   CHECK(os_net_init() == 0);
+  test_utf8_hold();
   test_query();
   test_sanitize();
   test_http();

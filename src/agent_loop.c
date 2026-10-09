@@ -1282,13 +1282,22 @@ static void on_mm(const ctl_event_t *ev, void *ud) {
 }
 
 static void feed_visible(turn_t *t, const char *data, size_t len) {
-  if (!len || t->stop)
-    return;
-  cst_buf_append(&t->raw, data, len);
-  if (t->ctl)
-    ctl_parser_feed(t->ctl, data, len);
-  else if (t->mm)
-    mm_scan_feed(t->mm, data, len);
+  /* cut after each '\n' and '>': a call only becomes ready there, and
+   * raw_mark must not take in what follows it in the same chunk */
+  while (len && !t->stop) {
+    size_t n = 0;
+    while (n < len && data[n] != '\n' && data[n] != '>')
+      n++;
+    if (n < len)
+      n++;
+    cst_buf_append(&t->raw, data, n);
+    if (t->ctl)
+      ctl_parser_feed(t->ctl, data, n);
+    else if (t->mm)
+      mm_scan_feed(t->mm, data, n);
+    data += n;
+    len -= n;
+  }
 }
 
 static void think_out(turn_t *t, const char *s, size_t n) {
@@ -1306,10 +1315,16 @@ static void on_delta(const char *data, size_t len, void *ud) {
     const char *want = t->in_think ? "</think>" : "<think>";
     size_t wl = strlen(want);
     if (t->taglen == 0 && c != '<') {
+      /* the whole run up to the next '<' in one call: byte by byte, a
+       * front end would get every CJK character in three invalid pieces */
+      size_t j = i + 1;
+      while (j < len && data[j] != '<')
+        j++;
       if (t->in_think)
-        think_out(t, &c, 1);
+        think_out(t, data + i, j - i);
       else
-        feed_visible(t, &c, 1);
+        feed_visible(t, data + i, j - i);
+      i = j - 1;
       continue;
     }
     t->tagbuf[t->taglen++] = c;
