@@ -54,6 +54,8 @@ jobs:
           ./cst-agent --help
           ./cst-agent --workspace "$PWD" --list-sessions
           ./cst-agent --demo-ctl --workspace .
+      - name: WebUI end-to-end (recorded stream, no API key)
+        run: sh scripts/e2e_webui.sh
 
   musl:
     runs-on: ubuntu-latest

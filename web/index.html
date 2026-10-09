@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CST-Agent</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="bar">
+  <span class="tag" id="planmode">Build</span>
+  <span class="tag" id="approval">auto</span>
+  <span class="ws" id="ws" title="workspace"></span>
+  <span class="model" id="model" title="model">-</span>
+  <span class="muted" id="ctx"></span>
+  <span class="grow"></span>
+  <button id="btn-sessions" title="sessions">会话</button>
+  <button id="btn-model" title="model">模型</button>
+  <button id="btn-undo" title="undo">撤销</button>
+  <button id="btn-compact" title="compact">压缩</button>
+  <button id="btn-clear" title="clear view">清屏</button>
+</header>
+
+<main id="log"></main>
+<aside id="todo" hidden></aside>
+
+<footer id="composer">
+  <div id="pending" hidden></div>
+  <div class="row">
+    <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+    <button id="btn-send">发送</button>
+    <button id="btn-stop" hidden>停止</button>
+    <label class="att" title="附上图片"><input type="file" id="file" accept="image/*" hidden>+图</label>
+  </div>
+  <div class="hint"><span id="status">就绪</span><span class="grow"></span><span id="usage" class="muted"></span></div>
+</footer>
+
+<div id="modal" hidden><div id="modal-box"></div></div>
+<script src="app.js"></script>
+</body>
+</html>
