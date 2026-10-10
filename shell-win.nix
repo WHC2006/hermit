@@ -15,6 +15,7 @@ win.mkShell {
     pkg-config
     zip
     curl
+    nsis
   ];
   buildInputs = [ win.windows.pthreads ];
   # mkShell exports CC/AR for the target; the build scripts call the prefixed tools directly.
