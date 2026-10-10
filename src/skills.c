@@ -488,6 +488,16 @@ char *cst_skill_read(const char *ws, const char *name, const char *file,
   return cst_buf_steal(&b);
 }
 
+const char *cst_init_prompt(void) {
+  return "Analyze this repository and write an AGENTS.md file at the "
+         "workspace root for future coding agents. Cover: what the project "
+         "is, how to build, test and run it (exact commands), the directory "
+         "layout, coding conventions you can infer from the code, and "
+         "anything surprising. Explore with list_dir/glob/grep/read_file "
+         "before writing. Keep it under 150 lines. If AGENTS.md already "
+         "exists, improve it rather than starting over.";
+}
+
 char *cst_skill_prompt(const char *ws, const char *name, const char *task) {
   int code = 0;
   char *body = cst_skill_read(ws, name, NULL, &code);

@@ -285,6 +285,15 @@ if command -v python3 > /dev/null; then
   echo "== settings and streaming"
   CST_AGENT="$BIN" python3 "$ROOT/scripts/e2e_webui_settings.py" > "$WORK/settings.txt" 2>&1 ||
     { cat "$WORK/settings.txt"; fail "the settings checks"; }
+  echo "== sessions, retry and export"
+  CST_AGENT="$BIN" python3 "$ROOT/scripts/e2e_webui_sessions.py" > "$WORK/sessions.txt" 2>&1 ||
+    { cat "$WORK/sessions.txt"; fail "the session checks"; }
+  echo "== diff, run settings and permission rules"
+  CST_AGENT="$BIN" python3 "$ROOT/scripts/e2e_webui_workspace.py" > "$WORK/workspace.txt" 2>&1 ||
+    { cat "$WORK/workspace.txt"; fail "the workspace checks"; }
+  echo "== /init, /skill, extensions and the thinking switch"
+  CST_AGENT="$BIN" python3 "$ROOT/scripts/e2e_webui_ext.py" > "$WORK/ext.txt" 2>&1 ||
+    { cat "$WORK/ext.txt"; fail "the extension checks"; }
 fi
 
 echo "== OK: (events: $(grep -c '^event: ' "$EVENTS"))"

@@ -8,6 +8,7 @@
 #include "cJSON.h"
 #include "cst_agent.h"
 #include "cst_attach.h"
+#include "cst_util.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -408,4 +409,63 @@ int cst_session_rewrite(cst_session_t *s, const cst_message_t *msgs, int n) {
   }
   free(copy);
   return rc;
+}
+
+int cst_message_is_tool_result(const cst_message_t *m) {
+  return m && (m->role == CST_ROLE_TOOL ||
+               (m->role == CST_ROLE_USER && m->tool_call_id[0]));
+}
+
+static void md_fence(cst_buf_t *b, const char *s, size_t max) {
+  size_t n = strlen(s);
+  if (n > max)
+    n = cst_utf8_floor(s, max);
+  cst_buf_puts(b, "````\n");
+  cst_buf_append(b, s, n);
+  cst_buf_puts(b, n < strlen(s) ? "\n…(truncated)\n````\n\n" : "\n````\n\n");
+}
+
+char *cst_session_export_md(cst_session_t *s, const char *title,
+                            const char *sid, const char *model) {
+  if (!s)
+    return NULL;
+  cst_buf_t b = {0};
+  cst_buf_printf(&b, "# %s\n\nsession `%s` · model `%s`\n\n",
+                 title ? title : "", sid ? sid : "", model ? model : "");
+  cst_session_lock(s);
+  for (int i = 0; i < cst_session_count(s); i++) {
+    const cst_message_t *m = cst_session_get(s, i);
+    const char *c = m->content ? m->content : "";
+    if (m->role == CST_ROLE_SYSTEM)
+      continue;
+    if (cst_message_is_tool_result(m)) {
+      cst_buf_printf(&b, "**Tool result** `%s`\n\n", m->tool_name);
+      md_fence(&b, c, 4000);
+    } else if (cst_message_is_note(m)) {
+      cst_buf_puts(&b, "> ");
+      cst_buf_append(&b, c, strcspn(c, "\n"));
+      cst_buf_puts(&b, "\n\n");
+    } else if (m->role == CST_ROLE_USER) {
+      cst_buf_puts(&b, "## User\n\n");
+      cst_buf_puts(&b, c);
+      cst_buf_puts(&b, "\n\n");
+      for (int k = 0; k < m->nattach; k++) {
+        char d[128];
+        cst_attach_describe(&m->attach[k], d, sizeof(d));
+        cst_buf_printf(&b, "- image `%s` (%s)\n", m->attach[k].name, d);
+      }
+      if (m->nattach)
+        cst_buf_puts(&b, "\n");
+    } else {
+      cst_buf_puts(&b, "## Assistant\n\n");
+      cst_buf_puts(&b, c);
+      cst_buf_puts(&b, "\n\n");
+      if (m->tool_calls_json && m->tool_calls_json[0]) {
+        cst_buf_puts(&b, "**Tool calls**\n\n");
+        md_fence(&b, m->tool_calls_json, 4000);
+      }
+    }
+  }
+  cst_session_unlock(s);
+  return cst_buf_steal(&b);
 }

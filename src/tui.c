@@ -1042,10 +1042,7 @@ static int find_tool_block(tui_t *t, const char *id) {
   return -1;
 }
 
-static int msg_is_tool_result(const cst_message_t *m) {
-  return m && (m->role == CST_ROLE_TOOL ||
-               (m->role == CST_ROLE_USER && m->tool_call_id[0]));
-}
+#define msg_is_tool_result cst_message_is_tool_result
 
 /* Strip the "[tool …]" / "result <id> exit=N <n>" header and "end" trailer. */
 static void tool_result_view(const char *content, const char **body,
@@ -4774,12 +4771,6 @@ static void cmd_diff(tui_t *t, char *arg, int *quit) {
   free(df.out);
 }
 
-static void md_fence(FILE *fp, const char *s, size_t max) {
-  size_t n = strlen(s);
-  fprintf(fp, "````\n%.*s%s\n````\n\n", (int)(n > max ? max : n), s,
-          n > max ? "\n…(truncated)" : "");
-}
-
 static void cmd_export(tui_t *t, char *arg, int *quit) {
   (void)quit;
   const cst_agent_config_t *cfg = cst_agent_config(t->agent);
@@ -4799,44 +4790,20 @@ static void cmd_export(tui_t *t, char *arg, int *quit) {
     *sl = 0;
     os_mkdir_p(dir, 0755);
   }
-  FILE *fp = fopen(path, "wb");
+  char *md = cst_session_export_md(cst_agent_session(t->agent), t->title, sid,
+                                   cfg->model);
+  FILE *fp = md ? fopen(path, "wb") : NULL;
   if (!fp) {
+    free(md);
     push_system_line(t, "Error: cannot write %s", path);
     return;
   }
-  fprintf(fp, "# %s\n\nsession `%s` · model `%s`\n\n", t->title, sid,
-          cfg->model);
-  cst_session_t *s = cst_agent_session(t->agent);
-  cst_session_lock(s);
-  for (int i = 0; i < cst_session_count(s); i++) {
-    const cst_message_t *m = cst_session_get(s, i);
-    const char *c = m->content ? m->content : "";
-    if (m->role == CST_ROLE_SYSTEM)
-      continue;
-    if (msg_is_tool_result(m)) {
-      fprintf(fp, "**Tool result** `%s`\n\n", m->tool_name);
-      md_fence(fp, c, 4000);
-    } else if (cst_message_is_note(m)) {
-      fprintf(fp, "> %.*s\n\n", (int)strcspn(c, "\n"), c);
-    } else if (m->role == CST_ROLE_USER) {
-      fprintf(fp, "## User\n\n%s\n\n", c);
-      for (int k = 0; k < m->nattach; k++) {
-        char d[128];
-        cst_attach_describe(&m->attach[k], d, sizeof(d));
-        fprintf(fp, "- image `%s` (%s)\n", m->attach[k].name, d);
-      }
-      if (m->nattach)
-        fputc('\n', fp);
-    } else {
-      fprintf(fp, "## Assistant\n\n%s\n\n", c);
-      if (m->tool_calls_json && m->tool_calls_json[0]) {
-        fprintf(fp, "**Tool calls**\n\n");
-        md_fence(fp, m->tool_calls_json, 4000);
-      }
-    }
+  fputs(md, fp);
+  free(md);
+  if (fclose(fp) != 0) {
+    push_system_line(t, "Error: cannot write %s", path);
+    return;
   }
-  cst_session_unlock(s);
-  fclose(fp);
   push_system_line(t, "(exported to %s)", path);
 }
 
@@ -5013,14 +4980,7 @@ static void cmd_init(tui_t *t, char *arg, int *quit) {
   (void)arg;
   (void)quit;
   free(t->pending_prompt);
-  t->pending_prompt = xstrdup(
-      "Analyze this repository and write an AGENTS.md file at the workspace "
-      "root for future coding agents. Cover: what the project is, how to "
-      "build, test and run it (exact commands), the directory layout, coding "
-      "conventions you can infer from the code, and anything surprising. "
-      "Explore with list_dir/glob/grep/read_file before writing. Keep it "
-      "under 150 lines. If AGENTS.md already exists, improve it rather than "
-      "starting over.");
+  t->pending_prompt = xstrdup(cst_init_prompt());
 }
 
 static void cmd_compact(tui_t *t, char *arg, int *quit) {

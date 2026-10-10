@@ -2948,13 +2948,18 @@ int cst_agent_new_session(cst_agent_t *a, char *id_out, size_t id_sz) {
     return -1;
   if (cst_agent_store_ensure(a->cfg.workspace_root) != 0)
     return -1;
-  char id[128];
-  if (cst_agent_store_new_id(id, sizeof(id)) != 0)
-    return -1;
-  char path[4096];
-  if (cst_agent_store_path_for_id(a->cfg.workspace_root, id, path,
-                                  sizeof(path)) != 0)
-    return -1;
+  char id[128], path[4096];
+  /* ids are per second: never reopen (and append to) one that exists */
+  for (int tries = 0;; tries++) {
+    if (tries == 16 || cst_agent_store_new_id(id, sizeof(id)) != 0 ||
+        cst_agent_store_path_for_id(a->cfg.workspace_root, id, path,
+                                    sizeof(path)) != 0)
+      return -1;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+      break;
+    fclose(fp);
+  }
   if (agent_reopen_session(a, path) != 0)
     return -1;
   cst_agent_store_set_current(a->cfg.workspace_root, id);
