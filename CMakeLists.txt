@@ -95,6 +95,7 @@ set(CST_CORE_SOURCES
   src/subagent.c
   src/attach.c
   src/clipboard.c
+  src/pdf_text.c
   src/session.c
   src/tools/tools.c
   src/tools/patch.c
@@ -279,10 +280,16 @@ endif()
 enable_testing()
 set(_CST_SMALL_TESTS test_ctl_frontier test_ctl_heredoc test_json_baseline
     test_replay_starvation test_replay_real test_mm_tool test_textsel
-    test_markdown)
+    test_pdf_text test_markdown)
 foreach(t ${_CST_SMALL_TESTS})
   if(t STREQUAL test_textsel)
     add_executable(${t} tests/${t}.c src/textsel.c src/os_compat.c src/os_win.c
+      src/util.c)
+    if(WIN32)
+      target_link_libraries(${t} PRIVATE advapi32 user32)
+    endif()
+  elseif(t STREQUAL test_pdf_text)
+    add_executable(${t} tests/${t}.c src/pdf_text.c src/os_compat.c src/os_win.c
       src/util.c)
     if(WIN32)
       target_link_libraries(${t} PRIVATE advapi32 user32)

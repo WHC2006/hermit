@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "cst_tools.h"
+#include "cst_clipboard.h"
 #include "cst_util.h"
 #include "tools_internal.h"
 
@@ -105,4 +106,71 @@ int cst_tool_ask_user(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                            "answering; continue with your best judgement",
                            1);
   return tool_set_resultf(r, 0, "user answered: %s", ans);
+}
+
+/* The system clipboard: what the user copied elsewhere. Reading needs no
+ * permission (READ); writing replaces what the user has copied (WRITE, so
+ * the confirmation frontier applies). */
+int cst_tool_clipboard_read(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                            cst_tool_result_t *r) {
+  (void)ctx;
+  char err[192];
+  char *text = NULL;
+  size_t n = 0;
+  if (cst_clipboard_text(&text, &n, err, sizeof(err)) != 0)
+    return tool_set_result(r, err, 1);
+  long cap = tool_arg_long(c, "max_bytes", 65536);
+  if (cap > 0 && (size_t)cap < n)
+    n = (size_t)cap;
+  cst_buf_t b = {0};
+  cst_buf_printf(&b, "clipboard text (%zu bytes%s):\n", (size_t)n,
+                 (size_t)cap < (size_t)n ? ", truncated" : "");
+  cst_buf_append(&b, text, n);
+  if (b.len && b.buf[b.len - 1] != '\n')
+    cst_buf_puts(&b, "\n");
+  free(text);
+  return tool_take_buf(r, &b, 0);
+}
+
+int cst_tool_clipboard_write(const cst_tool_ctx_t *ctx,
+                             const ctl_tool_call_t *c, cst_tool_result_t *r) {
+  (void)ctx;
+  size_t n = 0;
+  const char *text = tool_arg_n(c, "text", &n);
+  if (!text)
+    return tool_set_result(r, "error: missing text", 1);
+  char err[192];
+  if (cst_clipboard_set_text(text, n, err, sizeof(err)) != 0)
+    return tool_set_result(r, err, 1);
+  return tool_set_resultf(r, 0, "copied %zu bytes to the clipboard", n);
+}
+
+/* Confirmation preview: what the clipboard would hold afterwards. Clipboard
+ * text has no diff, so this is the text itself, cut to a readable size. */
+#define CLIP_PREVIEW_MAX 2000
+int cst_preview_clipboard_write(const cst_tool_ctx_t *ctx,
+                                const ctl_tool_call_t *c, char **out) {
+  (void)ctx;
+  size_t n = 0;
+  const char *text = tool_arg_n(c, "text", &n);
+  if (!text) {
+    *out = strdup("error: missing text");
+    return -1;
+  }
+  int lines = 0;
+  for (size_t i = 0; i < n; i++)
+    lines += text[i] == '\n';
+  size_t cut = n;
+  if (cut > CLIP_PREVIEW_MAX)
+    cut = cst_utf8_floor(text, CLIP_PREVIEW_MAX);
+  cst_buf_t b = {0};
+  cst_buf_printf(&b, "clipboard: replace with %zu bytes, %d line%s\n", n,
+                 lines + (n && text[n - 1] != '\n'), lines == 0 ? "" : "s");
+  cst_buf_append(&b, text, cut);
+  if (b.len && b.buf[b.len - 1] != '\n')
+    cst_buf_puts(&b, "\n");
+  if (cut < n)
+    cst_buf_printf(&b, "… (%zu more bytes)\n", n - cut);
+  *out = cst_buf_steal(&b);
+  return 0;
 }

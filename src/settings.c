@@ -47,6 +47,8 @@ int cst_settings_load(cst_settings_t *s) {
            cJSON_GetObjectItemCaseSensitive(root, "provider"));
   copy_str(s->effort, sizeof(s->effort),
            cJSON_GetObjectItemCaseSensitive(root, "effort"));
+  copy_str(s->mode, sizeof(s->mode),
+           cJSON_GetObjectItemCaseSensitive(root, "mode"));
   copy_str(s->approval, sizeof(s->approval),
            cJSON_GetObjectItemCaseSensitive(root, "approval"));
   s->show_thinking =
@@ -86,6 +88,8 @@ int cst_settings_save(const cst_settings_t *s) {
     cJSON_AddStringToObject(root, "provider", s->provider);
   if (s->effort[0])
     cJSON_AddStringToObject(root, "effort", s->effort);
+  if (s->mode[0])
+    cJSON_AddStringToObject(root, "mode", s->mode);
   if (s->approval[0])
     cJSON_AddStringToObject(root, "approval", s->approval);
   if (s->show_thinking)
@@ -135,6 +139,21 @@ int cst_approval_parse(const char *s, int *out) {
   return -1;
 }
 
+static const char *const MODE_NAMES[] = {"coding", "general"};
+
+int cst_mode_valid(const char *m) {
+  for (size_t i = 0; m && m[0] && i < sizeof(MODE_NAMES) / sizeof(*MODE_NAMES);
+       i++) {
+    if (strcmp(m, MODE_NAMES[i]) == 0)
+      return 1;
+  }
+  return 0;
+}
+
+const char *cst_mode_name(const char *m) {
+  return cst_mode_valid(m) ? m : CST_DEFAULT_MODE;
+}
+
 const char *cst_settings_model(const cst_settings_t *s, const char *provider) {
   for (int i = 0; provider && i < s->nmodels; i++) {
     if (strcmp(s->models[i].provider, provider) == 0 && s->models[i].model[0])
@@ -148,6 +167,8 @@ int cst_settings_remember(const cst_agent_config_t *cfg) {
   cst_settings_load(&s);
   snprintf(s.provider, sizeof(s.provider), "%s", cfg->provider);
   snprintf(s.effort, sizeof(s.effort), "%s", cfg->effort);
+  if (cfg->mode[0])
+    snprintf(s.mode, sizeof(s.mode), "%s", cfg->mode);
   int i = 0;
   while (i < s.nmodels && strcmp(s.models[i].provider, cfg->provider) != 0)
     i++;
@@ -173,6 +194,13 @@ int cst_settings_remember_thinking(int show_thinking) {
   cst_settings_t s;
   cst_settings_load(&s);
   s.show_thinking = show_thinking != 0;
+  return cst_settings_save(&s);
+}
+
+int cst_settings_remember_mode(const char *mode) {
+  cst_settings_t s;
+  cst_settings_load(&s);
+  snprintf(s.mode, sizeof(s.mode), "%s", cst_mode_name(mode));
   return cst_settings_save(&s);
 }
 

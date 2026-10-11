@@ -263,6 +263,7 @@ static cJSON *wui_state_new(wui_t *w) {
   cJSON_AddStringToObject(o, "provider", cfg->provider);
   cJSON_AddStringToObject(o, "model", cfg->model);
   cJSON_AddStringToObject(o, "effort", cfg->effort);
+  cJSON_AddStringToObject(o, "mode", cst_mode_name(cfg->mode));
   cJSON_AddStringToObject(o, "approval", cst_approval_name(cfg->approval));
   cJSON_AddStringToObject(o, "protocol_tools", cst_protocol_name(cfg->protocol));
   cJSON_AddBoolToObject(o, "plan_mode", cfg->plan_mode);
@@ -1670,6 +1671,12 @@ static int h_settings_get(cst_http_conn_t *c, void *ud) {
   cJSON *pr = cJSON_AddArrayToObject(o, "profiles");
   for (int p = CST_TOOLS_DEFAULT; pr && p <= CST_TOOLS_MINIMAL; p++)
     cJSON_AddItemToArray(pr, cJSON_CreateString(cst_tool_profile_name(p)));
+  cJSON_AddStringToObject(o, "mode", cst_mode_name(cfg->mode));
+  cJSON *md = cJSON_AddArrayToObject(o, "modes");
+  if (md) {
+    cJSON_AddItemToArray(md, cJSON_CreateString("coding"));
+    cJSON_AddItemToArray(md, cJSON_CreateString("general"));
+  }
   cJSON *cf = cJSON_AddObjectToObject(o, "confirm");
   if (cf) {
     cJSON_AddBoolToObject(cf, "shell", cfg->confirm_shell);
@@ -1728,6 +1735,7 @@ static int h_settings_x(cst_http_conn_t *c, void *ud) {
   const cJSON *proto = cJSON_GetObjectItem(j, "protocol");
   const cJSON *steps = cJSON_GetObjectItem(j, "max_steps");
   const cJSON *prof = cJSON_GetObjectItem(j, "tool_profile");
+  const cJSON *mode = cJSON_GetObjectItem(j, "mode");
   const cJSON *tools = cJSON_GetObjectItem(j, "tools");
   const cJSON *conf = cJSON_GetObjectItem(j, "confirm");
   cst_protocol_t p = cfg->protocol;
@@ -1742,6 +1750,9 @@ static int h_settings_x(cst_http_conn_t *c, void *ud) {
   else if (prof && (!cJSON_IsString(prof) ||
                     cst_tool_profile_parse(prof->valuestring, &profile) != 0))
     snprintf(bad, sizeof(bad), "未知的工具集（default 或 minimal）");
+  else if (mode && (!cJSON_IsString(mode) ||
+                    !cst_mode_valid(mode->valuestring)))
+    snprintf(bad, sizeof(bad), "工作模式只能是 coding / general");
   else if (tools && !cJSON_IsObject(tools))
     snprintf(bad, sizeof(bad), "tools 要是 {\"名字\": true/false}");
   else if (conf && !cJSON_IsObject(conf))
@@ -1760,6 +1771,11 @@ static int h_settings_x(cst_http_conn_t *c, void *ud) {
   }
   cfg->protocol = p;
   cfg->tool_profile = profile;
+  if (mode) {
+    snprintf(cfg->mode, sizeof(cfg->mode), "%s",
+             cst_mode_name(mode->valuestring));
+    cst_settings_remember_mode(cfg->mode);
+  }
   if (steps)
     cfg->max_steps = (int)steps->valuedouble;
   for (const cJSON *t = tools ? tools->child : NULL; t; t = t->next)

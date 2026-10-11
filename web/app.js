@@ -1717,6 +1717,7 @@ async function showRunSettings() {
   const proto = field('工具协议', select(s.protocols || [], s.protocol));
   const steps = field('每轮步数', Object.assign(el('input'), { type: 'number', min: 1, max: 1000, value: s.max_steps }));
   const prof = field('工具集', select(s.profiles || [], s.tool_profile));
+  const mode = field('工作模式', select(s.modes || [], s.mode));
 
   box.appendChild(el('h4', 'sub', '需要确认（审批模式 ' + (s.approval || '-') + '）'));
   const conf = {};
@@ -1786,6 +1787,7 @@ async function showRunSettings() {
       if (proto.value !== s.protocol) body.protocol = proto.value;
       if (+steps.value !== s.max_steps) body.max_steps = +steps.value;
       if (prof.value !== s.tool_profile) body.tool_profile = prof.value;
+      if (mode.value !== s.mode) body.mode = mode.value;
       const c = {};
       for (const k of Object.keys(conf)) if (conf[k].checked !== !!(s.confirm || {})[k]) c[k] = conf[k].checked;
       if (Object.keys(c).length) body.confirm = c;

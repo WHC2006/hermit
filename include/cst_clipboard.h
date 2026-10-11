@@ -13,6 +13,20 @@ extern "C" {
  * ("no image on the clipboard", "install wl-clipboard", ...). */
 int cst_clipboard_image(char **data, size_t *n, char *err, size_t err_sz);
 
+/* Cap on text moved through the clipboard (read and write). */
+#define CST_CLIPBOARD_TEXT_MAX (1024 * 1024)
+
+/* UTF-8 text on the system clipboard: Wayland (wl-paste), X11 (xclip),
+ * macOS (pbpaste), Windows (CF_UNICODETEXT). Returns 0 with *data malloc'd
+ * and NUL-terminated, or -1 with err filled in ("no text on the clipboard",
+ * "reading the clipboard needs wl-clipboard", ...). */
+int cst_clipboard_text(char **data, size_t *n, char *err, size_t err_sz);
+
+/* Replace the clipboard with UTF-8 text: wl-copy / xclip / pbcopy, or the
+ * Windows clipboard API. Returns 0 on success, else -1 with err. */
+int cst_clipboard_set_text(const char *text, size_t n, char *err,
+                           size_t err_sz);
+
 /* Windows CF_DIB bytes (BITMAPINFOHEADER + pixels) as an image file: a PNG
  * for uncompressed 24/32-bit bitmaps, else a BMP. NULL when malformed. */
 char *cst_dib_to_image(const void *dib, size_t sz, size_t *n);

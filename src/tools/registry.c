@@ -66,8 +66,9 @@ static const cst_tool_def_t TOOLS[] = {
       {"detail", S, 0, "low or high (provider hint; default auto)"}},
      CST_TP_READ, 0, cst_tool_view_image, NULL, NO_DYN},
     {"run_shell",
-     "Run a non-interactive shell command in the workspace root for builds, "
-     "tests, git and other CLIs (stdin is empty; long runs are killed). "
+     "Run a non-interactive shell command in the workspace root: builds, "
+     "tests, git, scripts, computations, data processing, other CLIs "
+     "(stdin is empty; long runs are killed). "
      "Returns stdout+stderr with colors stripped and long output cut to head "
      "+ tail. Prefer read_file/grep/glob/list_dir over cat/grep/find.",
      "Run a shell command in the workspace root (non-interactive, stdin is "
@@ -158,6 +159,19 @@ static const cst_tool_def_t TOOLS[] = {
      {{"question", S, 1, "the question"},
       {"options", S, 0, "suggested answers, one per line"}},
      CST_TP_ASK, 0, cst_tool_ask_user, NULL, NO_DYN},
+    {"clipboard_read",
+     "Read the text on the system clipboard — what the user copied outside "
+     "the workspace. Returns UTF-8 text.",
+     NULL,
+     {{"max_bytes", I, 0, "cap on the returned text (default 65536)"}},
+     CST_TP_READ, 0, cst_tool_clipboard_read, NULL, NO_DYN},
+    {"clipboard_write",
+     "Replace the system clipboard with text, so the user can paste it into "
+     "another app. Overwrites what they had copied.",
+     NULL,
+     {{"text", S, 1, "text to put on the clipboard"}},
+     CST_TP_WRITE, 0, cst_tool_clipboard_write, cst_preview_clipboard_write,
+     NO_DYN},
 };
 #define NTOOLS ((int)(sizeof(TOOLS) / sizeof(TOOLS[0])))
 

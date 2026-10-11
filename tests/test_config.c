@@ -106,11 +106,13 @@ static void test_settings(void) {
   snprintf(cfg.provider, sizeof(cfg.provider), "openai");
   snprintf(cfg.model, sizeof(cfg.model), "gpt-5");
   snprintf(cfg.effort, sizeof(cfg.effort), "max");
+  snprintf(cfg.mode, sizeof(cfg.mode), "general");
   CHECK(cst_settings_remember(&cfg) == 0);
 
   CHECK(cst_settings_load(&s) == 0);
   CHECK(strcmp(s.provider, "openai") == 0);
   CHECK(strcmp(s.effort, "max") == 0);
+  CHECK(strcmp(s.mode, "general") == 0);
   CHECK(strcmp(cst_settings_model(&s, "deepseek"), "deepseek-v4-pro") == 0);
   CHECK(strcmp(cst_settings_model(&s, "openai"), "gpt-5") == 0);
   CHECK(s.nmodels == 2);
@@ -145,6 +147,24 @@ static void test_effort(void) {
   free(body);
 }
 
+static void test_mode(void) {
+  CHECK(cst_mode_valid("coding") && cst_mode_valid("general"));
+  CHECK(!cst_mode_valid("code") && !cst_mode_valid(NULL));
+  CHECK(!cst_mode_valid(""));
+  CHECK(strcmp(cst_mode_name("general"), "general") == 0);
+  CHECK(strcmp(cst_mode_name(NULL), CST_DEFAULT_MODE) == 0);
+  CHECK(strcmp(cst_mode_name("nonsense"), "coding") == 0);
+
+  CHECK(cst_settings_remember_mode("general") == 0);
+  cst_settings_t s;
+  CHECK(cst_settings_load(&s) == 0);
+  CHECK(strcmp(s.mode, "general") == 0);
+  /* an unknown value is recorded as the default, not as itself */
+  CHECK(cst_settings_remember_mode("junk") == 0);
+  CHECK(cst_settings_load(&s) == 0);
+  CHECK(strcmp(s.mode, "coding") == 0);
+}
+
 int main(void) {
   CHECK(test_tmpdir(g_dir, sizeof(g_dir), "cst-config") == 0);
   setenv("XDG_CONFIG_HOME", g_dir, 1);
@@ -158,6 +178,7 @@ int main(void) {
   test_creds();
   test_settings();
   test_effort();
+  test_mode();
 
   CHECK(test_rmrf(g_dir) == 0);
   printf("test_config: OK\n");

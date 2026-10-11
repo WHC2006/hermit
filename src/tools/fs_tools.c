@@ -267,6 +267,14 @@ int cst_tool_view_image(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   cst_attachment_t *a = cst_attach_import_file(session, full, err, sizeof(err));
   if (!a)
     return tool_set_resultf(r, 1, "error: cannot show %.200s: %s", path, err);
+  if (!cst_attach_is_image(a)) {
+    cst_attach_free(a);
+    return tool_set_resultf(
+        r, 1,
+        "error: %.200s is not an image; a text file or PDF reaches the model "
+        "through /attach <path> (a PDF becomes its text layer)",
+        path);
+  }
   snprintf(a->origin, sizeof(a->origin), "view_image");
   const char *d = tool_arg(c, "detail");
   if (d && (strcmp(d, "low") == 0 || strcmp(d, "high") == 0))

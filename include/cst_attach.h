@@ -9,16 +9,24 @@
 extern "C" {
 #endif
 
-/* --- image attachments ---------------------------------------------------
- * An attachment is a validated copy of an image file, stored beside the
- * session so the bytes a model is shown stay the bytes that were picked.
- * Only the metadata travels in the JSONL; the bytes are encoded into the
- * request when it is built. */
+/* --- attachments ---------------------------------------------------------
+ * An attachment is a validated copy of a file, stored beside the session so
+ * what a model is shown stays what was picked. Images are stored as they are
+ * and encoded into the request when it is built; a PDF is reduced to its text
+ * layer and a text file is stored as is, both of which travel inline as text
+ * (so a text-only model still gets them). Only the metadata goes in the
+ * JSONL. */
 
-/* Supported: PNG, JPEG, GIF, WebP, BMP (static images). */
-#define CST_ATTACH_MAX_BYTES (16 * 1024 * 1024) /* one stored image */
+/* Supported: PNG, JPEG, GIF, WebP, BMP (static images), PDF, UTF-8 text. */
+#define CST_ATTACH_MAX_BYTES (16 * 1024 * 1024) /* one picked file */
 #define CST_ATTACH_MAX_TOTAL (32 * 1024 * 1024) /* per request */
 #define CST_ATTACH_MAX_COUNT 8                  /* per message */
+/* Text stored and inlined per document (a PDF also caps its text here). */
+#define CST_ATTACH_TEXT_MAX (4 * 1024 * 1024)
+
+/* Images go on the wire as image parts; everything else is inlined as text. */
+int cst_attach_is_image(const cst_attachment_t *a);
+int cst_attach_is_text(const cst_attachment_t *a);
 
 /* Magic-byte test: 0 and a canonical mime when data holds a supported
  * image, -1 otherwise (an extension alone never decides). */
@@ -35,23 +43,25 @@ int cst_attach_dir(const char *session_path, char *out, size_t out_sz);
 int cst_attach_full_path(const char *session_path, const cst_attachment_t *a,
                          char *out, size_t out_sz);
 
-/* Read src_path, verify it is a supported image within limits, and copy it
- * into the session's attachment directory. Returns a malloc'd entry the
- * caller owns (cst_attach_free), or NULL with err filled. */
+/* Read src_path and copy it into the session's attachment directory: an image
+ * as it is, a PDF as its extracted text, anything else only when it is text.
+ * Returns a malloc'd entry the caller owns (cst_attach_free), or NULL with
+ * err filled. */
 cst_attachment_t *cst_attach_import_file(const char *session_path,
                                          const char *src_path, char *err,
                                          size_t err_sz);
-/* Store already-read bytes (clipboard, downloads); name is display-only. */
+/* Store already-read image bytes (clipboard, downloads); name is
+ * display-only. */
 cst_attachment_t *cst_attach_import_bytes(const char *session_path,
                                           const char *name, const char *data,
                                           size_t n, char *err, size_t err_sz);
 
-/* Validate and read back a stored image, or NULL when it is gone. */
+/* Validate and read back a stored payload, or NULL when it is gone. */
 char *cst_attach_read(const char *session_path, const cst_attachment_t *a,
                       size_t *out_len, char *err, size_t err_sz);
-/* "data:image/png;base64,...." for the wire; NULL when the file is gone. */
+/* "data:image/png;base64,...." for the wire; images only, NULL otherwise. */
 char *cst_attach_data_url(const char *session_path, const cst_attachment_t *a);
-/* "1920x1080 PNG 412 KB" style one-liner for prompts and the UI. */
+/* "1920x1080 png 412 KB" / "pdf 1.2 MB, 12 pages" one-liner for prompts. */
 void cst_attach_describe(const cst_attachment_t *a, char *out, size_t out_sz);
 
 void cst_attach_free(cst_attachment_t *a);

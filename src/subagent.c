@@ -40,7 +40,7 @@ static const struct {
      "runs commands as needed.",
      "", 0},
     {"explore",
-     "Fast read-only explorer: searches and reads the codebase to answer a "
+     "Fast read-only explorer: searches and reads the workspace to answer a "
      "question (where is X, how does Y work, which files do Z). Several can "
      "run at once.",
      "You only read. Search broadly first (grep, glob, list_dir), then read "
@@ -49,11 +49,11 @@ static const struct {
      "you looked for and did not find.",
      1},
     {"plan",
-     "Read-only planner: investigates the code involved and returns a "
+     "Read-only planner: investigates the material involved and returns a "
      "step-by-step implementation plan.",
-     "You only read. Investigate the code involved, then return a concrete "
-     "plan: the files to change and what to change in each, risks and edge "
-     "cases, and how to verify. Sketch code only where it removes ambiguity.",
+     "You only read. Investigate what is involved, then return a concrete "
+     "plan: what to produce or change and where, risks and edge cases, and "
+     "how to check the result. Sketch code only where it removes ambiguity.",
      1},
 };
 #define NBUILTIN ((int)(sizeof(BUILTIN) / sizeof(BUILTIN[0])))

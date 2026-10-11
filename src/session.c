@@ -452,7 +452,10 @@ char *cst_session_export_md(cst_session_t *s, const char *title,
       for (int k = 0; k < m->nattach; k++) {
         char d[128];
         cst_attach_describe(&m->attach[k], d, sizeof(d));
-        cst_buf_printf(&b, "- image `%s` (%s)\n", m->attach[k].name, d);
+        cst_buf_printf(&b, "- %s `%s` (%s)\n",
+                       cst_attach_is_image(&m->attach[k]) ? "image"
+                                                         : "document",
+                       m->attach[k].name, d);
       }
       if (m->nattach)
         cst_buf_puts(&b, "\n");
