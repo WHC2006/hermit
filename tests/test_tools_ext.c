@@ -236,6 +236,50 @@ static void test_session_search(cst_tool_ctx_t *ctx) {
   c = mk("session_search", NULL);
   EXPECT(run(ctx, c, &r) == 1, "a query is required");
   cst_tool_result_free(&r);
+
+  /* A store is not read to the end on a whim: a byte budget stops the walk
+   * and says so, and it never reports a match it did not get to. */
+  {
+    char path2[512];
+    EXPECT(cst_agent_store_path_for_id(g_ws, "20260101-130000-big", path2,
+                                       sizeof(path2)) == 0,
+           "a second session path");
+    cst_session_t *s2 = cst_session_open(path2);
+    EXPECT(s2 != NULL, "its transcript opens");
+    if (s2) {
+      cst_message_t m2;
+      memset(&m2, 0, sizeof(m2));
+      m2.role = CST_ROLE_USER;
+      m2.content = (char *)"the start of a long one";
+      EXPECT(cst_session_append(s2, &m2) == 0, "a first line goes in");
+      for (int i = 0; i < 600; i++) {
+        memset(&m2, 0, sizeof(m2));
+        m2.role = CST_ROLE_ASSISTANT;
+        m2.content = (char *)"a line of tool output that says nothing special";
+        if (cst_session_append(s2, &m2) != 0)
+          break;
+      }
+      memset(&m2, 0, sizeof(m2));
+      m2.role = CST_ROLE_ASSISTANT;
+      m2.content = (char *)"the needle is only at the very end";
+      EXPECT(cst_session_append(s2, &m2) == 0, "the needle goes in last");
+      cst_session_close(s2);
+    }
+    /* Enough lines that a byte budget is spent before the end is reached. */
+    c = mk("session_search", "query", "needle", "max_bytes", "4096", NULL);
+    EXPECT(run(ctx, c, &r) == 0 && r.out != NULL, "a bounded search runs");
+    EXPECT(r.out && strstr(r.out, "budget stopped the walk") != NULL,
+           "the byte budget stops the walk and says so");
+    EXPECT(r.out == NULL || strstr(r.out, "the needle is only") == NULL,
+           "and it does not report a match it never got to");
+    cst_tool_result_free(&r);
+    /* The same query without a budget reaches the end and finds it. */
+    c = mk("session_search", "query", "needle", NULL);
+    EXPECT(run(ctx, c, &r) == 0 && r.out &&
+               strstr(r.out, "the needle is only") != NULL,
+           "the unbounded search finds it");
+    cst_tool_result_free(&r);
+  }
 }
 
 /* --- device_info: the environment, without a shell ---------------------- */

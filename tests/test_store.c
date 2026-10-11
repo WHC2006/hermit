@@ -267,6 +267,98 @@ static void test_old_store(void) {
   EXPECT(!exists(nested) && !exists(new_payload), "takes the payload with it");
 }
 
+/* The scan behind the session list (cst_agent_store_info): the count is a
+ * count of transcript lines, a line longer than one read block is still one
+ * line, and the first user message is only looked for in the head of the file
+ * -- a sidebar refresh is not allowed to read a whole transcript of tool
+ * output to find a greeting. */
+static void test_info_scan(void) {
+  char id[64] = "";
+  EXPECT(cst_agent_store_new_id(id, sizeof(id)) == 0, "an id for the scan");
+  char path[1200];
+  EXPECT(cst_agent_store_path_for_id(g_ws, id, path, sizeof(path)) == 0,
+         "a session path to write into");
+  cst_session_t *s = cst_session_open(path);
+  EXPECT(s != NULL, "its transcript opens");
+  if (!s)
+    return;
+  cst_message_t m;
+  memset(&m, 0, sizeof(m));
+  m.role = CST_ROLE_USER;
+  m.content = (char *)"the first user line";
+  EXPECT(cst_session_append(s, &m) == 0, "the first user message goes in");
+  memset(&m, 0, sizeof(m));
+  m.role = CST_ROLE_ASSISTANT;
+  m.content = (char *)"an answer";
+  EXPECT(cst_session_append(s, &m) == 0, "and an answer");
+  /* One line that does not fit a read block: counted once, not once per block
+   * of it (which is what a wrong block count would report). */
+  const size_t big = 70 * 1024;
+  char *huge = malloc(big + 1);
+  EXPECT(huge != NULL, "a buffer for one very long line");
+  if (!huge)
+    return;
+  memset(huge, 'x', big);
+  huge[big] = 0;
+  memset(&m, 0, sizeof(m));
+  m.role = CST_ROLE_ASSISTANT;
+  m.content = huge;
+  EXPECT(cst_session_append(s, &m) == 0, "a line longer than a block goes in");
+  memset(&m, 0, sizeof(m));
+  m.role = CST_ROLE_ASSISTANT;
+  m.content = (char *)"a short one after it";
+  EXPECT(cst_session_append(s, &m) == 0, "and a short line after it");
+  cst_session_close(s);
+
+  cst_session_info_t in;
+  memset(&in, 0, sizeof(in));
+  EXPECT(cst_agent_store_info(g_ws, id, &in) == 0, "its info reads back");
+  EXPECT(in.messages == 4, "four lines counted, the long one once");
+  EXPECT(strcmp(in.first_user, "the first user line") == 0,
+         "and the first user line is the one it found");
+
+  /* Now a head of tool output wider than the window the search gets, with no
+   * user line in it: the greeting below stays unseen (and nothing read
+   * megabytes of transcript to look for it). */
+  char id2[64] = "";
+  EXPECT(cst_agent_store_new_id(id2, sizeof(id2)) == 0, "an id for the tail");
+  char path2[1200];
+  EXPECT(cst_agent_store_path_for_id(g_ws, id2, path2, sizeof(path2)) == 0,
+         "a second session path");
+  s = cst_session_open(path2);
+  EXPECT(s != NULL, "the second transcript opens");
+  if (!s) {
+    free(huge);
+    return;
+  }
+  const size_t mid = 60 * 1024;
+  char *chunk = malloc(mid + 1);
+  if (chunk) {
+    memset(chunk, 'y', mid);
+    chunk[mid] = 0;
+    for (int i = 0; i < 6; i++) { /* 360 KiB of tool output, no user line */
+      memset(&m, 0, sizeof(m));
+      m.role = CST_ROLE_TOOL;
+      m.content = chunk;
+      if (cst_session_append(s, &m) != 0)
+        break;
+    }
+    free(chunk);
+  }
+  memset(&m, 0, sizeof(m));
+  m.role = CST_ROLE_USER;
+  m.content = (char *)"a greeting far down the file";
+  EXPECT(cst_session_append(s, &m) == 0, "a user line after all that");
+  cst_session_close(s);
+
+  memset(&in, 0, sizeof(in));
+  EXPECT(cst_agent_store_info(g_ws, id2, &in) == 0, "its info reads too");
+  EXPECT(in.messages == 7, "seven lines, one per line");
+  EXPECT(in.first_user[0] == 0,
+         "a user line past the window is not called the first one");
+  free(huge);
+}
+
 int main(void) {
   if (test_tmpdir(g_ws, sizeof(g_ws), "cst-store") != 0) {
     perror("tmpdir");
@@ -280,6 +372,7 @@ int main(void) {
   test_ids();
   test_new_session();
   test_old_store();
+  test_info_scan();
 
   test_rmrf(g_ws);
   if (nfail) {

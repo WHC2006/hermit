@@ -469,7 +469,10 @@ int cst_agent_store_info(const char *workspace, const char *id,
       if (!nl)
         break;
       const size_t len = (size_t)(nl - (buf + at));
-      if (len > 0)
+      /* A line counts once. A line that ran past a whole block was counted
+       * when its tail was dropped, so the newline that ends it is not a line
+       * of its own. */
+      if (len > 0 && !slice)
         info->messages++;
       if (!slice && len > 0 && want_first && seen < kFirstUserBytes) {
         *nl = 0; /* the parse reads a C string; the newline is ours */
