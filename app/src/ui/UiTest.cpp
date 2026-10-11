@@ -196,6 +196,15 @@ int runUiTest(AgentCore &core, const QString &size) {
     }
   }
 
+  /* A workspace is never empty on a second run: the engine opens the last
+   * session of the store (cst_agent_open()), so the window is created with a
+   * transcript already in the engine. Put one there before the QML loads,
+   * which is exactly what a restart looks like. */
+  const QString resumed =
+      writeFixtureSession(core.workspace(), QStringLiteral("20260101-115959-on"));
+  check(!resumed.isEmpty() && core.switchSession(resumed),
+        QStringLiteral("the engine has a session open before the window exists"));
+
   QQmlApplicationEngine engine;
   installThemeIcons(&engine); /* the window's icons, same as main() */
   /* image://cstattach/: the session's stored images, pointed at the session
@@ -218,6 +227,15 @@ int runUiTest(AgentCore &core, const QString &size) {
     return 1;
   }
   QTest::qWait(250);
+
+  /* --- the window opens on the session the engine already had ----------- */
+  {
+    QQuickItem *tr = item(win, QStringLiteral("transcript"));
+    const int rows = tr ? tr->property("count").toInt() : -1;
+    check(rows == 5,
+          QStringLiteral("the open session is on screen at startup (%1 rows)")
+              .arg(rows));
+  }
 
   QQuickItem *docked = item(win, QStringLiteral("dockedSidebar"));
   QQuickItem *navButton = item(win, QStringLiteral("navButton"));
@@ -464,8 +482,10 @@ int runUiTest(AgentCore &core, const QString &size) {
   /* The dialog drives the same two engine calls: open it, fold the advanced
    * section out and put a provider in through the form. */
   clickMouse(win, QStringLiteral("settingsButton"));
+  QTest::qWait(150); /* the dialog's layout settles before it is clicked into */
   if (panel && mfield) {
     clickMouse(win, QStringLiteral("settingsAdvanced"));
+    QTest::qWait(150); /* the fold-out re-lays the body out */
     QQuickItem *nfield = item(win, QStringLiteral("advName"));
     QQuickItem *bfield = item(win, QStringLiteral("advBase"));
     check(nfield && nfield->isVisible(), QStringLiteral("Advanced options opens in the dialog"));

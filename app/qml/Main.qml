@@ -191,7 +191,14 @@ ApplicationWindow {
         settings.syncPick()
     }
 
-    Component.onCompleted: win.reloadSessions()
+    /* The engine opens the workspace's last session (cst_agent_open()), so the
+     * window is created with a transcript already in it: draw it, or the pane
+     * starts empty while the sidebar points at the very session it belongs to.
+     * A switch draws it the same way (the sessionChanged handler below). */
+    Component.onCompleted: {
+        win.reloadSessions()
+        win.replay()
+    }
 
     // ---- the shell -------------------------------------------------------
     header: ToolBar {

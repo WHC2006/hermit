@@ -551,8 +551,13 @@ bool AgentCore::newSession() {
 bool AgentCore::switchSession(const QString &id) {
   if (!m_agent || m_running || id.isEmpty())
     return false;
-  if (id == sessionId())
+  if (id == sessionId()) {
+    /* A click on the row of the session that is already open: nothing to
+     * switch, but the window still wants the transcript (the row is not a
+     * dead spot), and sessionChanged is what draws it. */
+    emit sessionChanged();
     return true;
+  }
   if (cst_agent_switch_session(m_agent, id.toUtf8().constData()) != 0)
     return false;
   afterSessionChange();
