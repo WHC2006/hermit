@@ -24,6 +24,8 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build-app   # cst-app-selftest
 
 # the app alone
 ./build-app/cst-agent-app --workspace ~/notes
+./build-app/cst-agent-app --size 480x900    # the narrow (drawer) layout
+./build-app/cst-agent-app --uitest          # drive the window, exit code = failures
 ./build-app/cst-agent-app --selftest        # same checks as the C test
 ```
 
@@ -60,6 +62,35 @@ source.
   `.agent/permissions.json`, so a desktop decision is visible to the TUI.
 - `cancel()` is `cst_agent_request_cancel()`; the turn unwinds as a normal
   result, not an exception.
+
+## Layout and input
+
+One shell, three sizes (everything is styled from `qml/Theme.qml`):
+
+- **Desktop**: the sidebar is docked and its divider can be dragged (double
+  click restores the auto width). Hover states, tooltips, selectable text and
+  a wheel-scrolled transcript.
+- **Narrow window** (below `Theme.compactBreakpoint`, 880 px): the sidebar
+  folds away, the header grows a `☰` button, and the settings slide in over
+  the transcript with a scrim; the sidebar itself scrolls, because a phone
+  window cannot show it all.
+- **Touch**: controls keep a `Theme.touchTarget` (34 px) hit area, buttons do
+  not depend on hover, the composer asks the platform keyboard not to
+  autocorrect (`ImhNoPredictiveText`), and Enter/Shift+Enter still behave.
+
+`--uitest` checks this without a human: it loads the window, clicks with
+synthesized **mouse** events, taps with a synthesized **touch** device, types
+into the composer, then narrows the window to 460 px to assert the dock →
+drawer switch and opens/closes the drawer. One line per check, non-zero exit
+on failure:
+
+```sh
+QT_QPA_PLATFORM=offscreen ./build-app/cst-agent-app --uitest
+# ok   wide window: sidebar docked
+# ok   mouse click on "general" reaches the engine
+# ok   touch tap on "coding" reaches the engine
+# ...
+```
 
 ## Tools the app provides
 
@@ -113,7 +144,10 @@ The build flag that keeps Unix helpers out of the picture is
 - [x] engine as a library (`libcstcore.a` / `cstcore`), in-process embed API
 - [x] tool metadata: `perm_name`, `platforms`, `available`, shadowing rule
 - [x] `AgentCore` (turns, cancel, consent, todo) and the C smoke test
-- [ ] QML window against a real provider (needs Qt Quick)
-- [ ] session list / switch, attachments, diff viewer, settings page
+- [x] QML shell: transcript cards, tool cards with diff coloring, thinking
+      blocks, consent/ask dialogs, sidebar, responsive dock/drawer layout,
+      `--uitest` for mouse, touch and small-screen checks
+- [ ] a real turn driven through the window (needs a provider key)
+- [ ] session list / switch, attachments, settings page
 - [ ] Kirigami (Breeze look), tray, global shortcuts
 - [ ] Android APK (engine in-process, JNI platform tools)

@@ -5,6 +5,10 @@
 #include <QFileInfo>
 #include <QThread>
 
+#include <cstdlib>
+
+#include "cst_web_md.h"
+
 /* --- the worker thread --------------------------------------------------- */
 
 /* One turn: the whole cst_agent_run_turn_ex() call, on its own thread. The
@@ -80,7 +84,21 @@ bool AgentCore::open(const QString &workspace, const QString &provider,
   }
   /* The session file is created by the engine; attachments live next to it. */
   emit workspaceChanged();
+  emit configChanged();
   return true;
+}
+
+/* The engine already renders markdown for the WebUI; the window uses the same
+ * renderer, so a table or a code fence looks the same in both front ends. */
+QString AgentCore::renderMarkdown(const QString &text) const {
+  const QByteArray in = text.toUtf8();
+  char *html = cst_web_md_html(in.constData(), static_cast<size_t>(in.size()));
+  if (!html)
+    return text.toHtmlEscaped().replace(QLatin1Char('\n'),
+                                        QStringLiteral("<br>"));
+  const QString out = QString::fromUtf8(html);
+  free(html);
+  return out;
 }
 
 void AgentCore::close() {
@@ -215,12 +233,14 @@ void AgentCore::setApproval(int approval) {
   m_cfg.approval = approval;
   if (m_agent)
     cst_agent_config_mut(m_agent)->approval = approval;
+  emit approvalChanged();
 }
 
 void AgentCore::setPlanMode(bool on) {
   m_cfg.plan_mode = on ? 1 : 0;
   if (m_agent)
     cst_agent_config_mut(m_agent)->plan_mode = m_cfg.plan_mode;
+  emit planModeChanged();
 }
 
 /* --- tools the front end provides ---------------------------------------- */
@@ -279,5 +299,9 @@ void AgentCore::hookToolResult(const ctl_tool_call_t *call, const char *out,
 void AgentCore::hookTodo(const char *text, void *ud) {
   AgentCore *self = static_cast<AgentCore *>(ud);
   const QString t = QString::fromUtf8(text ? text : "");
-  self->post([self, t] { emit self->todoChanged(t); });
+  /* Runs on the worker thread: touch m_todo on the GUI thread only. */
+  self->post([self, t] {
+    self->m_todo = t;
+    emit self->todoChanged(t);
+  });
 }

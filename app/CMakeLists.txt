@@ -64,7 +64,7 @@ endif()
 
 # --- the GUI -------------------------------------------------------------
 if(CST_APP_GUI)
-  find_package(Qt6 6.4 COMPONENTS Core Gui Qml Quick QuickControls2 QUIET)
+  find_package(Qt6 6.4 COMPONENTS Core Gui Qml Quick QuickControls2 Test QUIET)
   if(NOT Qt6_FOUND)
     message(WARNING
       "app: Qt 6 Quick/Qml not found, skipping cst-agent-app "
@@ -80,6 +80,7 @@ if(CST_APP_GUI)
       src/main.cpp
       src/core/AgentCore.cpp
       src/core/ToolProvider.cpp
+      src/ui/UiTest.cpp
       src/platform/linux/NotifyTool.cpp)
     target_include_directories(cst-agent-app PRIVATE
       src "${CMAKE_CURRENT_SOURCE_DIR}/../include")
@@ -89,14 +90,37 @@ if(CST_APP_GUI)
         CST_APP_QML_IMPORT="${CST_APP_QML_IMPORT}")
     endif()
     target_link_libraries(cst-agent-app PRIVATE
-      Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 cstcore)
+      Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Test cstcore)
     if(WIN32)
       set_target_properties(cst-agent-app PROPERTIES WIN32_EXECUTABLE TRUE)
     endif()
 
+    # Theme is read by every component, so it is a QML singleton (one instance,
+    # no object needed in the tree).
+    set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+    # Keep the module flat in the resource tree (:qt/qml/CstAgent/Main.qml).
+    # Sources live in qml/, but a module whose files sit in a subdirectory of
+    # the URI makes Qt register the types with relative URLs ("qmlRegisterType
+    # requires absolute URLs" on every start).
+    foreach(_qml Main ChatView Sidebar MessageCard ToolCard ThinkBlock NoteLine
+                 TodoPanel Composer ConsentDialog AskDialog Theme)
+      set_source_files_properties(qml/${_qml}.qml PROPERTIES QT_RESOURCE_ALIAS ${_qml}.qml)
+    endforeach()
     qt_add_qml_module(cst-agent-app
       URI CstAgent
       VERSION 1.0
-      QML_FILES qml/Main.qml)
+      QML_FILES
+        qml/Main.qml
+        qml/ChatView.qml
+        qml/Sidebar.qml
+        qml/MessageCard.qml
+        qml/ToolCard.qml
+        qml/ThinkBlock.qml
+        qml/NoteLine.qml
+        qml/TodoPanel.qml
+        qml/Composer.qml
+        qml/ConsentDialog.qml
+        qml/AskDialog.qml
+        qml/Theme.qml)
   endif()
 endif()
