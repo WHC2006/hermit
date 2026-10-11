@@ -49,3 +49,6 @@ app/android/local.properties
 
 # the engine as a static library (app/ links it; built by `make`)
 libcstcore.a
+
+# nix-build
+result
