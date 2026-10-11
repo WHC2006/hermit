@@ -221,8 +221,18 @@ Dialog {
                 text: dlg.model
                 implicitHeight: Theme.touchTarget
                 selectByMouse: true
+                color: Theme.text
                 placeholderText: "model name"
+                placeholderTextColor: Theme.textFaint
+                selectionColor: Theme.accentDim
                 inputMethodHints: Qt.ImhNoPredictiveText
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: Theme.bg
+                    border.width: 1
+                    border.color: modelField.activeFocus ? Theme.accentDim
+                                                         : Theme.border
+                }
             }
             Text {
                 Layout.preferredWidth: 90
@@ -273,9 +283,18 @@ Dialog {
             implicitHeight: Theme.touchTarget
             echoMode: TextInput.Password
             selectByMouse: true
+            color: Theme.text
             placeholderText: "API key (leave empty to keep what is there)"
+            placeholderTextColor: Theme.textFaint
+            selectionColor: Theme.accentDim
             inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
             onAccepted: dlg.applyRequested(dlg.picked, modelField.text, keyField.text)
+            background: Rectangle {
+                radius: Theme.radiusSm
+                color: Theme.bg
+                border.width: 1
+                border.color: keyField.activeFocus ? Theme.accentDim : Theme.border
+            }
         }
         Text {
             Layout.fillWidth: true
@@ -299,17 +318,43 @@ Dialog {
                 elide: Text.ElideRight
             }
             Button {
+                id: closeBtn
                 objectName: "settingsClose"
                 text: "Close"
                 implicitHeight: Theme.touchTarget
                 onClicked: dlg.close()
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: closeBtn.hovered ? Theme.surfaceHi : Theme.surfaceAlt
+                    border.width: 1
+                    border.color: Theme.border
+                }
+                contentItem: Text {
+                    text: closeBtn.text
+                    color: Theme.textDim
+                    font.pixelSize: Theme.bodySize
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
             }
             Button {
+                id: applyBtn
                 objectName: "settingsApply"
                 text: "Use this"
-                highlighted: true
                 implicitHeight: Theme.touchTarget
                 onClicked: dlg.applyRequested(dlg.picked, modelField.text, keyField.text)
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: applyBtn.hovered ? "#5cc0f0" : Theme.accent
+                }
+                contentItem: Text {
+                    text: applyBtn.text
+                    color: "#12161a"
+                    font.pixelSize: Theme.bodySize
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
             }
         }
     }
