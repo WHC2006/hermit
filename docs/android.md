@@ -164,17 +164,25 @@ have, so the script rewrites the shebang of the build-tools wrappers.
   being asked for the key again. Rotation keeps the session; the sidebar
   appears in landscape.
 * Platform tools behind `app:android` (`app/src/platform/android/AndroidTools.cpp`):
-  `clipboard_get` / `clipboard_set` under the engine's own tool names and
-  `share` (`ACTION_SEND` + chooser) both work on the device. The file
+  `notification_send`, `clipboard_get` / `clipboard_set` under the engine's
+  own tool names and `share` (`ACTION_SEND` + chooser) all work on the device.
+  The file
   card's **Open** builds a `content://` URI through the app's FileProvider
   (`<package>.qtprovider`, Qt's `@xml/qtprovider_paths`), checks
   `resolveActivity()` before starting `ACTION_VIEW` and grants the reader
   permission; **Share** reuses the share sheet.
-  `notification_send` still fails on the NX789J: the channel and the small
-  icon are found, `Notification.Builder.build()` returns null, and Qt clears
-  the Java exception before C++ can read it ("no exception detail"). Catching
-  it needs the call to be wrapped in Java (a small `app/android/src/...`
-  helper class), which is the next step there.
+* **Java helpers**: a notification built entirely through `QJniObject` posted
+  nothing on the NX789J -- `Notification.Builder.build()` came back null and
+  the tool could only say "failed: no exception detail", because Qt clears a
+  Java exception before C++ gets to look at it. The one step that has to fail
+  visibly (a builder, a `PendingIntent`, `build()`, `notify()`) now lives in
+  `app/android/src/xyz/whcself/cstagent/Notifier.java`, which catches the
+  throwable and hands the text back for the tool result; the device then
+  reported `notification sent` and the shade had it. androiddeployqt copies
+  `app/android/` with the rest of the package source and Qt's Gradle template
+  puts its `src/` on `java.srcDirs`, so **a class dropped in that directory
+  needs no build-script change** -- the front service of the next step goes
+  there too.
 * A session's transcript replays a delivered file (`deliver_file`) as a card
   with Open and Share -- the copy lives next to the session, marked `for_user`
   so no request ever contains it (see `app/README.md`, "Files the agent
