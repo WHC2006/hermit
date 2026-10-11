@@ -31,6 +31,12 @@ Rectangle {
     /* A file: from the picker, or a URL dropped on the window. */
     function localPath(url) {
         let s = String(url)
+        // A phone's picker (SAF) hands over content:// URIs: they are not
+        // paths and must not be decoded -- the app copies what they point at
+        // into its own directory before the engine sees it (see
+        // app::materializeAttachment).
+        if (s.startsWith("content://"))
+            return s
         if (s.startsWith("file://"))
             s = s.substring(7)
         /* Windows keeps its drive letter after the slash. */

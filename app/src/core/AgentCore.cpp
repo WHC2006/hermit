@@ -1034,11 +1034,19 @@ QString AgentCore::attachFile(const QString &path) {
     return QStringLiteral("no engine");
   if (path.isEmpty())
     return QStringLiteral("no file");
+  /* What a picker hands over is not always a path: on a phone it is a SAF
+   * content:// URI, and the app copies that into its own directory first (the
+   * engine opens files by path). A desktop passes the path through. */
+  QString err2;
+  const QString local = app::materializeAttachment(path, &err2);
+  if (local.isEmpty())
+    return err2.isEmpty() ? QStringLiteral("that file cannot be attached")
+                          : err2;
   char err[256] = "";
-  if (cst_agent_attach_file(m_agent, path.toUtf8().constData(), err,
+  if (cst_agent_attach_file(m_agent, local.toUtf8().constData(), err,
                             sizeof(err)) != 0)
     return utf8(err[0] ? err : "that file cannot be attached");
-  m_attachNames << QFileInfo(path).fileName();
+  m_attachNames << QFileInfo(local).fileName();
   emit pendingChanged();
   return QString();
 }

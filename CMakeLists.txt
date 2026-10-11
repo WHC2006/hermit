@@ -127,6 +127,7 @@ set(CST_CORE_SOURCES
   src/tools/fs_tools.c
   src/tools/agent_tools.c
   src/tools/web.c
+  src/tools/session_tools.c
   src/tools/diff.c
   src/undo.c
   src/permissions.c
@@ -372,7 +373,7 @@ endforeach()
 set(_CST_CORE_TESTS test_llm_body test_prefix_stable test_sse_decode
     test_apply_patch test_session_roundtrip test_store test_attach
     test_artifacts
-    test_shell test_diff test_tools_fs test_registry
+    test_shell test_diff test_tools_fs test_tools_ext test_registry
     test_undo test_config test_models test_model_registry test_sandbox
     test_keymap test_shell_compact test_skills
     test_plugins test_mcp test_subagent test_lowil

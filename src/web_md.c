@@ -304,6 +304,78 @@ void cst_web_md_free(cst_web_md_t *s) {
   free(s);
 }
 
+/* Escape the few characters a <title> cannot carry as they are. */
+static void doc_escape(const char *s, size_t n, cst_buf_t *out) {
+  for (size_t i = 0; i < n && s[i]; i++) {
+    switch (s[i]) {
+    case '&':
+      cst_buf_puts(out, "&amp;");
+      break;
+    case '<':
+      cst_buf_puts(out, "&lt;");
+      break;
+    case '>':
+      cst_buf_puts(out, "&gt;");
+      break;
+    case '"':
+      cst_buf_puts(out, "&quot;");
+      break;
+    default:
+      cst_buf_append(out, s + i, 1);
+    }
+  }
+}
+
+/* The document a generated file holds: the same sanitized HTML, inside a page
+ * that stands on its own -- charset first (a phone that guesses is a phone
+ * that shows mojibake), a title, and a stylesheet small enough to read: no
+ * script, no font, no request to anywhere. */
+char *cst_web_md_document(const char *md, size_t len, const char *title) {
+  char *body = cst_web_md_html(md, len);
+  if (!body)
+    return NULL;
+  static const char head[] =
+      "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+      "<meta name=\"viewport\" content=\"width=device-width, "
+      "initial-scale=1\">\n<title>";
+  static const char mid[] =
+      "</title>\n<style>\n"
+      "  :root { color-scheme: light dark; }\n"
+      "  body { margin: 0 auto; max-width: 46rem; padding: 2rem 1rem 4rem;\n"
+      "    font: 16px/1.65 system-ui, -apple-system, \"Segoe UI\", Roboto,\n"
+      "    \"Noto Sans CJK SC\", \"Microsoft YaHei\", sans-serif; }\n"
+      "  h1, h2, h3 { line-height: 1.25; margin: 1.6em 0 .5em; }\n"
+      "  h1 { font-size: 1.9rem; } h2 { font-size: 1.4rem; } "
+      "h3 { font-size: 1.15rem; }\n"
+      "  pre { overflow-x: auto; padding: .75rem 1rem; border-radius: 8px;\n"
+      "    background: rgba(127, 127, 127, .12); }\n"
+      "  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "
+      "monospace;\n"
+      "    font-size: .92em; }\n"
+      "  pre code { font-size: .88em; }\n"
+      "  table { border-collapse: collapse; width: 100%; margin: 1em 0; }\n"
+      "  th, td { border: 1px solid rgba(127, 127, 127, .35); padding: "
+      ".35rem .6rem;\n"
+      "    text-align: left; vertical-align: top; }\n"
+      "  blockquote { margin: 1em 0; padding: .1em 1em; border-left: 3px "
+      "solid rgba(127, 127, 127, .4); }\n"
+      "  img { max-width: 100%; height: auto; }\n"
+      "  hr { border: 0; border-top: 1px solid rgba(127, 127, 127, .35); }\n"
+      "</style>\n</head>\n<body>\n";
+  static const char tail[] = "\n</body>\n</html>\n";
+  cst_buf_t b = {0};
+  cst_buf_puts(&b, head);
+  if (title && title[0])
+    doc_escape(title, 200, &b);
+  else
+    cst_buf_puts(&b, "Document");
+  cst_buf_puts(&b, mid);
+  cst_buf_puts(&b, body);
+  cst_buf_puts(&b, tail);
+  free(body);
+  return cst_buf_steal(&b);
+}
+
 char *cst_web_md_html(const char *md, size_t len) {
   if (!md)
     return NULL;

@@ -38,6 +38,10 @@ void cst_web_md_free(cst_web_md_t *s);
 
 /* One-shot: markdown -> sanitized HTML (malloc'd, never NULL on success). */
 char *cst_web_md_html(const char *md, size_t len);
+/* One-shot: markdown -> a whole HTML document (doctype, charset, title, a
+ * small stylesheet; no script and no external request), for a file handed to
+ * the user. title is optional; NULL or empty means "Document". */
+char *cst_web_md_document(const char *md, size_t len, const char *title);
 /* The sanitizer alone (tests, and any HTML that did not come from here). */
 char *cst_web_md_sanitize(const char *html, size_t len);
 

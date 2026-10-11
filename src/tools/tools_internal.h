@@ -55,6 +55,18 @@ int cst_preview_clipboard_write(const cst_tool_ctx_t *ctx,
                                 const ctl_tool_call_t *c, char **out);
 int cst_tool_web_fetch(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                        cst_tool_result_t *r);
+int cst_tool_download(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                      cst_tool_result_t *r);
+int cst_tool_md_to_html(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                        cst_tool_result_t *r);
+int cst_preview_md_to_html(const cst_tool_ctx_t *ctx,
+                           const ctl_tool_call_t *c, char **out);
+int cst_tool_read_pdf(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                      cst_tool_result_t *r);
+int cst_tool_session_search(const cst_tool_ctx_t *ctx,
+                            const ctl_tool_call_t *c, cst_tool_result_t *r);
+int cst_tool_device_info(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                         cst_tool_result_t *r);
 int cst_tool_view_image(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                         cst_tool_result_t *r);
 int cst_tool_deliver_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,

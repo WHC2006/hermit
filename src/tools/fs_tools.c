@@ -15,6 +15,7 @@
 #include <regex.h>
 
 #include "cst_attach.h"
+#include "cst_pdf.h"
 #include "cst_tools.h"
 #include "cst_util.h"
 #include "os_compat.h"
@@ -1487,6 +1488,60 @@ int cst_tool_grep(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   cst_buf_puts(&out, "\n");
   cst_buf_append(&out, u.b.buf, u.b.len);
   cst_buf_free(&u.b);
+  return tool_take_buf(r, &out, 0);
+}
+
+/* --- read_pdf ------------------------------------------------------------ */
+
+/* A PDF is not text, so read_file refuses it (it sniffs NUL bytes) -- and a
+ * PDF is exactly the file a phone gets handed. This reads its text layer the
+ * way an attachment does, with the extractor's own 4 MiB ceiling. */
+#define PDF_MAX_IN (4 * 1024 * 1024 + 1024)
+#define PDF_DEFAULT_OUT (256 * 1024)
+
+int cst_tool_read_pdf(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                      cst_tool_result_t *r) {
+  const char *path = tool_arg(c, "path");
+  if (!path || !path[0])
+    return tool_set_result(r, "error: missing path", 1);
+  char full[OS_PATH_MAX];
+  if (resolve(ctx, path, full, sizeof(full)) != 0)
+    return tool_set_resultf(r, 1,
+                            "error: path outside workspace or missing parent: "
+                            "%.200s",
+                            path);
+  if (is_dir(full))
+    return tool_set_resultf(r, 1, "error: %.200s is a directory", path);
+  size_t n = 0;
+  char *data = tool_slurp(full, &n, PDF_MAX_IN);
+  if (!data)
+    return tool_set_resultf(r, 1,
+                            "error: cannot read %.200s (or it is larger than "
+                            "%d MB)",
+                            path, PDF_MAX_IN >> 20);
+  int pages = 0;
+  char err[256] = "";
+  char *text = cst_pdf_text(data, n, &pages, err, sizeof(err));
+  free(data);
+  if (!text)
+    return tool_set_resultf(r, 1, "error: %.200s is not a readable PDF: %.150s",
+                            path, err);
+  long max_out = tool_arg_long(c, "max_bytes", PDF_DEFAULT_OUT);
+  if (max_out <= 0)
+    max_out = PDF_DEFAULT_OUT;
+  size_t tlen = strlen(text);
+  size_t keep = cst_utf8_floor(text, (size_t)max_out);
+  if (keep > tlen)
+    keep = tlen;
+  cst_buf_t out = {0};
+  cst_buf_printf(&out, "%s · %d page%s · %zu bytes of text\n\n", path, pages,
+                 pages == 1 ? "" : "s", tlen);
+  cst_buf_append(&out, text, keep);
+  if (keep < tlen)
+    cst_buf_printf(&out, "\n...(text cut at %zu of %zu bytes; a PDF's own "
+                         "layout is not reproduced)\n",
+                   keep, tlen);
+  free(text);
   return tool_take_buf(r, &out, 0);
 }
 

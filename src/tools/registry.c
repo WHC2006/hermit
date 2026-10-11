@@ -166,6 +166,53 @@ static const cst_tool_def_t TOOLS[] = {
      {{"url", S, 1, "http:// or https:// URL"},
       {"max_bytes", I, 0, "maximum bytes to return (default 65536)"}},
      CST_TP_NET, 0, cst_tool_web_fetch, NULL, NO_DYN, NO_META},
+    {"download",
+     "Fetch an http(s) URL into the workspace as a file (up to 128 MB) — a "
+     "release, a dataset, an image, a PDF. The bytes stay on disk: this "
+     "answer only says what was saved. Use web_fetch when you want to read "
+     "the content yourself.",
+     "Download an http(s) URL to a file in the workspace.",
+     {{"url", S, 1, "http:// or https:// URL"},
+      {"path", S, 0, "file path (default: the URL's own file name)"},
+      {"max_bytes", I, 0, "give up above this size (default 128 MB)"}},
+     CST_TP_NET, 0, cst_tool_download, NULL, NO_DYN, NO_META},
+    {"read_pdf",
+     "Read a PDF's text layer, page count and all — what read_file refuses "
+     "because the bytes are binary. Layout, tables and images are not "
+     "reproduced.",
+     "Read the text of a PDF file in the workspace.",
+     {{"path", S, 1, "PDF file path relative to the workspace"},
+      {"max_bytes", I, 0, "cap on the returned text (default 256 KiB)"}},
+     CST_TP_READ, 0, cst_tool_read_pdf, NULL, NO_DYN, NO_META},
+    {"md_to_html",
+     "Write a document: markdown in, one self-contained HTML file out "
+     "(the engine's own renderer — no script, safe to open anywhere), saved "
+     "in the workspace and handed to the person as a card they can open or "
+     "share. Use it when the answer should be a document to keep.",
+     "Render markdown into a standalone HTML document and hand it over.",
+     {{"markdown", S, 0, "markdown text to render"},
+      {"file", S, 0, "workspace .md file to render instead"},
+      {"out", S, 0, "output path (default: the source's name + .html)"},
+      {"title", S, 0, "document title (default: the file name)"}},
+     CST_TP_WRITE, 0, cst_tool_md_to_html, cst_preview_md_to_html, NO_DYN,
+     NO_META},
+    {"session_search",
+     "Search the workspace's stored sessions (this one and every earlier "
+     "conversation) for a substring and get the matching lines with their "
+     "session, message number and context. Answers \"what did we decide "
+     "before\" without a shell.",
+     "Search earlier and current sessions for text.",
+     {{"query", S, 1, "text to look for"},
+      {"max_matches", I, 0, "stop after this many matches (default 20)"},
+      {"ignore_case", B, 0, "case-insensitive (default true)"}},
+     CST_TP_READ, 0, cst_tool_session_search, NULL, NO_DYN, NO_META},
+    {"device_info",
+     "Where this agent is running: system and CPU count, workspace, sandbox, "
+     "model and permissions, config/temp/program directories, pid. Call it "
+     "instead of guessing the environment.",
+     "Report the machine and session the agent runs on.",
+     {{"section", S, 0, "unused; the whole report is always returned"}},
+     CST_TP_READ, 0, cst_tool_device_info, NULL, NO_DYN, "device", NULL, NULL},
     {"ask_user",
      "Ask the user and wait for the answer. Only for decisions that are "
      "truly theirs (preferences, credentials, destructive choices).",
