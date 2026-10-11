@@ -260,8 +260,13 @@ int cst_attach_dimensions(const void *data, size_t n, int *w, int *h) {
 
 /* --- storage ------------------------------------------------------------- */
 
-/* <session dir>/attachments/<session stem> — beside the JSONL so moving the
- * workspace keeps the two together. */
+/* Where a session's payloads live, beside its JSONL so moving the workspace
+ * keeps the two together:
+ *   <uuid>/session.jsonl  -> <uuid>/attachments/       (the store's shape
+ *                                                       since v0.9.5)
+ *   <id>.jsonl            -> <dir>/attachments/<id>/   (older sessions; the
+ *                                                       migration moves them)
+ * The directory is made here: every store() writes into it next. */
 int cst_attach_dir(const char *session_path, char *out, size_t out_sz) {
   if (!session_path || !session_path[0])
     return -1;
@@ -289,8 +294,13 @@ int cst_attach_dir(const char *session_path, char *out, size_t out_sz) {
   char *dot = strstr(leaf, ".jsonl");
   if (dot)
     *dot = 0;
+  /* A session that owns its directory keeps its payloads directly inside it;
+   * only the flat layout needs the shared directory and its stem. */
   char rel[320];
-  snprintf(rel, sizeof(rel), "attachments/%s", leaf[0] ? leaf : "session");
+  if (strcmp(leaf, "session") == 0)
+    snprintf(rel, sizeof(rel), "attachments");
+  else
+    snprintf(rel, sizeof(rel), "attachments/%s", leaf[0] ? leaf : "session");
   char full[OS_PATH_MAX];
   if (os_path_join(full, sizeof(full), dir, rel) != 0)
     return -1;

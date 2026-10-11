@@ -139,6 +139,7 @@ TESTS = \
 	tests/test_sse_decode \
 	tests/test_apply_patch \
 	tests/test_session_roundtrip \
+	tests/test_store \
 	tests/test_attach \
 	tests/test_artifacts \
 	tests/test_pdf_text \

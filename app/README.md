@@ -94,10 +94,13 @@ QT_QPA_PLATFORM=offscreen ./build-app/cst-agent-app --uitest
 
 ## Sessions
 
-A GUI session is a file in the workspace's store (`.agent/sessions/<id>.jsonl`),
-the same one the CLI, the TUI and the WebUI use — `AgentCore::open()` resolves
-the workspace's current session before the engine starts, so nothing is written
-next to the process's working directory.
+A GUI session is a directory in the workspace's store
+(`.agent/sessions/<id>/session.jsonl`, with its `title`, its `attachments/` and
+its sub-agent transcripts beside it), the same one the CLI, the TUI and the
+WebUI use — `AgentCore::open()` resolves the workspace's current session before
+the engine starts, so nothing is written next to the process's working
+directory. A store an older version wrote (flat `<id>.jsonl` files) still
+reads; `cst-agent --migrate-store` moves it in.
 
 - The sidebar lists the store (newest first): title or first prompt, message
   count, "3h ago"; the open one is highlighted. `+ new` starts a session, `×`
@@ -202,8 +205,9 @@ The next prompt can carry files, and they arrive three ways:
   intercepts the keystroke when there is an image.
 
 `AgentCore::attachFile()` / `attachClipboard()` call `cst_agent_attach_file()` /
-`cst_agent_attach_bytes()`: the engine validates the file, copies it next to
-the session (`.agent/sessions/`), and the next `run_turn` carries it — the
+`cst_agent_attach_bytes()`: the engine validates the file, copies it into the
+session's own directory (`.agent/sessions/<id>/attachments/`), and the next
+`run_turn` carries it — the
 window only shows what the engine's `pending` list says, one chip per file in
 the engine's own words ("note.txt (text/plain, 21 B)"), with "clear all"
 (`cst_agent_pending_clear`). A prompt consumes the list, so the chips go away

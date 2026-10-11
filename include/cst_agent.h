@@ -167,7 +167,14 @@ void cst_session_unlock(cst_session_t *s);
 /* --- workspace .agent/sessions store (OpenCode-like) --- */
 int cst_agent_store_ensure(const char *workspace);
 int cst_agent_store_dir(const char *workspace, char *out, size_t out_sz);
+/* A fresh session id: a uuid v4, so two machines sharing a workspace cannot
+ * hand out the same one (a timestamp can). id_sz >= 37. */
 int cst_agent_store_new_id(char *id_out, size_t id_sz);
+/* The transcript of an id. A session owns a directory under the store
+ * (<id>/session.jsonl, with its attachments and sub-agent transcripts inside
+ * it); an id that still has the older flat file (<id>.jsonl) keeps it until
+ * cst_agent_store_migrate() moves it. A new id gets its directory made here,
+ * so the caller can open the file next. */
 int cst_agent_store_path_for_id(const char *workspace, const char *id,
                                 char *out, size_t out_sz);
 int cst_agent_store_set_current(const char *workspace, const char *id);
@@ -177,6 +184,10 @@ int cst_agent_store_resolve_default(const char *workspace, char *path_out,
                                     size_t path_sz, char *id_out,
                                     size_t id_sz);
 int cst_agent_store_list(const char *workspace, char ids[][128], int max_ids);
+/* The id a session path belongs to: <dir>/<id>.jsonl (the flat layout) or
+ * <dir>/<id>/session.jsonl (a session's own directory). 0 / -1. */
+int cst_agent_store_id_of_path(const char *session_path, char *out,
+                               size_t out_sz);
 typedef struct {
   char id[128];
   long long mtime;
@@ -189,6 +200,13 @@ int cst_agent_store_info(const char *workspace, const char *id,
 int cst_agent_store_title_set(const char *workspace, const char *id,
                               const char *title);
 int cst_agent_store_delete(const char *workspace, const char *id);
+/* Move every flat session of the store into the per-session layout: the
+ * transcript to <id>/session.jsonl, the title and the shared attachment
+ * directory (<id>.title, attachments/<id>/) along with it. Sessions that are
+ * already directories are left alone, so running it twice is harmless.
+ * *moved_out / *failed_out (optional) count what happened; 0 / -1. */
+int cst_agent_store_migrate(const char *workspace, int *moved_out,
+                            int *failed_out, char *err, size_t err_sz);
 
 /* --- tools --- */
 typedef struct {

@@ -33,6 +33,8 @@ static void usage(const char *argv0) {
           "  -N, --new             start a new session\n"
           "  -R, --resume ID       open a session by id or unique prefix\n"
           "  -L, --list-sessions   list sessions and exit\n"
+          "      --migrate-store   move sessions written by an older version\n"
+          "                        into one directory per session, and exit\n"
           "      --list-models [P] what is known about each provider's models\n"
           "                        (built-in, <config>/models.json, GET /models)\n"
           "  -A, --approval MODE   ask | auto (default: edits run, shell in\n"
@@ -173,6 +175,25 @@ static int list_sessions(const char *ws) {
            in.title[0] ? in.title : in.first_user);
   }
   return 0;
+}
+
+/* Move a store written by an older version into one directory per session
+ * (--migrate-store). Idempotent: what is already a directory is left alone. */
+static int migrate_store(const char *ws) {
+  int moved = 0, failed = 0;
+  char err[256] = "";
+  if (cst_agent_store_migrate(ws, &moved, &failed, err, sizeof(err)) != 0) {
+    fprintf(stderr, "cannot migrate %s/.agent/sessions: %s\n", ws,
+            err[0] ? err : "unknown error");
+    return 1;
+  }
+  printf("migrated %d session(s) into %s/.agent/sessions/<id>/\n", moved, ws);
+  if (failed)
+    printf("%d session(s) could not be moved; their files are untouched\n",
+           failed);
+  if (moved == 0)
+    printf("nothing to move (already one directory per session)\n");
+  return failed ? 1 : 0;
 }
 
 /* Exact id or unique prefix → id. */
@@ -338,7 +359,7 @@ int main(int argc, char **argv) {
   int force_ask_key = 0;
   int session_explicit = 0;
   const char *prompt = NULL;
-  int new_session = 0, do_list = 0;
+  int new_session = 0, do_list = 0, do_migrate = 0;
   const char *resume_id = NULL;
   /* WebUI (--web): a second front end on the same engine. */
   int web_mode = 0;
@@ -372,6 +393,7 @@ int main(int argc, char **argv) {
       {"continue", no_argument, 0, 'c'},
       {"resume", required_argument, 0, 'R'},
       {"list-sessions", no_argument, 0, 'L'},
+      {"migrate-store", no_argument, 0, 0x107},
       {"yolo", no_argument, 0, 'y'},
       {"approval", required_argument, 0, 'A'},
       {"confirm", required_argument, 0, 'C'},
@@ -528,6 +550,9 @@ int main(int argc, char **argv) {
       web.open_browser = 1;
       web_mode = 1;
       break;
+    case 0x107:
+      do_migrate = 1;
+      break;
     case 'V':
       printf("cst-agent %s\n", CST_VERSION);
       curl_global_cleanup();
@@ -537,6 +562,12 @@ int main(int argc, char **argv) {
       curl_global_cleanup();
       return 1;
     }
+  }
+
+  if (do_migrate) {
+    int rc = migrate_store(cfg.workspace_root);
+    curl_global_cleanup();
+    return rc;
   }
 
   if (do_list) {

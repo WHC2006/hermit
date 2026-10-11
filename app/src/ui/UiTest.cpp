@@ -733,7 +733,9 @@ int runUiTest(AgentCore &core, const QString &size) {
   /* --- the image provider: only the session's own files ----------------- */
   {
     const QString dir = core.attachmentDir();
-    check(!dir.isEmpty() && dir.contains(QLatin1String("/attachments/")),
+    /* one directory per session since v0.9.5: <sessions>/<id>/attachments */
+    check(!dir.isEmpty() && dir.endsWith(QLatin1String("/attachments")) &&
+              dir.contains(QLatin1String("/sessions/")),
           QStringLiteral("the agent names its image directory (%1)").arg(dir));
     QImage pic(32, 16, QImage::Format_RGB32);
     pic.fill(Qt::darkGreen);

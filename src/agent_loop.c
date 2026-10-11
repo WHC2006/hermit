@@ -2047,16 +2047,8 @@ void cst_agent_session_id(const cst_agent_t *a, char *out, size_t out_sz) {
   out[0] = 0;
   if (!a)
     return;
-  const char *p = a->cfg.session_path;
-  const char *sl = strrchr(p, '/');
-  const char *base = sl ? sl + 1 : p;
-  size_t n = strlen(base);
-  if (n >= out_sz)
-    n = out_sz - 1;
-  memcpy(out, base, n);
-  out[n] = 0;
-  if (n > 6 && strcmp(out + n - 6, ".jsonl") == 0)
-    out[n - 6] = 0;
+  if (cst_agent_store_id_of_path(a->cfg.session_path, out, out_sz) != 0)
+    out[0] = 0;
 }
 
 const char *cst_agent_session_path(const cst_agent_t *a) {

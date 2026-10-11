@@ -1,6 +1,7 @@
 #include "cst_metrics.h"
 
 #include "cJSON.h"
+#include "cst_agent.h"
 #include "os_compat.h"
 
 #include <stdio.h>
@@ -31,18 +32,11 @@ cst_metrics_t *cst_metrics_open(const char *workspace, const char *session_path)
     os_mkdir(agent, 0755);
     os_path_join(dir, sizeof(dir), agent, "metrics");
     os_mkdir(dir, 0755);
-    const char *base = session_path ? session_path : "session.jsonl";
-    const char *s1 = strrchr(base, '/');
-    const char *s2 = strrchr(base, '\\');
-    if (s2 && (!s1 || s2 > s1))
-      s1 = s2;
-    if (s1)
-      base = s1 + 1;
+    /* One file per session: the id of the transcript's path (<id>.jsonl, or
+     * <id>/session.jsonl in the store's own layout). */
     char leaf[256];
-    snprintf(leaf, sizeof(leaf), "%s", base);
-    size_t n = strlen(leaf);
-    if (n > 6 && strcmp(leaf + n - 6, ".jsonl") == 0)
-      leaf[n - 6] = 0;
+    if (cst_agent_store_id_of_path(session_path, leaf, sizeof(leaf)) != 0)
+      snprintf(leaf, sizeof(leaf), "session");
     char file[300];
     snprintf(file, sizeof(file), "%s.jsonl", leaf);
     os_path_join(m->path, sizeof(m->path), dir, file);

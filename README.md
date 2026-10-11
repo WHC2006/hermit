@@ -273,6 +273,7 @@ cst-agent --headless --prompt 'List files'
 | `-N` / `--new` | 开新会话 |
 | `-R ID` / `--resume ID` | 打开指定会话（完整 id 或唯一前缀） |
 | `-L` / `--list-sessions` | 列出会话（时间、条数、标题）后退出 |
+| `--migrate-store` | 把旧版本的会话（扁平 `<id>.jsonl`）搬进新布局后退出 |
 | `-A MODE` / `--approval MODE` | 审批模式 `ask` / `auto`（默认）/ `yolo`，见下文 |
 | `-y` / `--yolo` | 等同 `--approval yolo`，只对本次运行有效 |
 | `-C LIST` / `--confirm LIST` | 需要确认的类别：`shell,write,net` 的任意组合或 `none` |
@@ -283,7 +284,7 @@ cst-agent --headless --prompt 'List files'
 
 工作目录默认就是当前目录（`-w DIR` 可指定别的目录）。
 
-会话落盘：`<workspace>/.agent/sessions/<id>.jsonl` + `CURRENT`；`.agent/` 自带 `.gitignore`，不会被误提交。
+会话落盘：一个会话一个目录 `<workspace>/.agent/sessions/<id>/`（`session.jsonl` 转录、`title`、`attachments/`、子 agent 的 `sub-N.jsonl`）+ `CURRENT` 指向下次打开的会话；id 是 uuid，两台机器共用一份工作目录也不会撞。旧版本写的扁平会话仍然可读，`--migrate-store` 一次搬进新布局（幂等）。`.agent/` 自带 `.gitignore`，不会被误提交。
 
 ### 内置工具
 
