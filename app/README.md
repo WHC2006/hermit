@@ -200,6 +200,37 @@ list, and — with an 8×8 image put on the clipboard — `clipboardHasImage()` 
   for that (a row as JSON — an object would not survive
   `QMetaObject::invokeMethod`).
 
+## Icons, colors
+
+- Icons come from the desktop's **icon theme** (Breeze on KDE), through
+  `image://csttheme/<name>?color=%23rrggbb` (`app/src/ui/ThemeIcons.{h,cpp}`).
+  Qt Quick has no icon provider of its own without Kirigami, so the window used
+  unicode glyphs before (a clip emoji, a gear, a hamburger): those render in
+  whichever font covers them — colour emoji in a grey toolbar — and are a box
+  on a machine without that glyph. `app/qml/ThemeIcon.qml` is the one place
+  that asks for an icon, and every use still names the old character as
+  `glyph:`: a host with no icon theme degrades to what it looked like before
+  rather than going blank.
+- The provider fills Qt's theme search paths itself (XDG data dirs, `~/.icons`
+  and, on NixOS, `/run/current-system/sw/share/icons`): Qt only builds them
+  from XDG once a theme name is set. It then tries the theme the desktop chose,
+  else `breeze-dark` (this window is dark), `breeze`, `hicolor`. Rasterising
+  Breeze needs the Qt SVG image format plugin (`qt6.qtsvg` on Nix, part of a
+  desktop Qt install) — without it the icons fall back to the glyphs instead of
+  disappearing.
+- `Theme.toolIcon(name)` maps a tool onto its icon: patch/write → pencil,
+  read → text page, list/glob → folder, grep → magnifier, shell → braces,
+  web → globe, plan → list, ask → question mark. Toolbar icons are 22 px
+  (Breeze's toolbar size), card and row icons 14–16 px.
+- `textFaint` is readable grey, not decoration (~5:1 on the card fill): it
+  carries hints, secondary lines and provider URLs. Anything written *on* the
+  accent fill (a selected provider row, the open session) uses `accentText`,
+  `accentTextDim` and `okOnAccent` — green or faint grey on `accentDim` is
+  unreadable. The names are not `onAccent…`: QML reads every `onFoo` property
+  as a signal handler and refuses the assignment.
+- The composer's frame is one `Theme.pad` around its column on **all** sides;
+  with the top margin alone the clip and Send hung over the lower border.
+
 ## Tools the app provides
 
 A tool implemented in the front end is registered with `cst_tool_register()`
@@ -258,7 +289,10 @@ The build flag that keeps Unix helpers out of the picture is
 - [x] session list in the sidebar: new / switch / delete, transcript replay
 - [x] settings dialog: provider, model, key (`cst_ps_*`), token counters
 - [x] attachments: picker, drop on the window, Ctrl+V image paste
+- [x] icons from the desktop's icon theme (Breeze), with a glyph fallback
+- [x] contrast pass: faint text and selected rows are readable
 - [ ] a real turn driven through the window (needs a provider key)
 - [ ] tool results that carry images (they are stored, not drawn yet)
-- [ ] Kirigami (Breeze look), tray, global shortcuts
+- [ ] Kirigami (the rest of the Breeze look: colors, controls), tray,
+      global shortcuts
 - [ ] Android APK (engine in-process, JNI platform tools)

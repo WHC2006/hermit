@@ -123,13 +123,25 @@ Item {
 
     // Jump back to the live end of the conversation.
     RoundButton {
+        id: jump
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: Theme.padL
         width: Theme.jumpButton
         height: Theme.jumpButton
         visible: !view.stickBottom && list.contentHeight > list.height
-        text: "↓"
+        contentItem: ThemeIcon {
+            name: "go-down"
+            glyph: "↓"
+            size: 20
+            color: Theme.text
+        }
+        background: Rectangle {
+            radius: width / 2
+            color: jump.hovered ? Theme.surfaceHi : Theme.surfaceAlt
+            border.width: 1
+            border.color: Theme.border
+        }
         onClicked: {
             view.stickBottom = true
             list.positionViewAtEnd()

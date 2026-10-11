@@ -7,7 +7,7 @@ import QtQuick.Layouts
 // state. Sized for a thumb as much as for a mouse, and it asks the platform
 // keyboard not to autocorrect what is usually code or a path.
 //
-// Files arrive three ways -- the 📎 picker, a drop on the window (Main.qml)
+// Files arrive three ways -- the clip picker, a drop on the window (Main.qml)
 // and an image on the clipboard (Ctrl+V) -- and all of them end up in the
 // engine's pending list, which the next prompt carries.
 Rectangle {
@@ -48,14 +48,15 @@ Rectangle {
     color: Theme.surface
     border.width: 1
     border.color: input.activeFocus ? Theme.accentDim : Theme.border
-    implicitHeight: layout.implicitHeight + Theme.pad
+    /* One pad of frame on every side of the column: with the top margin
+     * alone the last row (the clip and Send) hung over the lower border,
+     * which is what put the clip on the frame instead of inside it. */
+    implicitHeight: layout.implicitHeight + Theme.pad * 2
 
     ColumnLayout {
         id: layout
         anchors {
-            left: parent.left
-            right: parent.right
-            top: parent.top
+            fill: parent
             margins: Theme.pad
         }
         spacing: 6
@@ -178,20 +179,17 @@ Rectangle {
                 enabled: !root.running
                 ToolTip.visible: hovered
                 ToolTip.text: "Attach a file — or drop one on the window, or paste an image"
-                contentItem: Text {
-                    text: "📎"
-                    font.pixelSize: 16
+                contentItem: ThemeIcon {
+                    name: "mail-attachment"
+                    glyph: "📎"
+                    size: 20
                     color: attach.enabled ? (attach.hovered ? Theme.text : Theme.textDim)
                                           : Theme.textFaint
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle {
                     radius: Theme.radiusSm
                     color: attach.hovered && attach.enabled ? Theme.surfaceHi
                                                             : "transparent"
-                    border.width: 1
-                    border.color: Theme.border
                 }
                 onClicked: picker.open()
             }
@@ -213,7 +211,7 @@ Rectangle {
                 }
                 contentItem: Text {
                     text: action.text
-                    color: action.enabled ? "#12161a" : Theme.textFaint
+                    color: action.enabled ? Theme.accentInk : Theme.textFaint
                     font.pixelSize: Theme.bodySize
                     font.bold: true
                     horizontalAlignment: Text.AlignHCenter
@@ -229,7 +227,7 @@ Rectangle {
             text: {
                 if (root.running)
                     return "working — Esc cancels the turn"
-                let s = "Enter sends · Shift+Enter newline · Esc stops · 📎 or Ctrl+V attaches"
+                let s = "Enter sends · Shift+Enter newline · Esc stops · the clip attaches a file, Ctrl+V an image"
                 if (root.attachments.length > 0 && agent.seesImages() === 0)
                     s += " · this model is text-only, images arrive as notes"
                 return s

@@ -37,10 +37,11 @@ Rectangle {
                 cursorShape: Qt.PointingHandCursor
                 onTapped: block.expanded = !block.expanded
             }
-            Text {
-                text: block.expanded ? "▾" : "▸"
+            ThemeIcon {
+                name: block.expanded ? "arrow-down" : "arrow-right"
+                glyph: block.expanded ? "▾" : "▸"
+                size: Theme.smallSize + 2
                 color: Theme.textDim
-                font.pixelSize: Theme.smallSize
             }
             Text {
                 text: block.complete ? "thinking" : "thinking…"

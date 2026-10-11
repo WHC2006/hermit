@@ -66,6 +66,14 @@ Rectangle {
                 radius: 3
                 color: card.stateColor
             }
+            /* What kind of tool this was, from the icon theme (Theme.toolIcon
+             * maps the engine's names onto Breeze ones). */
+            ThemeIcon {
+                Layout.alignment: Qt.AlignVCenter
+                name: Theme.toolIcon(card.name)
+                size: 16
+                color: Theme.textDim
+            }
             Text {
                 text: card.name
                 color: Theme.text
@@ -103,11 +111,11 @@ Rectangle {
                 implicitWidth: 26
                 implicitHeight: 22
                 visible: card.output.length > 0
-                contentItem: Text {
-                    text: card.expanded ? "▾" : "▸"
+                contentItem: ThemeIcon {
+                    name: card.expanded ? "arrow-down" : "arrow-right"
+                    glyph: card.expanded ? "▾" : "▸"
+                    size: 14
                     color: parent.hovered ? Theme.text : Theme.textDim
-                    font.pixelSize: Theme.smallSize
-                    horizontalAlignment: Text.AlignHCenter
                 }
                 background: Rectangle {
                     radius: Theme.radiusSm

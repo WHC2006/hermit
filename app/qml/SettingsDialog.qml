@@ -167,20 +167,20 @@ Dialog {
                                 spacing: Theme.gap
                                 Text {
                                     text: prow.modelData.name
-                                    color: prow.selected ? Theme.text : Theme.textDim
+                                    color: prow.selected ? Theme.accentText : Theme.textDim
                                     font.pixelSize: Theme.smallSize
                                     font.bold: prow.selected
                                 }
                                 Text {
                                     visible: prow.modelData.current === true
                                     text: "in use"
-                                    color: Theme.ok
+                                    color: prow.selected ? Theme.okOnAccent : Theme.ok
                                     font.pixelSize: Theme.smallSize
                                 }
                                 Item { Layout.fillWidth: true }
                                 Text {
                                     text: prow.modelData.source
-                                    color: Theme.textFaint
+                                    color: prow.selected ? Theme.accentTextDim : Theme.textFaint
                                     font.pixelSize: Theme.smallSize
                                 }
                             }
@@ -195,7 +195,7 @@ Dialog {
                                        : (prow.modelData.keyEnv.length
                                           ? "no key (" + prow.modelData.keyEnv + ")"
                                           : "no key"))
-                                color: Theme.textFaint
+                                color: prow.selected ? Theme.accentTextDim : Theme.textFaint
                                 font.pixelSize: Theme.smallSize
                             }
                         }
@@ -349,7 +349,7 @@ Dialog {
                 }
                 contentItem: Text {
                     text: applyBtn.text
-                    color: "#12161a"
+                    color: Theme.accentInk
                     font.pixelSize: Theme.bodySize
                     font.bold: true
                     horizontalAlignment: Text.AlignHCenter

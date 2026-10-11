@@ -149,19 +149,30 @@ Rectangle {
                     // Starting a session while a turn runs would move the
                     // engine out from under it: the whole block is off then.
                     ToolButton {
+                        id: newSession
                         objectName: "newSessionButton"
-                        implicitWidth: 62
+                        implicitWidth: 68
                         implicitHeight: Theme.segmentHeight
                         enabled: !side.running
                         ToolTip.visible: hovered
                         ToolTip.text: "Start a new session"
-                        contentItem: Text {
-                            text: "+ new"
-                            color: parent.enabled ? (parent.hovered ? Theme.text : Theme.textDim)
-                                                  : Theme.textFaint
-                            font.pixelSize: Theme.smallSize
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
+                        contentItem: RowLayout {
+                            spacing: 4
+                            ThemeIcon {
+                                name: "list-add"
+                                glyph: "+"
+                                size: 14
+                                color: newSession.enabled
+                                       ? (newSession.hovered ? Theme.text : Theme.textDim)
+                                       : Theme.textFaint
+                            }
+                            Text {
+                                text: "new"
+                                color: newSession.enabled
+                                       ? (newSession.hovered ? Theme.text : Theme.textDim)
+                                       : Theme.textFaint
+                                font.pixelSize: Theme.smallSize
+                            }
                         }
                         background: Rectangle {
                             radius: Theme.radiusSm

@@ -33,11 +33,12 @@ ColumnLayout {
         RowLayout {
             Layout.fillWidth: true
             spacing: Theme.gap
-            Text {
+            ThemeIcon {
                 Layout.alignment: Qt.AlignTop
-                text: modelData.done ? "✓" : "○"
+                name: modelData.done ? "task-complete" : "box"
+                glyph: modelData.done ? "✓" : "○"
+                size: Theme.smallSize + 2
                 color: modelData.done ? Theme.ok : Theme.textFaint
-                font.pixelSize: Theme.smallSize
             }
             Text {
                 Layout.fillWidth: true

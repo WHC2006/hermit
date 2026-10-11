@@ -81,6 +81,7 @@ if(CST_APP_GUI)
       src/core/AgentCore.cpp
       src/core/ToolProvider.cpp
       src/ui/UiTest.cpp
+      src/ui/ThemeIcons.cpp
       src/platform/linux/NotifyTool.cpp)
     target_include_directories(cst-agent-app PRIVATE
       src "${CMAKE_CURRENT_SOURCE_DIR}/../include")
@@ -104,7 +105,7 @@ if(CST_APP_GUI)
     # requires absolute URLs" on every start).
     foreach(_qml Main ChatView Sidebar SessionRow MessageCard ToolCard ThinkBlock
                  NoteLine TodoPanel Composer ConsentDialog AskDialog SettingsDialog
-                 Theme)
+                 ThemeIcon Theme)
       set_source_files_properties(qml/${_qml}.qml PROPERTIES QT_RESOURCE_ALIAS ${_qml}.qml)
     endforeach()
     qt_add_qml_module(cst-agent-app
@@ -124,6 +125,7 @@ if(CST_APP_GUI)
         qml/ConsentDialog.qml
         qml/AskDialog.qml
         qml/SettingsDialog.qml
+        qml/ThemeIcon.qml
         qml/Theme.qml)
   endif()
 endif()

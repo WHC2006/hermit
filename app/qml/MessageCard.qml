@@ -58,11 +58,11 @@ Rectangle {
                 visible: card.text.length > 0
                 ToolTip.visible: hovered
                 ToolTip.text: "Copy"
-                contentItem: Text {
-                    text: "⧉"
+                contentItem: ThemeIcon {
+                    name: "edit-copy"
+                    glyph: "⧉"
+                    size: 14
                     color: parent.hovered ? Theme.text : Theme.textFaint
-                    font.pixelSize: Theme.smallSize
-                    horizontalAlignment: Text.AlignHCenter
                 }
                 background: Rectangle {
                     radius: Theme.radiusSm

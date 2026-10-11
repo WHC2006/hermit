@@ -218,12 +218,11 @@ ApplicationWindow {
                 implicitHeight: Theme.touchTarget
                 ToolTip.visible: hovered && !win.compact
                 ToolTip.text: "Settings and plan"
-                contentItem: Text {
-                    text: "☰"
+                contentItem: ThemeIcon {
+                    name: "application-menu"
+                    glyph: "☰"
+                    size: 22
                     color: parent.hovered ? Theme.text : Theme.textDim
-                    font.pixelSize: 17
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle {
                     radius: Theme.radiusSm
@@ -267,12 +266,11 @@ ApplicationWindow {
                 implicitHeight: Theme.touchTarget
                 ToolTip.visible: hovered
                 ToolTip.text: "Provider, model and key"
-                contentItem: Text {
-                    text: "⚙"
+                contentItem: ThemeIcon {
+                    name: "settings-configure"
+                    glyph: "⚙"
+                    size: 22
                     color: parent.hovered ? Theme.text : Theme.textDim
-                    font.pixelSize: 16
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle {
                     radius: Theme.radiusSm

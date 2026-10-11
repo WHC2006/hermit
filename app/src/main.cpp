@@ -27,6 +27,7 @@
 #include "core/AgentCore.h"
 #include "core/ToolProvider.h"
 #include "ui/UiTest.h"
+#include "ui/ThemeIcons.h"
 #include "cst_version.h"
 
 namespace {
@@ -192,6 +193,8 @@ int main(int argc, char **argv) {
   }
 
   QQmlApplicationEngine engine;
+  /* image://csttheme/ plus the desktop's icon theme behind it. */
+  app::installThemeIcons(&engine);
   engine.rootContext()->setContextProperty(QStringLiteral("agent"), &core);
   engine.rootContext()->setContextProperty(QStringLiteral("initialWidth"), winW);
   engine.rootContext()->setContextProperty(QStringLiteral("initialHeight"), winH);

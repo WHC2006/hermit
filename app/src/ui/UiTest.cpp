@@ -27,6 +27,7 @@
 #include <cstring>
 
 #include "cst_agent.h"
+#include "ui/ThemeIcons.h"
 
 namespace app {
 namespace {
@@ -173,6 +174,7 @@ int runUiTest(AgentCore &core, const QString &size) {
   }
 
   QQmlApplicationEngine engine;
+  installThemeIcons(&engine); /* the window's icons, same as main() */
   engine.rootContext()->setContextProperty(QStringLiteral("agent"), &core);
   engine.rootContext()->setContextProperty(QStringLiteral("initialWidth"), width);
   engine.rootContext()->setContextProperty(QStringLiteral("initialHeight"), height);

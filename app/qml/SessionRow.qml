@@ -64,7 +64,7 @@ Rectangle {
                 text: srow.entry !== null && srow.entry.title.length ? srow.entry.title
                     : srow.entry !== null && srow.entry.firstUser.length ? srow.entry.firstUser
                     : "(no prompt yet)"
-                color: srow.open ? Theme.text : Theme.textDim
+                color: srow.open ? Theme.accentText : Theme.textDim
                 font.pixelSize: Theme.smallSize
             }
             Text {
@@ -78,7 +78,7 @@ Rectangle {
                     return n > 0 ? n + (n === 1 ? " message · " : " messages · ") + when
                                  : when
                 }
-                color: Theme.textFaint
+                color: srow.open ? Theme.accentTextDim : Theme.textFaint
                 font.pixelSize: Theme.smallSize
             }
         }
@@ -89,12 +89,12 @@ Rectangle {
             implicitHeight: 26
             ToolTip.visible: hovered
             ToolTip.text: "Delete this session and its transcript"
-            contentItem: Text {
-                text: "×"
-                color: parent.hovered ? Theme.err : Theme.textFaint
-                font.pixelSize: 15
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
+            contentItem: ThemeIcon {
+                name: "edit-delete"
+                glyph: "×"
+                size: 14
+                color: parent.hovered ? Theme.err
+                     : srow.open ? Theme.accentTextDim : Theme.textFaint
             }
             background: Rectangle {
                 radius: Theme.radiusSm
