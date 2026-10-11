@@ -12,6 +12,8 @@
 #include <QClipboard>
 #include <QFile>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPointingDevice>
 #include <QQuickItem>
 #include <QQmlApplicationEngine>
@@ -370,6 +372,82 @@ int runUiTest(AgentCore &core, const QString &size) {
     core.clearPending();
   } else {
     check(false, QStringLiteral("there is a clipboard to paste from"));
+  }
+
+  /* --- tool calls: two calls of one tool are two cards ------------------ */
+  const int rows0 = list ? list->property("count").toInt() : -1;
+  auto rowAt = [&](int i) {
+    QVariant v;
+    QVariantMap r;
+    if (!QMetaObject::invokeMethod(win, "rowJson", Q_RETURN_ARG(QVariant, v),
+                                   Q_ARG(QVariant, i)))
+      return r;
+    return QJsonDocument::fromJson(v.toString().toUtf8()).object().toVariantMap();
+  };
+  auto event4 = [&](const char *fn, const QVariant &a, const QVariant &b,
+                    const QVariant &c, const QVariant &d) {
+    return QMetaObject::invokeMethod(win, fn, Q_ARG(QVariant, a),
+                                     Q_ARG(QVariant, b), Q_ARG(QVariant, c),
+                                     Q_ARG(QVariant, d));
+  };
+  check(event4("engineToolEvent", QStringLiteral("open"), QStringLiteral("call-1"),
+               QStringLiteral("list_dir"), QStringLiteral("{\"path\":\"vendor\"}")) &&
+            list->property("count").toInt() == rows0 + 1,
+        QStringLiteral("a tool call opens a card"));
+  event4("engineToolEvent", QStringLiteral("run"), QStringLiteral("call-1"),
+         QStringLiteral("list_dir"), QString());
+  /* the same tool a second time, while the first call is still open: pairing
+     by name is what left the first card on "running" forever */
+  event4("engineToolEvent", QStringLiteral("open"), QStringLiteral("call-2"),
+         QStringLiteral("list_dir"), QStringLiteral("{\"path\":\"src\"}"));
+  event4("engineToolResult", QStringLiteral("call-1"), QStringLiteral("list_dir"),
+         QVariant(0), QStringLiteral("exit=0 bytes=532"));
+  check(list->property("count").toInt() == rows0 + 2,
+        QStringLiteral("two calls of one tool are two cards (%1 -> %2)")
+            .arg(rows0)
+            .arg(list->property("count").toInt()));
+  {
+    const QVariantMap first = rowAt(rows0), second = rowAt(rows0 + 1);
+    check(first.value(QStringLiteral("state")).toString() == QLatin1String("done") &&
+              first.value(QStringLiteral("output")).toString() ==
+                  QLatin1String("exit=0 bytes=532"),
+          QStringLiteral("the result lands on the card of its own call "
+                         "(state '%1', output '%2', keys [%3])")
+              .arg(first.value(QStringLiteral("state")).toString(),
+                   first.value(QStringLiteral("output")).toString(),
+                   first.keys().join(QLatin1Char(','))));
+    check(second.value(QStringLiteral("state")).toString() == QLatin1String("pending") &&
+              second.value(QStringLiteral("detail")).toString().contains(
+                  QLatin1String("\"src\"")) &&
+              second.value(QStringLiteral("output")).toString().isEmpty(),
+          QStringLiteral("the other card is untouched (state '%1')")
+              .arg(second.value(QStringLiteral("state")).toString()));
+  }
+  /* and a turn that ends with the call still open settles it */
+  check(QMetaObject::invokeMethod(win, "engineTurnFinished", Q_ARG(QVariant, 0),
+                                  Q_ARG(QVariant, QString())),
+        QStringLiteral("the turn end is reachable too"));
+  {
+    const QVariantMap second = rowAt(rows0 + 1);
+    check(second.value(QStringLiteral("complete")).toBool() &&
+              second.value(QStringLiteral("state")).toString() ==
+                  QLatin1String("unfinished"),
+          QStringLiteral("an open call is settled when the turn ends"));
+  }
+
+  /* --- the answer is rendered while it streams -------------------------- */
+  if (QMetaObject::invokeMethod(win, "engineAssistant", Q_ARG(QVariant, QStringLiteral("**bold** text")))) {
+    const int last = list->property("count").toInt() - 1;
+    QMetaObject::invokeMethod(win, "renderStreaming");
+    const QVariantMap row = rowAt(last);
+    check(row.value(QStringLiteral("kind")).toString() == QLatin1String("message") &&
+              !row.value(QStringLiteral("complete")).toBool(),
+          QStringLiteral("a delta opens a streaming answer"));
+    check(row.value(QStringLiteral("html")).toString().contains(QLatin1Char('<')) &&
+              row.value(QStringLiteral("text")).toString().contains(QLatin1String("bold")),
+          QStringLiteral("markdown is rendered while the answer streams"));
+  } else {
+    check(false, QStringLiteral("assistant deltas are reachable"));
   }
 
   /* --- a narrow window: dock -> drawer, and the button opens it --- */

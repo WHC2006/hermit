@@ -306,8 +306,10 @@ QVariantMap sessionRow(const QString &kind, const QString &role) {
   r["kind"] = kind;
   r["role"] = role;
   r["text"] = QString();
+  r["html"] = QString();
   r["complete"] = false;
   r["name"] = QString();
+  r["callId"] = QString();
   r["state"] = QString();
   r["detail"] = QString();
   r["output"] = QString();
@@ -315,19 +317,29 @@ QVariantMap sessionRow(const QString &kind, const QString &role) {
   return r;
 }
 
-/* The last tool row with this name that is still open, -1 when none: the
- * pairing findTool() does for the live stream, so a replayed result lands on
- * the card of its own call. An unmatched call keeps state "unfinished": an
- * interrupted turn should not show a spinner that will never stop. */
-int findOpenTool(const QVariantList &rows, const QString &name) {
+/* The open tool row this result belongs to, -1 when none. Rows are paired by
+ * call id first: the same tool may run twice in a turn, and pairing by name
+ * would hang the first card on "running" forever. Only a call without an id
+ * (an old session written by a text protocol) falls back to the name. */
+int findOpenTool(const QVariantList &rows, const QString &callId,
+                 const QString &name) {
   for (int i = rows.size() - 1; i >= 0; i--) {
     const QVariantMap r = rows.at(i).toMap();
     if (r.value(QStringLiteral("kind")).toString() != QLatin1String("tool"))
       continue;
     if (r.value(QStringLiteral("complete")).toBool())
-      return -1;
+      continue;
+    const QString id = r.value(QStringLiteral("callId")).toString();
+    if (!callId.isEmpty()) {
+      if (id == callId)
+        return i;
+      continue; /* another call: its card may be further back */
+    }
+    if (!id.isEmpty())
+      continue;
     if (r.value(QStringLiteral("name")).toString() == name)
       return i;
+    return -1;
   }
   return -1;
 }
@@ -385,10 +397,12 @@ QVariantList AgentCore::history() const {
       /* Tool output: role=tool in the native protocol, a user message in the
        * text ones. Both belong on the card of the call they answer. */
       const QString name = utf8(m->tool_name);
-      const int at = findOpenTool(rows, name);
+      const QString callId = utf8(m->tool_call_id);
+      const int at = findOpenTool(rows, callId, name);
       if (at < 0) {
         QVariantMap r = sessionRow(QStringLiteral("tool"), QStringLiteral("tool"));
         r["name"] = name;
+        r["callId"] = callId;
         r["output"] = utf8(m->content);
         r["state"] = "done";
         r["complete"] = true;
@@ -441,9 +455,11 @@ QVariantList AgentCore::history() const {
       const QJsonArray calls =
           QJsonDocument::fromJson(QByteArray(m->tool_calls_json)).array();
       for (const QJsonValue &v : calls) {
-        const QJsonObject fn = v.toObject().value(QStringLiteral("function")).toObject();
+        const QJsonObject o = v.toObject();
+        const QJsonObject fn = o.value(QStringLiteral("function")).toObject();
         QVariantMap r = sessionRow(QStringLiteral("tool"), QStringLiteral("tool"));
         r["name"] = fn.value(QStringLiteral("name")).toString();
+        r["callId"] = o.value(QStringLiteral("id")).toString();
         r["detail"] = fn.value(QStringLiteral("arguments")).toString();
         r["state"] = "unfinished"; /* until its result shows up below */
         rows.append(r);
@@ -790,19 +806,22 @@ void AgentCore::hookToolEvent(const char *phase, const ctl_tool_call_t *call,
                               const char *detail, void *ud) {
   AgentCore *self = static_cast<AgentCore *>(ud);
   const QString p = QString::fromUtf8(phase ? phase : "");
+  const QString id = QString::fromUtf8(call && call->id ? call->id : "");
   const QString n = QString::fromUtf8(call ? call->name : "");
   const QString d = QString::fromUtf8(detail ? detail : "");
-  self->post([self, p, n, d] { emit self->toolEvent(p, n, d); });
+  self->post([self, p, id, n, d] { emit self->toolEvent(p, id, n, d); });
 }
 
 void AgentCore::hookToolResult(const ctl_tool_call_t *call, const char *out,
                                size_t len, int exit_code, void *ud) {
   AgentCore *self = static_cast<AgentCore *>(ud);
+  const QString id = QString::fromUtf8(call && call->id ? call->id : "");
   const QString n = QString::fromUtf8(call ? call->name : "");
   QString o = QString::fromUtf8(QByteArray(out, static_cast<int>(len)));
   if (o.size() > 4000)
     o = o.left(4000) + QStringLiteral("\n… (truncated for the UI)");
-  self->post([self, n, exit_code, o] { emit self->toolResult(n, exit_code, o); });
+  self->post(
+      [self, id, n, exit_code, o] { emit self->toolResult(id, n, exit_code, o); });
 }
 
 void AgentCore::hookTodo(const char *text, void *ud) {

@@ -40,9 +40,11 @@ Item {
                     role: model.role
                     text: model.text
                     complete: model.complete
-                    html: (model.role === "agent" || model.role === "error") &&
-                          (model.complete || model.text.length > 12000) &&
-                          model.text.length > 0
+                    /* html comes from the streaming renderer (Main.qml) or,
+                     * for a replayed session, from here once. */
+                    html: model.html.length > 0 ? model.html
+                        : (model.role === "agent" || model.role === "error") &&
+                          model.complete && model.text.length > 0
                           ? agent.renderMarkdown(model.text) : ""
                 }
             }
@@ -56,6 +58,7 @@ Item {
             Component {
                 id: toolComp
                 ToolCard {
+                    objectName: "toolCard"
                     name: model.name
                     state: model.state
                     detail: model.detail

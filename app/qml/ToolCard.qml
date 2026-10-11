@@ -84,7 +84,9 @@ Rectangle {
                 Text {
                     id: chip
                     anchors.centerIn: parent
-                    text: card.stateText + (card.hasResult ? " · exit " + card.exitCode : "")
+                    /* "no result" is not an outcome: no exit code belongs on it. */
+                    text: card.stateText + (card.hasResult && card.state !== "unfinished"
+                                            ? " · exit " + card.exitCode : "")
                     color: card.stateColor
                     font.pixelSize: Theme.smallSize
                 }

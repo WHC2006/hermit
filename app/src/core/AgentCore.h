@@ -148,9 +148,13 @@ class AgentCore : public QObject {
   void statusChanged(const QString &text);
   void assistantDelta(const QString &text);
   void thinkDelta(const QString &text);
-  void toolEvent(const QString &phase, const QString &name,
+  /* A call is identified by its id: the same tool can run twice in one turn,
+   * and only the id tells the two cards apart. Text protocols carry ids too
+   * (cst_tool_call_from_native, the ctl parser), so this is never empty. */
+  void toolEvent(const QString &phase, const QString &id, const QString &name,
                  const QString &detail);
-  void toolResult(const QString &name, int exitCode, const QString &output);
+  void toolResult(const QString &id, const QString &name, int exitCode,
+                  const QString &output);
   void todoChanged(const QString &text);
   void permissionRequested(const QString &tool, const QString &detail,
                            const QString &preview);

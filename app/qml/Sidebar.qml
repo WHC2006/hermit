@@ -273,6 +273,30 @@ Rectangle {
                         checked: side.planMode
                         implicitHeight: Theme.touchTarget
                         onClicked: side.planModeRequested(checked)
+                        /* The Basic style's indicator is a dark pill with a dark
+                         * knob here, so it is drawn: thumb-sized, accent when
+                         * on, clearly off when not. */
+                        indicator: Rectangle {
+                            implicitWidth: 44
+                            implicitHeight: 22
+                            x: planSwitch.leftPadding
+                            y: parent.height / 2 - height / 2
+                            radius: 11
+                            color: planSwitch.checked ? Theme.accentDim : Theme.surfaceAlt
+                            border.width: 1
+                            border.color: planSwitch.checked ? Theme.accent : Theme.border
+                            Rectangle {
+                                width: 16
+                                height: 16
+                                y: 2
+                                x: planSwitch.checked ? parent.width - width - 3 : 3
+                                radius: 8
+                                color: planSwitch.checked ? Theme.text : Theme.textDim
+                                Behavior on x {
+                                    NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
+                                }
+                            }
+                        }
                     }
                     Text {
                         text: "Plan mode"

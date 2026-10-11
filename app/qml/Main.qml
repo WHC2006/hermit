@@ -59,8 +59,9 @@ ApplicationWindow {
     function lastRow() { return transcript.count ? transcript.get(lastIndex()) : null }
 
     function addRow(kind, role, state) {
-        transcript.append({ kind: kind, role: role, text: "", complete: false,
-                            name: "", state: state, detail: "", output: "", exitCode: 0 })
+        transcript.append({ kind: kind, role: role, text: "", html: "", complete: false,
+                            name: "", callId: "", state: state, detail: "", output: "",
+                            exitCode: 0 })
     }
 
     // The engine streams one kind at a time: close whatever was open before.
@@ -77,31 +78,70 @@ ApplicationWindow {
         transcript.setProperty(lastIndex(), "text", lastRow().text + text)
     }
 
-    // The last tool row with this name that is still open, -1 when none.
-    function findTool(name) {
+    // The open card of this call, -1 when none. The id is what tells two calls
+    // of the same tool apart (pairing by name left the first card running
+    // forever); a call without one -- an old text-protocol session -- falls
+    // back to the name.
+    function findTool(callId, name) {
         for (let i = transcript.count - 1; i >= 0; i--) {
             const r = transcript.get(i)
-            if (r.kind !== "tool")
+            if (r.kind !== "tool" || r.complete)
                 continue
-            if (!r.complete && r.name === name)
+            if (callId.length) {
+                if (r.callId === callId)
+                    return i
+                continue /* another call: its card is further back */
+            }
+            if (r.callId.length)
+                continue
+            if (r.name === name)
                 return i
-            if (r.complete)
-                return -1
+            return -1
         }
         return -1
     }
 
-    function openTool(name, state) {
+    function openTool(callId, name, state) {
         closeOpenRows("tool")
         addRow("tool", "tool", state)
         transcript.setProperty(lastIndex(), "name", name)
+        transcript.setProperty(lastIndex(), "callId", callId)
         return lastIndex()
     }
 
     function submit(text) {
-        transcript.append({ kind: "message", role: "user", text: text, complete: true,
-                            name: "", state: "", detail: "", output: "", exitCode: 0 })
+        transcript.append({ kind: "message", role: "user", text: text, html: "", complete: true,
+                            name: "", callId: "", state: "", detail: "", output: "",
+                            exitCode: 0 })
         agent.send(text)
+    }
+
+    // A turn is over: nothing else is coming, so nothing may keep spinning.
+    function closeAllRows() {
+        for (let i = 0; i < transcript.count; i++) {
+            const r = transcript.get(i)
+            if (r.complete)
+                continue
+            if (r.kind === "tool" && (r.state === "pending" || r.state === "ready" ||
+                                      r.state === "running"))
+                transcript.setProperty(i, "state", "unfinished")
+            transcript.setProperty(i, "complete", true)
+        }
+    }
+
+    // Markdown while it streams: the open answer is re-rendered with the
+    // engine's own renderer (the timer below), so the text fills in formatted
+    // instead of turning into markdown when the turn ends.
+    function renderStreaming() {
+        for (let i = transcript.count - 1; i >= 0; i--) {
+            const r = transcript.get(i)
+            if (r.kind !== "message" || r.role !== "agent" || r.complete)
+                continue
+            const html = agent.renderMarkdown(r.text)
+            if (html !== r.html)
+                transcript.setProperty(i, "html", html)
+            return
+        }
     }
 
     // ---- sessions --------------------------------------------------------
@@ -453,51 +493,94 @@ ApplicationWindow {
     }
 
     // ---- engine -> UI ----------------------------------------------------
+    /* The signal handlers only forward: every one of them has a function
+     * here, so the same path can be driven from --uitest (which is how the
+     * two-calls-of-one-tool case stays fixed). */
+    function engineAssistant(text) { win.appendDelta("message", "agent", text) }
+    function engineThink(text) { win.appendDelta("think", "agent", text) }
+
+    function engineToolEvent(phase, id, name, detail) {
+        win.closeOpenRows("tool")
+        let i = win.findTool(id, name)
+        if (phase === "open" || phase === "arg") {
+            if (i < 0)
+                i = win.openTool(id, name, "pending")
+            if (detail.length)
+                transcript.setProperty(i, "detail", transcript.get(i).detail + detail)
+            return
+        }
+        if (phase === "ready" || phase === "run") {
+            if (i < 0)
+                i = win.openTool(id, name, phase)
+            transcript.setProperty(i, "state", phase === "run" ? "running" : "queued")
+            transcript.setProperty(i, "detail", detail)
+            return
+        }
+        // done | denied
+        if (i < 0)
+            i = win.openTool(id, name, phase)
+        transcript.setProperty(i, "state", phase)
+        if (detail.length && transcript.get(i).output.length === 0)
+            transcript.setProperty(i, "output", detail)
+    }
+
+    function engineToolResult(id, name, exitCode, output) {
+        let i = win.findTool(id, name)
+        if (i < 0) /* a result whose call is not in the view: its own card */
+            i = win.openTool(id, name, "done")
+        transcript.setProperty(i, "output", output)
+        transcript.setProperty(i, "exitCode", exitCode)
+        transcript.setProperty(i, "state", "done")
+        transcript.setProperty(i, "complete", true)
+    }
+
+    function engineTurnFinished(rc, err) {
+        win.renderStreaming(); /* one last render while the row is still open */
+        win.closeAllRows()
+        if (err.length)
+            transcript.append({ kind: "note", role: "error", text: err, html: "",
+                                complete: true, name: "", callId: "", state: "error",
+                                detail: "", output: "", exitCode: 0 })
+        win.statusText = ""
+    }
+
+    /* For --uitest: one transcript row, or null. */
+    function rowAt(i) {
+        return (i >= 0 && i < transcript.count) ? transcript.get(i) : null
+    }
+
+    /* For --uitest: the same row as JSON (a QObject's return value does not
+     * survive QMetaObject::invokeMethod, a string does). */
+    function rowJson(i) {
+        return JSON.stringify(rowAt(i))
+    }
+
+    /* While a turn runs the open answer is re-rendered a few times a second:
+     * markdown text fills in formatted rather than at the end of the turn. */
+    Timer {
+        interval: 120
+        repeat: true
+        running: agent.running
+        onTriggered: win.renderStreaming()
+    }
+
     Connections {
         target: agent
 
         function onSessionChanged() { win.reloadSessions(); win.replay() }
         function onSessionListChanged() { win.reloadSessions() }
 
-        function onAssistantDelta(text) { win.appendDelta("message", "agent", text) }
-        function onThinkDelta(text) { win.appendDelta("think", "agent", text) }
+        function onAssistantDelta(text) { win.engineAssistant(text) }
+        function onThinkDelta(text) { win.engineThink(text) }
 
         function onStatusChanged(text) { win.statusText = text }
 
-        function onToolEvent(phase, name, detail) {
-            win.closeOpenRows("tool")
-            let i = win.findTool(name)
-            if (phase === "open" || phase === "arg") {
-                if (i < 0)
-                    i = win.openTool(name, "pending")
-                if (detail.length)
-                    transcript.setProperty(i, "detail", transcript.get(i).detail + detail)
-                return
-            }
-            if (phase === "ready" || phase === "run") {
-                if (i < 0)
-                    i = win.openTool(name, phase)
-                transcript.setProperty(i, "state", phase === "run" ? "running" : "queued")
-                transcript.setProperty(i, "detail", detail)
-                return
-            }
-            // done | denied
-            if (i < 0)
-                i = win.openTool(name, phase)
-            transcript.setProperty(i, "state", phase)
-            if (detail.length && transcript.get(i).output.length === 0)
-                transcript.setProperty(i, "output", detail)
+        function onToolEvent(phase, id, name, detail) {
+            win.engineToolEvent(phase, id, name, detail)
         }
 
-        function onToolResult(name, exitCode, output) {
-            let i = win.findTool(name)
-            if (i < 0)
-                i = transcript.count - 1
-            if (i < 0 || transcript.get(i).kind !== "tool")
-                return
-            transcript.setProperty(i, "output", output)
-            transcript.setProperty(i, "exitCode", exitCode)
-            transcript.setProperty(i, "complete", true)
+        function onToolResult(id, name, exitCode, output) {
+            win.engineToolResult(id, name, exitCode, output)
         }
 
         function onPermissionRequested(tool, detail, preview) {
@@ -513,17 +596,11 @@ ApplicationWindow {
             ask.open()
         }
 
-        function onTurnFinished(rc, err) {
-            win.closeOpenRows("")
-            if (err.length)
-                transcript.append({ kind: "note", role: "error", text: err, complete: true,
-                                    name: "", state: "error", detail: "", output: "", exitCode: 0 })
-            win.statusText = ""
-        }
+        function onTurnFinished(rc, err) { win.engineTurnFinished(rc, err) }
 
         function onRunningChanged() {
             if (!agent.running)
-                win.closeOpenRows("")
+                win.closeAllRows()
         }
     }
 }
