@@ -106,6 +106,7 @@ if(CST_APP_GUI)
       src/ui/UiTest.cpp
       src/ui/ThemeIcons.cpp
       src/ui/SessionImages.cpp
+      src/ui/BackKey.cpp
       ${CST_APP_PLATFORM_SRC})
     target_include_directories(cst-agent-app PRIVATE
       src "${CMAKE_CURRENT_SOURCE_DIR}/../include")

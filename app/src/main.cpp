@@ -33,6 +33,7 @@
 #include "core/AgentCore.h"
 #include "core/ToolProvider.h"
 #include "ui/UiTest.h"
+#include "ui/BackKey.h"
 #include "ui/SessionImages.h"
 #include "ui/ThemeIcons.h"
 #include "cst_version.h"
@@ -349,5 +350,8 @@ int main(int argc, char **argv) {
   engine.load(url);
   if (engine.rootObjects().isEmpty())
     return 1;
+  /* The phone's back key, one layer at a time (app/src/ui/BackKey.h). */
+  app::installBackKey(engine.rootObjects().value(0),
+                      engine.rootObjects().value(0));
   return app.exec();
 }
