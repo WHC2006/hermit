@@ -83,12 +83,30 @@ int cst_tool_session_search(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   if (want > 100)
     want = 100;
   int icase = tool_arg_bool(c, "ignore_case", 1);
+  /* A store grows without bound and this walks all of it, so it gets a
+   * budget: the walk stops when it is spent and says so, instead of making a
+   * turn sit for minutes on a workspace with a few hundred sessions. */
+  long budget_bytes = tool_arg_long(c, "max_bytes", 32L << 20);
+  if (budget_bytes <= 0)
+    budget_bytes = 32L << 20;
+  long budget_ms = tool_arg_long(c, "max_seconds", 5);
+  if (budget_ms <= 0)
+    budget_ms = 5;
+  budget_ms *= 1000;
+  const double t_start = os_now_ms();
+  long scanned_bytes = 0;
+  int cut = 0; /* the budget stopped the walk */
 
   static char ids[200][128];
   int n = cst_agent_store_list(ctx->workspace_root, ids, 200);
   cst_buf_t hits = {0};
   int matches = 0, in_sessions = 0, scanned_sessions = 0;
   for (int i = 0; i < n && matches < (int)want; i++) {
+    if (scanned_bytes >= budget_bytes ||
+        os_now_ms() - t_start > (double)budget_ms) {
+      cut = 1;
+      break;
+    }
     char path[OS_PATH_MAX];
     if (cst_agent_store_path_for_id(ctx->workspace_root, ids[i], path,
                                     sizeof(path)) != 0)
@@ -106,8 +124,24 @@ int cst_tool_session_search(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
     ssize_t got;
     while ((got = getline(&line, &cap, fp)) > 0) {
       lineno++;
-      if (got <= 1)
+      scanned_bytes += got;
+      /* A tool output line can be megabytes (a whole file read back): such a
+       * line is not scanned -- one cJSON tree per block of it would be the
+       * slowest thing in the turn. */
+      if (got <= 1 || got > (1 << 16)) {
+        if (scanned_bytes >= budget_bytes) {
+          cut = 1;
+          break;
+        }
         continue;
+      }
+      /* the clock is asked every so often: a clock_gettime per line would be
+       * the next slowest thing after the parse */
+      if ((lineno & 0xFF) == 0 && ((scanned_bytes >= budget_bytes ||
+                                    os_now_ms() - t_start > (double)budget_ms))) {
+        cut = 1;
+        break;
+      }
       cJSON *o = cJSON_Parse(line);
       if (!o)
         continue;
@@ -159,10 +193,14 @@ int cst_tool_session_search(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   if (matches == 0) {
     cst_buf_free(&hits);
     return tool_set_resultf(r, 0,
-                            "no match for \"%.80s\" in %d stored session%s "
-                            "(the store holds %d)\n",
-                            query, scanned_sessions,
-                            scanned_sessions == 1 ? "" : "s", n);
+                            "no match for \"%.80s\" in %d of %d stored session%s"
+                            " (%.1f MB scanned%s)\n",
+                            query, scanned_sessions, n,
+                            scanned_sessions == 1 ? "" : "s",
+                            (double)scanned_bytes / (1024.0 * 1024.0),
+                            cut ? "; the budget stopped the walk -- raise "
+                                  "max_bytes or max_seconds"
+                                : "");
   }
   cst_buf_t out = {0};
   cst_buf_printf(&out, "%d match%s for \"%.80s\" in %d of %d stored session%s\n",
@@ -172,6 +210,13 @@ int cst_tool_session_search(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   if (matches >= (int)want)
     cst_buf_puts(&out, "\n(more may match; raise max_matches or narrow the "
                        "query)\n");
+  if (cut)
+    cst_buf_printf(&out,
+                   "\n(the walk stopped after %.1f MB / %.1f s of a %d MB store: "
+                   "older sessions were not looked at -- raise max_bytes or "
+                   "max_seconds to go further)\n",
+                   (double)scanned_bytes / (1024.0 * 1024.0),
+                   (os_now_ms() - t_start) / 1000.0, n);
   cst_buf_free(&hits);
   return tool_take_buf(r, &out, 0);
 }

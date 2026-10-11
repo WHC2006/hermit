@@ -204,7 +204,12 @@ static const cst_tool_def_t TOOLS[] = {
      "Search earlier and current sessions for text.",
      {{"query", S, 1, "text to look for"},
       {"max_matches", I, 0, "stop after this many matches (default 20)"},
-      {"ignore_case", B, 0, "case-insensitive (default true)"}},
+      {"ignore_case", B, 0, "case-insensitive (default true)"},
+      {"max_bytes", I, 0,
+       "stop after this many bytes of transcripts (default 32 MB, newest "
+       "sessions first); 0 or unset means the default"},
+      {"max_seconds", I, 0,
+       "stop after this many seconds of searching (default 5)"}},
      CST_TP_READ, 0, cst_tool_session_search, NULL, NO_DYN, NO_META},
     {"device_info",
      "Where this agent is running: system and CPU count, workspace, sandbox, "

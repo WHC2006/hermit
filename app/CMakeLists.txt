@@ -43,8 +43,10 @@ if(NOT TARGET cstcore)
   list(REMOVE_ITEM CST_APP_CORE_SRC
     "${CST_APP_ROOT}/src/net.c"
     "${CST_APP_ROOT}/src/http_srv.c"
-    "${CST_APP_ROOT}/src/webui.c"
-    "${CST_APP_ROOT}/src/web_md.c")
+    "${CST_APP_ROOT}/src/webui.c")
+  # web_md.c stays in: the window renders markdown with it (AgentCore::
+  # renderMarkdown) and the md_to_html tool needs it. Only the HTTP server
+  # is left out.
   if(EXISTS "${CST_APP_ROOT}/.gen/models_builtin.inc")
     include_directories("${CST_APP_ROOT}/.gen")
   endif()
@@ -100,6 +102,7 @@ if(CST_APP_GUI)
       src/main.cpp
       src/core/AgentCore.cpp
       src/core/ToolProvider.cpp
+      src/core/PdfTools.cpp
       src/ui/UiTest.cpp
       src/ui/ThemeIcons.cpp
       src/ui/SessionImages.cpp

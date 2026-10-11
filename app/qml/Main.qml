@@ -650,6 +650,12 @@ ApplicationWindow {
             ask.open()
         }
 
+        /* Nobody answered (the app was in the background, or the dialog sat
+         * there too long): the turn went on without it, so put the dialog
+         * away instead of leaving a question that is no longer being asked. */
+        function onPermissionExpired(tool) { consent.close() }
+        function onQuestionExpired() { ask.close() }
+
         function onTurnFinished(rc, err) { win.engineTurnFinished(rc, err) }
 
         function onRunningChanged() {
