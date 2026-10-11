@@ -29,6 +29,7 @@
 #include <QVariantMap>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 
@@ -50,6 +51,27 @@ int g_fail;
  * `adb pull DIR/uitest.log` is how a device run is read back. Empty when the
  * file could not be made, in which case the run only prints. */
 QFile g_runLog;
+
+/* Qt's own messages go into the same log as the checks: this is where QML
+ * puts "TypeError: Cannot read property ... of undefined" and every other
+ * reason a step did nothing, and a device run has nowhere else to show it
+ * (logcat does not carry this build's Qt messages -- a plain qInfo from the
+ * app is not in the buffer). Messages before the log is opened still print. */
+void logQtMessage(QtMsgType type, const QMessageLogContext &, const QString &msg) {
+  const char *kind = type == QtDebugMsg ? "debug"
+                     : type == QtInfoMsg ? "info"
+                     : type == QtWarningMsg ? "warn"
+                     : type == QtCriticalMsg ? "crit"
+                     : "fatal";
+  const QByteArray line = QByteArray(kind) + " " + msg.toUtf8() + "\n";
+  if (g_runLog.isOpen()) {
+    g_runLog.write(line);
+    g_runLog.flush();
+  }
+  fwrite(line.constData(), 1, static_cast<size_t>(line.size()), stderr);
+  if (type == QtFatalMsg)
+    abort();
+}
 
 void check(bool ok, const QString &what) {
   std::printf("%s %s\n", ok ? "ok  " : "FAIL", qPrintable(what));
@@ -262,6 +284,7 @@ int runUiTest(AgentCore &core, const QString &size) {
    * makes, so a device run can be read back without logcat (see g_runLog). */
   g_runLog.setFileName(core.workspace() + QStringLiteral("/uitest.log"));
   g_runLog.open(QIODevice::WriteOnly | QIODevice::Truncate);
+  qInstallMessageHandler(logQtMessage);
   const QString resumed =
       writeFixtureSession(core.workspace(), QStringLiteral("20260101-115959-on"));
   check(!resumed.isEmpty() && core.switchSession(resumed),
@@ -642,6 +665,29 @@ int runUiTest(AgentCore &core, const QString &size) {
   clickMouse(win, QStringLiteral("settingsButton"));
   QQuickItem *panel = item(win, QStringLiteral("settingsPanel"));
   check(panel && panel->isVisible(), QStringLiteral("the gear opens the settings dialog"));
+  /* item() answers with an item that exists even when nothing is visible (the
+   * QObject-tree fallback), so "the dialog is not open" is the invisible case
+   * too. */
+  if (!panel || !panel->isVisible()) {
+    /* Two ways to be wrong -- a click that never lands, and a handler that
+     * does nothing -- and from the outside they look the same (this failed
+     * only on the phone, with no QML error at all). Say which, and go on with
+     * the dialog either way, so the checks below still say something. */
+    QQuickItem *gear = item(win, QStringLiteral("settingsButton"));
+    check(gear != nullptr && gear->isVisible(),
+          QStringLiteral("... the gear is %1, centre %2,%3 of %4x%5")
+              .arg(gear && gear->isVisible() ? QStringLiteral("reachable")
+                                             : QStringLiteral("not there"))
+              .arg(gear ? centre(gear).x() : -1)
+              .arg(gear ? centre(gear).y() : -1)
+              .arg(win->width())
+              .arg(win->height()));
+    QMetaObject::invokeMethod(win, "openSettings");
+    QTest::qWait(120);
+    panel = item(win, QStringLiteral("settingsPanel"));
+    check(panel && panel->isVisible(),
+          QStringLiteral("... and openSettings() opens it when called directly"));
+  }
   check(countNamed(win->contentItem(), QStringLiteral("providerRow:")) > 0,
         QStringLiteral("the dialog lists the providers"));
   maybeShot(win, QStringLiteral("-settings"));

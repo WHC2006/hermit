@@ -193,12 +193,20 @@ int main(int argc, char **argv) {
   QCommandLineOption sizeOpt(QStringLiteral("size"),
                              QStringLiteral("initial window size, e.g. 480x900"),
                              QStringLiteral("WxH"));
+  /* A device run cannot be handed an environment (see activityArguments()), so
+   * what a desktop run asks for with CST_APP_SHOT=shot.png has to be an
+   * argument here. */
+  QCommandLineOption shotsOpt(
+      QStringLiteral("shots"),
+      QStringLiteral("--uitest: save a picture of the window at the interesting "
+                     "points, in the workspace"));
   parser.addOption(wsOpt);
   parser.addOption(providerOpt);
   parser.addOption(modelOpt);
   parser.addOption(planOpt);
   parser.addOption(uitestOpt);
   parser.addOption(sizeOpt);
+  parser.addOption(shotsOpt);
   /* What the process was started with, plus -- on a phone -- what the
    * activity was started with: Qt's own applicationArguments plumbing does
    * not deliver the extra on the NX789J (see activityArguments()), and
@@ -234,6 +242,12 @@ int main(int argc, char **argv) {
       qputenv("XDG_CONFIG_HOME", scratch->path().toUtf8());
     }
   }
+
+  /* Before the window exists: maybeShot() reads this at the point a picture is
+   * wanted (the settings dialog, the end of the run). */
+  if (parser.isSet(shotsOpt))
+    qputenv("CST_APP_SHOT",
+            (ws + QStringLiteral("/uitest-shot.png")).toUtf8());
 
 #if defined(Q_OS_ANDROID)
   /* Before the engine is created: its settings, credentials and session store
