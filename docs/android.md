@@ -187,6 +187,16 @@ have, so the script rewrites the shebang of the build-tools wrappers.
   with Open and Share -- the copy lives next to the session, marked `for_user`
   so no request ever contains it (see `app/README.md`, "Files the agent
   delivers").
+* **A turn survives the app leaving the screen**: `AgentCore::send()` calls
+  `app::holdForeground()`, which starts `CstService`
+  (`app/android/src/xyz/whcself/cstagent/CstService.java`) as a foreground
+  service and takes a partial wake lock; `finishTurn()` stops it again. On the
+  NX789J: with the app sent home and the screen off, the service showed
+  `isForeground=true` with its `CST-agent is working` notification (id 2, the
+  same `cst-agent` channel), the lock `cst-agent:turn` was acquired at the
+  start of the turn and released at its end, `run_shell sleep 60` finished with
+  the screen dark, and the service was gone once the turn was over.
+  `CST_APP_NO_SERVICE=1` keeps a test run from touching the phone.
 * Still to come: the SAF picker for attaching a picture from another app, the
   back gesture, and the icon glyphs -- `ThemeIcon` finds no icon files on the
   phone and draws empty boxes where the desktop shows Breeze icons.

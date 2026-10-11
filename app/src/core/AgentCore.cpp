@@ -188,6 +188,18 @@ void AgentCore::close() {
 
 /* --- turns --------------------------------------------------------------- */
 
+namespace {
+/* The first line of a prompt, cut short: the line the phone's "working"
+ * notification carries while the turn runs (app::holdForeground). */
+QString firstLine(const QString &s) {
+  const int nl = s.indexOf(QLatin1Char('\n'));
+  QString line = (nl < 0 ? s : s.left(nl)).trimmed();
+  if (line.size() > 120)
+    line = line.left(119) + QStringLiteral("…");
+  return line;
+}
+}  // namespace
+
 void AgentCore::send(const QString &prompt) {
   if (!m_agent || m_running || prompt.trimmed().isEmpty())
     return;
@@ -195,6 +207,12 @@ void AgentCore::send(const QString &prompt) {
    * message the composer just appended, before the turn can say anything. */
   const QString sending = pendingImages();
   setRunning(true);
+  /* A turn can take minutes: hold the process while it runs, or a phone
+   * freezes the app the moment it leaves the screen. "" on a desktop and
+   * whenever the hold is in place. */
+  const QString held = app::holdForeground(firstLine(prompt));
+  if (!held.isEmpty())
+    emit statusChanged(held);
   if (!sending.isEmpty())
     emit promptImages(sending);
   m_turn = new Turn(this, prompt);
@@ -210,6 +228,7 @@ void AgentCore::finishTurn(int rc, const QString &err) {
   Turn *t = static_cast<Turn *>(sender());
   post([this, rc, err] {
     setRunning(false);
+    app::releaseForeground(); /* the turn is over: let the phone sleep again */
     /* The prompt carried whatever was pending; the engine dropped it. */
     m_attachNames.clear();
     emit pendingChanged();

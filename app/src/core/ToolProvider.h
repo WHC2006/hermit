@@ -67,6 +67,16 @@ QString openLocalFile(const QString &path, const QString &title, QString *status
  * desktop has no share sheet, so the path goes to the clipboard. */
 QString shareLocalFile(const QString &path, const QString &title,
                        QString *status);
+/* Hold the machine while a turn runs, so it survives the app leaving the
+ * screen: a phone starts a foreground service with a partial wake lock (the
+ * process is one Android will not freeze or kill, and the CPU keeps going
+ * with the screen off) and shows a notification naming the work; a desktop
+ * does nothing -- the window *is* the app there. Returns "" when the hold is
+ * in place (or when the platform has nothing to do), a reason otherwise; the
+ * turn runs either way. `text` is what the phone's notification says. */
+QString holdForeground(const QString &text);
+/* Drop it again, at the end of the turn (a phone: the notification goes). */
+void releaseForeground();
 
 }  // namespace app
 

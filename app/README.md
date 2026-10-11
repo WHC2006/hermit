@@ -374,6 +374,10 @@ androiddeployqt copies `app/android/` with the rest of the package source and
 Qt's Gradle template puts its `src/` on `java.srcDirs`, so no build-script
 change is needed (`Notifier.java` is the first one; a Java helper is the only
 way to catch a throwable where the platform throws instead of returning).
+`CstService.java` (the foreground service that holds a phone awake while a
+turn runs) went in the same way; it is started by `app::holdForeground()`
+when a turn begins and stopped by `app::releaseForeground()` when it ends,
+so nothing about it is visible when the app is idle.
 
 ## Status
 
@@ -398,6 +402,8 @@ way to catch a throwable where the platform throws instead of returning).
       transcript draws a file card with Open and Share (see the Files section)
 - [x] Android platform tools (JNI: notification, clipboard, share sheet) and the
       file card's open/share through the app's FileProvider
+- [x] a turn keeps running with the app off screen (Android foreground service
+      + wake lock; nothing to do on a desktop)
 - [ ] a real turn driven through the window (needs a provider key)
 - [ ] SAF file picker, the back gesture, the icon glyphs on the phone
 - [ ] Kirigami (the rest of the Breeze look: colors, controls), tray,
