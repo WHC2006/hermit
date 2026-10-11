@@ -72,6 +72,25 @@ int cst_settings_load(cst_settings_t *s) {
              m);
     s->nmodels++;
   }
+  const cJSON *params = cJSON_GetObjectItemCaseSensitive(root, "params");
+  const cJSON *p;
+  cJSON_ArrayForEach(p, params) {
+    if (s->nparams >= CST_SETTINGS_MAX_PARAMS || !p->string || !cJSON_IsObject(p))
+      continue;
+    cst_gen_params_t *g = &s->params[s->nparams];
+    memset(g, 0, sizeof(*g));
+    snprintf(g->provider, sizeof(g->provider), "%s", p->string);
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(p, "temperature");
+    if (cJSON_IsNumber(v))
+      g->temperature = v->valuedouble;
+    v = cJSON_GetObjectItemCaseSensitive(p, "top_p");
+    if (cJSON_IsNumber(v))
+      g->top_p = v->valuedouble;
+    v = cJSON_GetObjectItemCaseSensitive(p, "max_tokens");
+    if (cJSON_IsNumber(v))
+      g->max_tokens = (int)v->valuedouble;
+    s->nparams++;
+  }
   cJSON_Delete(root);
   return 0;
 }
@@ -102,6 +121,21 @@ int cst_settings_save(const cst_settings_t *s) {
   cJSON *models = cJSON_AddObjectToObject(root, "models");
   for (int i = 0; i < s->nmodels; i++)
     cJSON_AddStringToObject(models, s->models[i].provider, s->models[i].model);
+  if (s->nparams) {
+    cJSON *params = cJSON_AddObjectToObject(root, "params");
+    for (int i = 0; i < s->nparams; i++) {
+      const cst_gen_params_t *g = &s->params[i];
+      if (!g->provider[0])
+        continue;
+      cJSON *o = cJSON_AddObjectToObject(params, g->provider);
+      if (g->temperature > 0)
+        cJSON_AddNumberToObject(o, "temperature", g->temperature);
+      if (g->top_p > 0)
+        cJSON_AddNumberToObject(o, "top_p", g->top_p);
+      if (g->max_tokens > 0)
+        cJSON_AddNumberToObject(o, "max_tokens", g->max_tokens);
+    }
+  }
   char *text = cJSON_Print(root);
   cJSON_Delete(root);
   if (!text)
@@ -180,6 +214,65 @@ int cst_settings_remember(const cst_agent_config_t *cfg) {
   snprintf(s.models[i].provider, sizeof(s.models[i].provider), "%s",
            cfg->provider);
   snprintf(s.models[i].model, sizeof(s.models[i].model), "%s", cfg->model);
+  /* The generation parameters ride along with the provider choice. An
+   * all-zero config (the CLI, the TUI) leaves what the GUI saved alone. */
+  if (cfg->temperature > 0 || cfg->top_p > 0 || cfg->max_tokens > 0) {
+    int pi = 0;
+    while (pi < s.nparams && strcmp(s.params[pi].provider, cfg->provider) != 0)
+      pi++;
+    if (pi == s.nparams) {
+      if (s.nparams >= CST_SETTINGS_MAX_PARAMS)
+        return -1;
+      memset(&s.params[pi], 0, sizeof(s.params[pi]));
+      snprintf(s.params[pi].provider, sizeof(s.params[pi].provider), "%s",
+               cfg->provider);
+      s.nparams++;
+    }
+    s.params[pi].temperature = cfg->temperature;
+    s.params[pi].top_p = cfg->top_p;
+    s.params[pi].max_tokens = cfg->max_tokens;
+  }
+  return cst_settings_save(&s);
+}
+
+const cst_gen_params_t *cst_settings_params(const cst_settings_t *s,
+                                            const char *provider) {
+  for (int i = 0; s && provider && provider[0] && i < s->nparams; i++)
+    if (strcmp(s->params[i].provider, provider) == 0)
+      return &s->params[i];
+  return NULL;
+}
+
+int cst_settings_remember_params(const char *provider,
+                                 const cst_gen_params_t *p) {
+  if (!provider || !provider[0])
+    return -1;
+  cst_settings_t s;
+  cst_settings_load(&s);
+  int i = 0;
+  while (i < s.nparams && strcmp(s.params[i].provider, provider) != 0)
+    i++;
+  const int forget = !p || (p->temperature <= 0 && p->top_p <= 0 &&
+                            p->max_tokens <= 0);
+  if (i == s.nparams) {
+    if (forget)
+      return 0; /* nothing remembered, nothing to forget */
+    if (s.nparams >= CST_SETTINGS_MAX_PARAMS)
+      return -1;
+    memset(&s.params[i], 0, sizeof(s.params[i]));
+    snprintf(s.params[i].provider, sizeof(s.params[i].provider), "%s",
+             provider);
+    s.nparams++;
+  }
+  if (forget) { /* keep the array compact when an entry goes away */
+    memmove(&s.params[i], &s.params[i + 1],
+            sizeof(s.params[i]) * (s.nparams - i - 1));
+    s.nparams--;
+  } else {
+    s.params[i].temperature = p->temperature;
+    s.params[i].top_p = p->top_p;
+    s.params[i].max_tokens = p->max_tokens;
+  }
   return cst_settings_save(&s);
 }
 

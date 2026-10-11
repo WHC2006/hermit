@@ -148,6 +148,43 @@ into the field reaches the engine when "Use this" is clicked, the note says so,
 and Close puts the dialog away. The run points `XDG_CONFIG_HOME` at its scratch
 directory, so settings and keys of the real user are never rewritten.
 
+## Custom providers, model parameters
+
+The dialog's **Advanced options** covers the two things the presets cannot:
+a provider of your own, and what the model should do.
+
+- A custom provider is an entry the engine keeps in
+  `<config>/cst-agent/models.json` (layer 1 of the model registry, see
+  `include/cst_models.h`) — the same file a hand-written override would go
+  into, so the GUI and a text editor are interchangeable:
+
+  ```json
+  { "providers": { "myllm": { "api_base": "https://api.example.com/v1",
+                              "key_env": "MYLLM_API_KEY",
+                              "default_model": "m1",
+                              "models": ["m1", "m2"] } } }
+  ```
+
+  `AgentCore::addProvider()` / `removeProvider()` write it
+  (`cst_models_user_set_provider()` / `cst_models_user_drop_provider()`) and
+  reload the registry, so the provider is in the list, in `models[]` on the
+  wire and in `/provider` of the CLI at once. A name a preset uses overrides
+  that preset (a self-hosted endpoint, a proxy); the other content of the file
+  (model rules) is kept, and a file that is not a JSON object is never
+  overwritten. The key is still a key: it is verified against `GET /models` of
+  the new base URL before it is saved, and stored per provider name as before.
+- The generation parameters — **temperature**, **top-p**, **max tokens** — are
+  remembered per provider in `settings.json` (`"params": {...}`,
+  `cst_settings_remember_params()`), and applied to the engine's config by
+  `AgentCore::setGenParams()`, `AgentCore::useProvider()` and
+  `cst_agent_create()` (so a CLI or TUI run sends what the window was set to).
+  An **empty field is not sent at all** — that is not the same as sending 0,
+  which is a real temperature; `cst_llm_build_body()` only adds a field that
+  was set (`tests/test_llm_body.c:test_gen_params`).
+- A long model list (a router lists hundreds) is filtered and capped at 40
+  chips with "… +N more", and the whole dialog body scrolls: the buttons stay
+  put and nothing can spill out of the frame.
+
 ## Attachments
 
 The next prompt can carry files, and they arrive three ways:

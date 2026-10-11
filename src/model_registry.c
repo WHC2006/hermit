@@ -1,9 +1,11 @@
 #include "cst_models.h"
+#include "cst_util.h"
 
 #include "cJSON.h"
 #include "os_compat.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -324,6 +326,162 @@ int cst_models_user_path(char *out, size_t out_sz) {
     return -1;
   int w = snprintf(out, out_sz, "%s/models.json", dir);
   return w > 0 && (size_t)w < out_sz ? 0 : -1;
+}
+
+/* --- the user file: providers the presets do not know -------------------- */
+
+static int valid_provider_name(const char *name) {
+  if (!name || !name[0] || strlen(name) >= 32)
+    return 0;
+  for (const char *q = name; *q; q++)
+    if (!isalnum((unsigned char)*q) && *q != '.' && *q != '_' && *q != '-')
+      return 0;
+  return 1;
+}
+
+/* The user file as a JSON object: an empty one when there is no file, NULL
+ * when there is one that is not an object (never overwrite somebody else's
+ * file, their edit is not worth losing). */
+static cJSON *read_user_doc(char *path, size_t path_sz) {
+  if (cst_models_user_path(path, path_sz) != 0)
+    return NULL;
+  char *text = read_file(path);
+  if (!text)
+    return cJSON_CreateObject();
+  cJSON *doc = cJSON_Parse(text + cst_bom_len(text, strlen(text)));
+  free(text);
+  if (!cJSON_IsObject(doc)) {
+    cJSON_Delete(doc);
+    return NULL;
+  }
+  return doc;
+}
+
+static int write_user_doc(cJSON *doc, const char *path, char *err,
+                          size_t err_sz) {
+  char *text = cJSON_Print(doc);
+  if (!text) {
+    snprintf(err, err_sz, "out of memory");
+    return -1;
+  }
+  char tmp[1200];
+  if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) {
+    cJSON_free(text);
+    snprintf(err, err_sz, "path too long");
+    return -1;
+  }
+  int rc = -1;
+  FILE *f = fopen(tmp, "wb");
+  if (!f) {
+    snprintf(err, err_sz, "%s: cannot write (%s)", tmp, strerror(errno));
+  } else {
+    const int ok = fputs(text, f) >= 0 && fputc('\n', f) != EOF;
+    const int closed = fclose(f);
+    if (ok && closed == 0 &&
+#ifdef _WIN32
+        (remove(path), 1) &&
+#endif
+        rename(tmp, path) == 0)
+      rc = 0;
+    else
+      snprintf(err, err_sz, "%s: cannot replace (%s)", path, strerror(errno));
+    if (rc != 0)
+      remove(tmp);
+  }
+  cJSON_free(text);
+  return rc;
+}
+
+int cst_models_user_set_provider(const char *name, const char *api_base,
+                                 const char *key_env, const char *default_model,
+                                 const char *const *models, int nmodels,
+                                 char *err, size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!valid_provider_name(name)) {
+    snprintf(err, err_sz,
+             "a provider name is 1-31 of letters, digits, '.', '_' or '-'");
+    return -1;
+  }
+  if (!api_base || !api_base[0]) {
+    snprintf(err, err_sz, "a base URL is needed");
+    return -1;
+  }
+  char path[1100];
+  pthread_mutex_lock(&g_mu);
+  cJSON *doc = read_user_doc(path, sizeof(path));
+  if (!doc) {
+    snprintf(err, err_sz, "%s: not a JSON object, left alone", path);
+    pthread_mutex_unlock(&g_mu);
+    return -1;
+  }
+  cJSON *providers = cJSON_GetObjectItemCaseSensitive(doc, "providers");
+  if (!cJSON_IsObject(providers))
+    providers = cJSON_AddObjectToObject(doc, "providers");
+  cJSON *entry = cJSON_CreateObject();
+  cJSON_AddStringToObject(entry, "api_base", api_base);
+  if (key_env && key_env[0])
+    cJSON_AddStringToObject(entry, "key_env", key_env);
+  if (default_model && default_model[0])
+    cJSON_AddStringToObject(entry, "default_model", default_model);
+  if (models && nmodels > 0) {
+    cJSON *arr = cJSON_AddArrayToObject(entry, "models");
+    for (int i = 0; i < nmodels; i++)
+      if (models[i] && models[i][0])
+        cJSON_AddItemToArray(arr, cJSON_CreateString(models[i]));
+  }
+  cJSON_DeleteItemFromObjectCaseSensitive(providers, name);
+  cJSON_AddItemToObject(providers, name, entry);
+  const int rc = write_user_doc(doc, path, err, err_sz);
+  cJSON_Delete(doc);
+  pthread_mutex_unlock(&g_mu);
+  if (rc == 0)
+    cst_models_reload(); /* the provider is there from now on */
+  return rc;
+}
+
+int cst_models_user_drop_provider(const char *name, char *err, size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!valid_provider_name(name)) {
+    snprintf(err, err_sz, "not a provider name");
+    return -1;
+  }
+  char path[1100];
+  if (cst_models_user_path(path, sizeof(path)) != 0) {
+    snprintf(err, err_sz, "no config directory");
+    return -1;
+  }
+  FILE *probe = fopen(path, "rb");
+  if (!probe)
+    return 0; /* no user file: nothing of ours to drop */
+  fclose(probe);
+  pthread_mutex_lock(&g_mu);
+  cJSON *doc = read_user_doc(path, sizeof(path));
+  if (!doc) {
+    snprintf(err, err_sz, "%s: not a JSON object, left alone", path);
+    pthread_mutex_unlock(&g_mu);
+    return -1;
+  }
+  cJSON *providers = cJSON_GetObjectItemCaseSensitive(doc, "providers");
+  const int found = cJSON_IsObject(providers) &&
+                    cJSON_GetObjectItemCaseSensitive(providers, name) != NULL;
+  if (found)
+    cJSON_DeleteItemFromObjectCaseSensitive(providers, name);
+  const int rc = found ? write_user_doc(doc, path, err, err_sz) : 0;
+  cJSON_Delete(doc);
+  pthread_mutex_unlock(&g_mu);
+  if (rc == 0 && found)
+    cst_models_reload();
+  return rc == 0 ? found : -1;
 }
 
 static void load_default_locked(void) {

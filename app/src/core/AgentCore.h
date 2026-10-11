@@ -75,8 +75,29 @@ class AgentCore : public QObject {
 
   /* The presets: name, base, model (remembered, else the preset's), hasKey
    * and keyFrom ("saved", else the environment variable), keyEnv, source and
-   * current. Never a key: the engine keeps those out of the UI's reach. */
+   * current, custom (the user's own provider, kept in the engine's user
+   * model file). Never a key: the engine keeps those out of the UI's reach. */
   Q_INVOKABLE QVariantList providers() const;
+  /* A provider the engine's presets do not know: it goes into the user model
+   * file (<config>/cst-agent/models.json), which is where the registry keeps
+   * them, and the registry is reloaded, so the next providers() call lists
+   * it. `modelsCsv` is a comma-separated model list (may be empty).
+   * "" when it worked, else the reason. */
+  Q_INVOKABLE QString addProvider(const QString &name, const QString &base,
+                                  const QString &keyEnv,
+                                  const QString &defaultModel,
+                                  const QString &modelsCsv);
+  /* Drop a provider that came from that file (1 = it was there, 0 = it was
+   * not, -1 = with a reason). A preset of the same name stays. */
+  Q_INVOKABLE int removeProvider(const QString &name);
+  /* The generation parameters remembered for a provider (0 = not set, the
+   * field is not sent at all). */
+  Q_INVOKABLE QVariantMap genParams(const QString &provider) const;
+  /* Remember temperature / top-p / max tokens (0 = unset) for a provider and
+   * apply them to the engine when that provider is the live one.
+   * "" when it worked, else the reason. */
+  Q_INVOKABLE QString setGenParams(const QString &provider, double temperature,
+                                   double topP, int maxTokens);
   /* Model candidates for a provider: its own list, what was fetched into the
    * cache, and the remembered pick. No network. */
   Q_INVOKABLE QStringList modelChoices(const QString &provider) const;

@@ -73,6 +73,22 @@ const char *cst_provider_source(const cst_provider_t *p);
 /* The user file's path (it may not exist). */
 int cst_models_user_path(char *out, size_t out_sz);
 
+/* Add or replace a provider in the user file (layer 1 above) and reload the
+ * registry: this is how a provider the presets do not know becomes one.
+ * name is 1-31 characters of letters, digits, '.', '_' or '-'; api_base is
+ * required; key_env names the variable its key may come from; default_model
+ * and models[] are what the model picker offers (a fetched /models list still
+ * wins). An entry with a preset's name overrides that preset, everything else
+ * in the file (model rules) is kept. 0, or -1 with err filled. */
+int cst_models_user_set_provider(const char *name, const char *api_base,
+                                 const char *key_env,
+                                 const char *default_model,
+                                 const char *const *models, int nmodels,
+                                 char *err, size_t err_sz);
+/* Drop a provider from the user file (a preset of the same name stays).
+ * 1 = removed, 0 = it was not there, -1 with err. */
+int cst_models_user_drop_provider(const char *name, char *err, size_t err_sz);
+
 /* Drop everything and read the built-in data, the user file and the caches
  * again. Provider pointers stay valid but may name another provider. */
 void cst_models_reload(void);

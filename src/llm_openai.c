@@ -444,6 +444,15 @@ char *cst_llm_build_body(const cst_llm_request_t *req) {
     cJSON *so = cJSON_AddObjectToObject(root, "stream_options");
     cJSON_AddTrueToObject(so, "include_usage");
   }
+  /* The generation parameters the user set (Settings -> Advanced). A field
+   * that was not set is left out: an absent field is the provider's own
+   * default, which "temperature": 0 would not be. */
+  if (req->temperature > 0)
+    cJSON_AddNumberToObject(root, "temperature", req->temperature);
+  if (req->top_p > 0)
+    cJSON_AddNumberToObject(root, "top_p", req->top_p);
+  if (req->max_tokens > 0)
+    cJSON_AddNumberToObject(root, "max_tokens", req->max_tokens);
   cJSON *msgs = cJSON_AddArrayToObject(root, "messages");
   size_t tcap = wire_tool_cap(req);
   cJSON *prev_user = NULL; /* merge consecutive user messages */

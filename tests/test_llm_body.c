@@ -75,6 +75,40 @@ static void test_escaping(void) {
   cJSON_Delete(j);
 }
 
+/* Settings -> Advanced: the generation parameters go on the wire only when
+ * they were set. An absent field is the provider's own default, which
+ * "temperature": 0 would not be. */
+static void test_gen_params(void) {
+  cst_message_t m[1] = {msg(CST_ROLE_USER, "hi")};
+  cst_llm_request_t r;
+  memset(&r, 0, sizeof(r));
+  r.model = "test-model";
+  r.msgs = m;
+  r.nmsgs = 1;
+  r.temperature = 0.2;
+  r.top_p = 0.9;
+  r.max_tokens = 4096;
+  char *body = cst_llm_build_body(&r);
+  EXPECT(body != NULL, "body with parameters");
+  cJSON *j = body ? cJSON_Parse(body) : NULL;
+  free(body);
+  const cJSON *t = cJSON_GetObjectItemCaseSensitive(j, "temperature");
+  const cJSON *p = cJSON_GetObjectItemCaseSensitive(j, "top_p");
+  const cJSON *mt = cJSON_GetObjectItemCaseSensitive(j, "max_tokens");
+  EXPECT(cJSON_IsNumber(t) && t->valuedouble > 0.19 && t->valuedouble < 0.21,
+         "temperature is sent as a number");
+  EXPECT(cJSON_IsNumber(p) && cJSON_IsNumber(mt) && mt->valueint == 4096,
+         "top_p and max_tokens are sent");
+  cJSON_Delete(j);
+  /* unset: none of the three is in the body at all */
+  cJSON *plain = build(m, 1, 0, 0);
+  EXPECT(!cJSON_GetObjectItemCaseSensitive(plain, "temperature") &&
+             !cJSON_GetObjectItemCaseSensitive(plain, "top_p") &&
+             !cJSON_GetObjectItemCaseSensitive(plain, "max_tokens"),
+         "an unset parameter is not sent at all");
+  cJSON_Delete(plain);
+}
+
 static void test_invalid_utf8(void) {
   const char text[] = "ok \xff\xfe bad \xe4\xb8 trunc";
   cst_message_t m[1] = {msg(CST_ROLE_USER, text)};
@@ -526,6 +560,7 @@ int main(void) {
   test_reasoning_and_prefix();
   test_cache_hints();
   test_tools_snapshot();
+  test_gen_params();
   test_escaping();
   test_invalid_utf8();
   test_tool_calls_and_null_content();

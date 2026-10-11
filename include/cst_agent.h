@@ -89,6 +89,13 @@ typedef struct {
   cst_protocol_t protocol;
   int max_steps;        /* model calls per user turn */
   size_t tool_out_cap;  /* bytes of one tool output sent to the model */
+  /* What the model is asked to do (Chat Completions fields). 0 = the field
+   * is not sent at all and the provider's own default stands; that is what a
+   * config that was not told otherwise has, so a CLI run is unchanged.
+   * temperature and top_p are doubles, max_tokens the completion cap. */
+  double temperature;
+  double top_p;
+  int max_tokens;
   int headless;
   int confirm_shell;  /* confirm run_shell */
   int confirm_write;  /* confirm file-changing tools */
@@ -271,6 +278,9 @@ typedef struct {
   const char *cache_ttl; /* cache_control ttl (CST_CACHE_ANTHROPIC); NULL = 5m */
   int images_off; /* the model does not take images: send a note instead */
   size_t tool_out_cap;  /* wire cap for role=tool content; 0 = default */
+  double temperature;   /* 0 = not sent */
+  double top_p;         /* 0 = not sent */
+  int max_tokens;       /* 0 = not sent */
   const char *session_path; /* where stored images live; NULL = none */
   volatile int *cancel_flag; /* non-zero → abort (error "cancelled") */
   volatile int *stop_flag;   /* non-zero → stop reading, not an error */
@@ -422,6 +432,16 @@ int cst_creds_prompt_console(const char *provider, char *out, size_t out_sz);
  * <config>/settings.json. */
 #define CST_SETTINGS_MAX_MODELS 16
 #define CST_SETTINGS_MAX_TRUSTED 32
+#define CST_SETTINGS_MAX_PARAMS 16
+/* Generation parameters remembered per provider ("params" in settings.json):
+ * what the user set for that provider's models. 0 = not set, the field is
+ * not sent. */
+typedef struct {
+  char provider[32];
+  double temperature;
+  double top_p;
+  int max_tokens;
+} cst_gen_params_t;
 typedef struct {
   char provider[32];
   char effort[16];
@@ -436,10 +456,18 @@ typedef struct {
     char provider[32];
     char model[128];
   } models[CST_SETTINGS_MAX_MODELS];
+  int nparams;
+  cst_gen_params_t params[CST_SETTINGS_MAX_PARAMS];
 } cst_settings_t;
 int cst_settings_load(cst_settings_t *s);
 int cst_settings_save(const cst_settings_t *s);
 const char *cst_settings_model(const cst_settings_t *s, const char *provider);
+/* The remembered parameters of a provider, or NULL when it has none. */
+const cst_gen_params_t *cst_settings_params(const cst_settings_t *s,
+                                            const char *provider);
+/* Remember parameters for a provider; all-zero (or NULL) forgets them. */
+int cst_settings_remember_params(const char *provider,
+                                 const cst_gen_params_t *p);
 /* Record cfg's provider, model, effort and mode as the last used ones. */
 int cst_settings_remember(const cst_agent_config_t *cfg);
 /* Record an approval mode the user picked (CST_APPROVAL_*). */

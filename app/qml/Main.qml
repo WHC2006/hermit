@@ -180,8 +180,11 @@ ApplicationWindow {
         settings.open()
     }
 
-    function applySettings(provider, model, key) {
-        const err = agent.useProvider(provider, model, key)
+    function applySettings(provider, model, key, temperature, topP, maxTokens) {
+        /* The parameters are stored first: useProvider() then picks up what
+         * was remembered for whichever provider it ends on. */
+        const perr = agent.setGenParams(provider, temperature, topP, maxTokens)
+        const err = perr.length ? perr : agent.useProvider(provider, model, key)
         settings.note = err.length ? err
                                    : "using " + agent.provider + " / " + agent.model
         settings.choices = agent.modelChoices(provider)
@@ -470,8 +473,8 @@ ApplicationWindow {
 
     SettingsDialog {
         id: settings
-        onApplyRequested: function (provider, model, key) {
-            win.applySettings(provider, model, key)
+        onApplyRequested: function (provider, model, key, temperature, topP, maxTokens) {
+            win.applySettings(provider, model, key, temperature, topP, maxTokens)
         }
     }
 

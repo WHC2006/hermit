@@ -1850,6 +1850,9 @@ static void fill_request(cst_agent_t *a, cst_llm_request_t *req,
   req->session_path = cst_session_path(a->session);
   req->cancel_flag = &a->cancel;
   req->tool_out_cap = a->cfg.tool_out_cap;
+  req->temperature = a->cfg.temperature;
+  req->top_p = a->cfg.top_p;
+  req->max_tokens = a->cfg.max_tokens;
   if (cst_protocol_is_native(proto)) {
     req->enable_tools = 1;
     req->tool_cfg = &a->cfg;
@@ -2538,6 +2541,24 @@ cst_agent_t *cst_agent_create(const cst_agent_config_t *cfg) {
     a->cfg.max_steps = CST_DEFAULT_MAX_STEPS;
   if (a->cfg.tool_out_cap == 0)
     a->cfg.tool_out_cap = CST_DEFAULT_TOOL_OUT_CAP;
+  /* The generation parameters the user saved for this provider (Settings ->
+   * Advanced in the app, "params" in settings.json). They are read here so
+   * that the CLI and the TUI send what the GUI was set to; a caller that
+   * named one explicitly wins. */
+  {
+    cst_settings_t st;
+    if (cst_settings_load(&st) == 0) {
+      const cst_gen_params_t *g = cst_settings_params(&st, a->cfg.provider);
+      if (g) {
+        if (a->cfg.temperature <= 0)
+          a->cfg.temperature = g->temperature;
+        if (a->cfg.top_p <= 0)
+          a->cfg.top_p = g->top_p;
+        if (a->cfg.max_tokens <= 0)
+          a->cfg.max_tokens = g->max_tokens;
+      }
+    }
+  }
   a->session = cst_session_open(cfg->session_path[0] ? cfg->session_path
                                                      : "session.jsonl");
   if (!a->session) {
