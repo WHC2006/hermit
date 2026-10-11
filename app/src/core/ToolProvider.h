@@ -54,6 +54,20 @@ int platformRegisterMac(AgentCore *core);
 int platformRegisterWindows(AgentCore *core);
 int platformRegisterAndroid(AgentCore *core);
 
+/* Hand a file of the session's store to the system: a phone opens it with
+ * ACTION_VIEW through the app's FileProvider, a desktop gives it to whatever
+ * the desktop uses. `title` is the name a person knows the file by (the
+ * stored copy is named by its id, which means nothing outside), used for the
+ * status line. Both return "" on success and a reason to show the user
+ * otherwise; *status (optional) gets the line to put in the header.
+ * CST_APP_NO_OPEN=1 makes both do nothing (--uitest drives the window without
+ * opening anything for real). */
+QString openLocalFile(const QString &path, const QString &title, QString *status);
+/* The same file through the share sheet where there is one (Android); a
+ * desktop has no share sheet, so the path goes to the clipboard. */
+QString shareLocalFile(const QString &path, const QString &title,
+                       QString *status);
+
 }  // namespace app
 
 #endif /* CST_APP_TOOLPROVIDER_H */

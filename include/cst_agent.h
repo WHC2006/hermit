@@ -61,6 +61,10 @@ typedef struct {
   int pages;        /* PDF page count, 0 for anything else */
   char detail[8];   /* auto | low | high (wire hint, "" = auto) */
   char origin[32];  /* user | view_image | mcp (for display only) */
+  /* A delivered file (deliver_file): the front end shows it as a card the
+   * person can open or share, and no request ever carries it. The stored copy
+   * is the file as it was, not a text reduction -- see cst_attach.h. */
+  int for_user;
 } cst_attachment_t;
 
 typedef struct {

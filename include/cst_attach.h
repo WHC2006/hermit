@@ -23,6 +23,10 @@ extern "C" {
 #define CST_ATTACH_MAX_COUNT 8                  /* per message */
 /* Text stored and inlined per document (a PDF also caps its text here). */
 #define CST_ATTACH_TEXT_MAX (4 * 1024 * 1024)
+/* A delivered file (deliver_file) is the opposite of an attachment: it is
+ * handed to the person, not to the model, so any bytes are allowed up to this
+ * size, the extension names the type, and no request ever shows it. */
+#define CST_ARTIFACT_MAX_BYTES (64 * 1024 * 1024)
 
 /* Images go on the wire as image parts; everything else is inlined as text. */
 int cst_attach_is_image(const cst_attachment_t *a);
@@ -55,6 +59,14 @@ cst_attachment_t *cst_attach_import_file(const char *session_path,
 cst_attachment_t *cst_attach_import_bytes(const char *session_path,
                                           const char *name, const char *data,
                                           size_t n, char *err, size_t err_sz);
+/* Copy src_path into the session's store as a finished file for the user:
+ * any bytes up to CST_ARTIFACT_MAX_BYTES, mime from the name's extension, and
+ * `for_user` set so it stays out of every request. title (optional) is the
+ * display name, the source's file name the default. */
+cst_attachment_t *cst_attach_import_artifact(const char *session_path,
+                                             const char *src_path,
+                                             const char *title, char *err,
+                                             size_t err_sz);
 
 /* Validate and read back a stored payload, or NULL when it is gone. */
 char *cst_attach_read(const char *session_path, const cst_attachment_t *a,

@@ -16,6 +16,7 @@
 
 #include <cstdlib>
 
+#include "ToolProvider.h" /* openLocalFile / shareLocalFile */
 #include "cst_agent.h"
 #include "cst_attach.h"
 #include "cst_models.h"
@@ -112,6 +113,22 @@ bool AgentCore::open(const QString &workspace, const QString &provider,
       if (m && m[0])
         snprintf(m_cfg.model, sizeof(m_cfg.model), "%s", m);
     }
+  }
+  /* The window is started without --api-key, and the engine's config never
+   * resolves credentials on its own: without this the key the user saved for
+   * the provider would be in the file but not in the turn, and every start
+   * would ask for it again. Same order as the CLI (main.c): a key passed to
+   * open() > the saved one > the provider's env var > CST_API_KEY. */
+  if (m_cfg.api_key[0] == 0 && m_cfg.provider[0]) {
+    char key[512] = "";
+    if (cst_creds_resolve(m_cfg.provider, key, sizeof(key), nullptr) != 0) {
+      const char *env = getenv("CST_API_KEY");
+      if (env && env[0])
+        snprintf(key, sizeof(key), "%s", env);
+    }
+    if (key[0])
+      snprintf(m_cfg.api_key, sizeof(m_cfg.api_key), "%s", key);
+    memset(key, 0, sizeof(key)); /* never let it outlive the call */
   }
   /* Sessions live in the workspace's store -- the same files the CLI and the
    * WebUI use. Without this the engine would open session.jsonl in the
@@ -334,26 +351,79 @@ QString field(const char *s) {
   return out;
 }
 
-/* The images of one message or tool result, one line per picture:
+/* The files of one message or tool result, one line each:
  *
- *   <stored name>|<name>|<origin>|<w>x<h>
+ *   <kind>|<stored name>|<name>|<origin>|<mime>|<bytes>|<w>x<h>
  *
- * A list role is not an option: a ListModel keeps what fits in a QVariant of
- * a simple type -- a list reads back as undefined there, and setProperty drops
- * the role -- so the rows carry this text and ImageStrip.qml decodes it. A
- * document (PDF, text) is not a picture and stays out of it. */
-QString imagesText(const cst_attachment_t *list, int n) {
+ * kind is "img" for a picture (a thumbnail the view can show) or "file" for a
+ * file the agent delivered (a card with open and share). A list role is not an
+ * option: a ListModel keeps what fits in a QVariant of a simple type -- a list
+ * reads back as undefined there, and setProperty drops the role -- so the rows
+ * carry this text and ImageStrip.qml decodes it. A document the user attached
+ * (PDF, text) is named in the message text and stays out of it, and so does
+ * anything older sessions wrote. */
+QString filesText(const cst_attachment_t *list, int n) {
   QStringList lines;
   for (int i = 0; list && i < n; i++) {
     const cst_attachment_t *a = &list[i];
-    if (!cst_attach_is_image(a))
+    const bool img = cst_attach_is_image(a) != 0;
+    if (!img && !a->for_user)
       continue;
-    lines << QStringLiteral("%1|%2|%3|%4x%5")
-                 .arg(field(a->rel), field(a->name), field(a->origin))
-                 .arg(a->width)
-                 .arg(a->height);
+    QString line = QStringLiteral("%1|%2|%3|%4|%5|%6|%7x%8");
+    line = line.arg(img ? QStringLiteral("img") : QStringLiteral("file"));
+    line = line.arg(field(a->rel));
+    line = line.arg(field(a->name));
+    line = line.arg(field(a->origin));
+    line = line.arg(field(a->mime));
+    line = line.arg(a->bytes);
+    line = line.arg(a->width);
+    line = line.arg(a->height);
+    lines << line;
   }
   return lines.join(QLatin1Char('\n'));
+}
+
+/* A stored file of this session, named the way a file card names it: its full
+ * path, or empty when the name is not one this session's store owns. A card
+ * hands back a name it got from the engine (filesText), so a name no message
+ * carries is not a file of this session at all -- never open it. `title`, when
+ * asked for, gets the display name the person knows the file by. */
+QString artifactPathOf(cst_agent_t *agent, const QString &rel, QString *title) {
+  if (title)
+    title->clear();
+  if (!agent)
+    return QString();
+  const QByteArray r = rel.trimmed().toUtf8();
+  if (r.isEmpty() || !cst_attach_rel_ok(r.constData()))
+    return QString();
+  cst_session_t *s = cst_agent_session(agent);
+  if (!s)
+    return QString();
+  bool mine = false;
+  cst_session_lock(s);
+  const int n = cst_session_count(s);
+  for (int i = 0; !mine && i < n; i++) {
+    const cst_message_t *m = cst_session_get(s, i);
+    for (int a = 0; m && a < m->nattach; a++) {
+      if (strcmp(m->attach[a].rel, r.constData()) != 0)
+        continue;
+      mine = true;
+      if (title)
+        *title = utf8(m->attach[a].name);
+      break;
+    }
+  }
+  cst_session_unlock(s);
+  if (!mine)
+    return QString();
+  cst_attachment_t a;
+  memset(&a, 0, sizeof(a));
+  snprintf(a.rel, sizeof(a.rel), "%s", r.constData());
+  const char *session = cst_agent_session_path(agent);
+  char full[4096] = "";
+  if (!session || cst_attach_full_path(session, &a, full, sizeof(full)) != 0)
+    return QString();
+  return utf8(full);
 }
 
 /* The open tool row this result belongs to, -1 when none. Rows are paired by
@@ -407,6 +477,38 @@ QString AgentCore::attachmentDir() const {
   return utf8(dir);
 }
 
+/* A file card's "open": the file goes to whatever the system uses for its
+ * type (Android ACTION_VIEW through the FileProvider, a desktop's own
+ * application). "" when it went through. */
+QString AgentCore::openArtifact(const QString &rel) {
+  QString title;
+  const QString path = artifactPathOf(m_agent, rel, &title);
+  if (path.isEmpty())
+    return QStringLiteral("no such file in this session: %1").arg(rel);
+  QString status;
+  const QString err = app::openLocalFile(path, title, &status);
+  if (!err.isEmpty())
+    return err;
+  if (!status.isEmpty())
+    emit statusChanged(status);
+  return QString();
+}
+
+/* The same through the share sheet (a phone) or the clipboard (a desktop). */
+QString AgentCore::shareArtifact(const QString &rel) {
+  QString title;
+  const QString path = artifactPathOf(m_agent, rel, &title);
+  if (path.isEmpty())
+    return QStringLiteral("no such file in this session: %1").arg(rel);
+  QString status;
+  const QString err = app::shareLocalFile(path, title, &status);
+  if (!err.isEmpty())
+    return err;
+  if (!status.isEmpty())
+    emit statusChanged(status);
+  return QString();
+}
+
 QVariantList AgentCore::sessions() const {
   QVariantList out;
   if (m_workspace.isEmpty())
@@ -457,14 +559,14 @@ QVariantList AgentCore::history() const {
         r["name"] = name;
         r["callId"] = callId;
         r["output"] = utf8(m->content);
-        r["images"] = imagesText(m->attach, m->nattach);
+        r["images"] = filesText(m->attach, m->nattach);
         r["state"] = "done";
         r["complete"] = true;
         rows.append(r);
       } else {
         QVariantMap r = rows.at(at).toMap();
         r["output"] = utf8(m->content);
-        r["images"] = imagesText(m->attach, m->nattach);
+        r["images"] = filesText(m->attach, m->nattach);
         r["state"] = "done";
         r["complete"] = true;
         rows[at] = r;
@@ -490,7 +592,7 @@ QVariantList AgentCore::history() const {
       if (!names.isEmpty())
         text += QStringLiteral("\n\n[attached: %1]").arg(names.join(", "));
       r["text"] = text;
-      r["images"] = imagesText(m->attach, m->nattach);
+      r["images"] = filesText(m->attach, m->nattach);
       r["complete"] = true;
       rows.append(r);
       continue;
@@ -1027,7 +1129,7 @@ void AgentCore::hookToolResult(const ctl_tool_call_t *call, const char *out,
 void AgentCore::hookToolImages(const ctl_tool_call_t *call,
                                const cst_attachment_t *list, int n, void *ud) {
   AgentCore *self = static_cast<AgentCore *>(ud);
-  const QString images = imagesText(list, n);
+  const QString images = filesText(list, n);
   if (images.isEmpty())
     return; /* a call that made no picture needs no signal */
   const QString id = QString::fromUtf8(call && call->id ? call->id : "");

@@ -280,26 +280,18 @@ static int write_line(FILE *fp, const cst_message_t *msg) {
       cJSON_Delete(mo);
   }
   if (msg->attach && msg->nattach > 0) {
-    cJSON *arr = cJSON_CreateArray();
-    for (int i = 0; i < msg->nattach; i++) {
-      const cst_attachment_t *a = &msg->attach[i];
-      cJSON *it = cJSON_CreateObject();
-      cJSON_AddStringToObject(it, "id", a->id);
-      cJSON_AddStringToObject(it, "name", a->name);
-      cJSON_AddStringToObject(it, "mime", a->mime);
-      cJSON_AddStringToObject(it, "rel", a->rel);
-      cJSON_AddNumberToObject(it, "bytes", (double)a->bytes);
-      if (a->width > 0 && a->height > 0) {
-        cJSON_AddNumberToObject(it, "width", a->width);
-        cJSON_AddNumberToObject(it, "height", a->height);
-      }
-      if (a->detail[0])
-        cJSON_AddStringToObject(it, "detail", a->detail);
-      if (a->origin[0])
-        cJSON_AddStringToObject(it, "origin", a->origin);
-      cJSON_AddItemToArray(arr, it);
+    /* One writer for every attachment (cst_attachments_to_json): a field it
+     * carries must not have to be remembered here too -- forgetting
+     * `for_user` would put a delivered file back in front of the model. */
+    char *json = cst_attachments_to_json(msg->attach, msg->nattach);
+    if (json) {
+      cJSON *arr = cJSON_Parse(json);
+      free(json);
+      if (cJSON_IsArray(arr))
+        cJSON_AddItemToObject(o, "attachments", arr);
+      else
+        cJSON_Delete(arr);
     }
-    cJSON_AddItemToObject(o, "attachments", arr);
   }
   char *txt = cJSON_PrintUnformatted(o);
   cJSON_Delete(o);

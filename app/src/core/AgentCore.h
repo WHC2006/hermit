@@ -139,6 +139,13 @@ class AgentCore : public QObject {
    * image://cstattach/ serves (SessionImages.cpp). "" until the engine is
    * open. It follows the session. */
   Q_INVOKABLE QString attachmentDir() const;
+  /* A file card's two buttons: the stored file goes to the system -- a phone
+   * opens it with ACTION_VIEW or hands it to the share sheet, a desktop gives
+   * it to its own application or to the clipboard. "" when it went through
+   * (the header gets the line from statusChanged), else what to say. The name
+   * is the stored one the card carries; anything else is refused. */
+  Q_INVOKABLE QString openArtifact(const QString &rel);
+  Q_INVOKABLE QString shareArtifact(const QString &rel);
   /* 1 the model is shown images, 0 it is not (they go as notes), -1 unknown. */
   Q_INVOKABLE int seesImages() const;
 

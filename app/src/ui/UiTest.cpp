@@ -45,16 +45,18 @@ void check(bool ok, const QString &what) {
     g_fail++;
 }
 
-QQuickItem *byName(QQuickItem *root, const QString &name) {
+/* Every item with this objectName in the visual tree. A view that has just
+ * been replayed can still hold the delegates it is about to drop, so a name
+ * can match more than one item for a moment. */
+void collectNamed(QQuickItem *root, const QString &name,
+                  QList<QQuickItem *> *out) {
   if (!root)
-    return nullptr;
+    return;
   if (root->objectName() == name)
-    return root;
+    out->append(root);
   const QList<QQuickItem *> kids = root->childItems();
   for (QQuickItem *c : kids)
-    if (QQuickItem *hit = byName(c, name))
-      return hit;
-  return nullptr;
+    collectNamed(c, name, out);
 }
 
 int countNamed(QQuickItem *root, const QString &prefix) {
@@ -71,9 +73,16 @@ int countNamed(QQuickItem *root, const QString &prefix) {
  * controls); a view's delegates can be owned by the model instead, so the
  * visual tree -- what a finger can actually reach -- is walked as well. */
 QQuickItem *item(QQuickWindow *win, const QString &name) {
+  QList<QQuickItem *> hits;
+  collectNamed(win->contentItem(), name, &hits);
+  /* What a finger can reach is the one the test means: a delegate on its way
+   * out is still in the tree but invisible. */
+  for (QQuickItem *it : hits)
+    if (it->isVisible())
+      return it;
   if (QQuickItem *it = win->findChild<QQuickItem *>(name))
     return it;
-  return byName(win->contentItem(), name);
+  return hits.isEmpty() ? nullptr : hits.first();
 }
 
 /* The centre of an item, in window coordinates. */
@@ -156,6 +165,33 @@ QString writeFixtureSession(const QString &ws, const QString &id) {
   snprintf(m.tool_call_id, sizeof(m.tool_call_id), "%s", "call_1");
   snprintf(m.tool_name, sizeof(m.tool_name), "%s", "read_file");
   cst_session_append(s, &m);
+  /* A delivered file (deliver_file): the copy the agent hands to the person,
+   * marked for_user -- the row a file card is drawn from. */
+  memset(&m, 0, sizeof(m));
+  m.role = CST_ROLE_ASSISTANT;
+  m.tool_calls_json = strdup(
+      "[{\"id\":\"call_2\",\"type\":\"function\",\"function\":"
+      "{\"name\":\"deliver_file\",\"arguments\":\"{\\\"path\\\":"
+      "\\\"report.md\\\"}\"}}]");
+  cst_session_append(s, &m);
+  memset(&m, 0, sizeof(m));
+  {
+    const QString src = ws + QStringLiteral("/report.md");
+    QFile rf(src);
+    if (rf.open(QIODevice::WriteOnly))
+      rf.write("# report\n");
+    rf.close();
+    char aerr[256] = "";
+    m.attach = cst_attach_import_artifact(path, src.toUtf8().constData(), NULL,
+                                          aerr, sizeof(aerr));
+    m.nattach = m.attach ? 1 : 0;
+  }
+  m.role = CST_ROLE_TOOL;
+  m.content = strdup("delivered report.md\n");
+  snprintf(m.tool_call_id, sizeof(m.tool_call_id), "%s", "call_2");
+  snprintf(m.tool_name, sizeof(m.tool_name), "%s", "deliver_file");
+  cst_session_append(s, &m);
+  cst_attachments_free(m.attach, m.nattach);
   memset(&m, 0, sizeof(m));
   m.role = CST_ROLE_ASSISTANT;
   m.reasoning = strdup("checked the file");
@@ -200,6 +236,9 @@ int runUiTest(AgentCore &core, const QString &size) {
    * session of the store (cst_agent_open()), so the window is created with a
    * transcript already in the engine. Put one there before the QML loads,
    * which is exactly what a restart looks like. */
+  /* A file card hands its file to the system: in a test run nothing may open
+   * for real, and the platform layer itself honours this (see ToolProvider.h). */
+  qputenv("CST_APP_NO_OPEN", "1");
   const QString resumed =
       writeFixtureSession(core.workspace(), QStringLiteral("20260101-115959-on"));
   check(!resumed.isEmpty() && core.switchSession(resumed),
@@ -232,7 +271,7 @@ int runUiTest(AgentCore &core, const QString &size) {
   {
     QQuickItem *tr = item(win, QStringLiteral("transcript"));
     const int rows = tr ? tr->property("count").toInt() : -1;
-    check(rows == 5,
+    check(rows == 6,
           QStringLiteral("the open session is on screen at startup (%1 rows)")
               .arg(rows));
   }
@@ -304,11 +343,12 @@ int runUiTest(AgentCore &core, const QString &size) {
   check(core.sessions().size() >= 2,
         QStringLiteral("the store lists it next to the open one"));
 
-  /* the fixture is: user, agent + call, result, thought, agent */
+  /* the fixture is: user, agent + call, result, agent + call, delivered
+   * file, thought, agent */
   clickMouse(win, QStringLiteral("sessionRow:") + fixture);
   check(core.sessionId() == fixture,
         QStringLiteral("a click on a row switches the engine"));
-  check(list && list->property("count").toInt() == 5,
+  check(list && list->property("count").toInt() == 6,
         QStringLiteral("the reopened transcript is replayed into the view"));
   {
     bool toolOk = false;
@@ -322,6 +362,58 @@ int runUiTest(AgentCore &core, const QString &size) {
                      QLatin1String("hello\n");
     }
     check(toolOk, QStringLiteral("a tool result is paired with its call"));
+  }
+
+  /* --- a delivered file: a card with open and share --------------------- */
+  {
+    /* The view is re-laid out off the click; give it the frame it needs. */
+    QTest::qWait(150);
+    const int cards =
+        countNamed(win->contentItem(), QStringLiteral("fileCard"));
+    check(cards == 1,
+          QStringLiteral("a delivered file is a card in the tool row (%1)")
+              .arg(cards));
+    check(item(win, QStringLiteral("fileOpen0")) != nullptr &&
+              item(win, QStringLiteral("fileShare0")) != nullptr,
+          QStringLiteral("the card carries open and share"));
+    win->setProperty("statusText", QString());
+    clickMouse(win, QStringLiteral("fileOpen0"));
+    const QString opened = win->property("statusText").toString();
+    check(opened.startsWith(QLatin1String("opened ")),
+          QStringLiteral("Open hands the file to the system (%1)").arg(opened));
+    clickMouse(win, QStringLiteral("fileShare0"));
+    const QString shared = win->property("statusText").toString();
+    check(shared.contains(QLatin1String("report.md")),
+          QStringLiteral("Share names the file (%1)").arg(shared));
+    const QString refused =
+        core.openArtifact(QStringLiteral("art-not-one-of-ours.md"));
+    check(refused.contains(QLatin1String("no such file")),
+          QStringLiteral("a name this session does not own is refused (%1)")
+              .arg(refused));
+    /* And the card says it: a tap that cannot work must not look dead. */
+    QQuickItem *strip = nullptr;
+    {
+      QList<QQuickItem *> hits;
+      collectNamed(win->contentItem(), QStringLiteral("imageStrip"), &hits);
+      for (QQuickItem *it : hits)
+        if (it->isVisible())
+          strip = it;
+    }
+    bool called = false;
+    if (strip)
+      called = QMetaObject::invokeMethod(
+          strip, "openFile",
+          Q_ARG(QVariant, QStringLiteral("art-not-one-of-ours.md")));
+    const QVariant err = strip ? strip->property("errorText") : QVariant();
+    check(called && err.toString().contains(QLatin1String("no such file")),
+          QStringLiteral("the card shows why it could not open it (%1)")
+              .arg(err.toString()));
+    QTest::qWait(150);
+    QQuickItem *errText = item(win, QStringLiteral("fileError"));
+    check(errText && errText->isVisible() &&
+              errText->property("text").toString().contains(
+                  QLatin1String("no such file")),
+          QStringLiteral("and the line is where the card is"));
   }
 
   /* new sessions: the engine moves, the view empties, the store grows */
@@ -345,10 +437,11 @@ int runUiTest(AgentCore &core, const QString &size) {
   check(core.sessionId() == second,
         QStringLiteral("deleting another session leaves the open one alone"));
 
-  /* and back to the fixture, which still has its five rows */
+  /* and back to the fixture, which still has its six rows */
   QTest::qWait(150);
   clickMouse(win, QStringLiteral("sessionRow:") + fixture);
-  check(core.sessionId() == fixture && list && list->property("count").toInt() == 5,
+  check(core.sessionId() == fixture && list &&
+            list->property("count").toInt() == 6,
         QStringLiteral("switching back replays it again"));
   {
     bool promptImage = false;
@@ -701,6 +794,41 @@ int runUiTest(AgentCore &core, const QString &size) {
               thumbsBefore,
           QStringLiteral("its thumbnail is in the card"));
     maybeShot(win, QStringLiteral("-toolimage"));
+  }
+
+  /* --- the order the engine uses on a live turn: the result first, the
+   * files after it (a card is complete by then, which used to lose them) --- */
+  {
+    const int before = list->property("count").toInt();
+    const int cardsBefore =
+        countNamed(win->contentItem(), QStringLiteral("fileCard"));
+    event4("engineToolEvent", QStringLiteral("open"),
+           QStringLiteral("call-file"), QStringLiteral("deliver_file"),
+           QStringLiteral("{\"path\":\"report.md\"}"));
+    event4("engineToolEvent", QStringLiteral("done"),
+           QStringLiteral("call-file"), QStringLiteral("deliver_file"),
+           QStringLiteral("exit=0 bytes=120"));
+    event4("engineToolResult", QStringLiteral("call-file"),
+           QStringLiteral("deliver_file"), QVariant(0),
+           QStringLiteral("delivered report.md (text/markdown, 120 B)"));
+    const QString files =
+        QStringLiteral("file|art-0123456789abcdef.md|report.md|tool|"
+                       "text/markdown|120|0x0");
+    check(QMetaObject::invokeMethod(win, "engineToolImages",
+                                    Q_ARG(QVariant, QStringLiteral("call-file")),
+                                    Q_ARG(QVariant, files)),
+          QStringLiteral("the files a tool delivered reach the view"));
+    QTest::qWait(150);
+    const QVariantMap card = rowAt(before);
+    check(card.value(QStringLiteral("images"))
+              .toString()
+              .contains(QLatin1String("art-0123456789abcdef.md")),
+          QStringLiteral("a card that is already complete still takes them"));
+    check(countNamed(win->contentItem(), QStringLiteral("fileCard")) >
+              cardsBefore,
+          QStringLiteral("so the delivered file is on the card (%1 -> %2)")
+              .arg(cardsBefore)
+              .arg(countNamed(win->contentItem(), QStringLiteral("fileCard"))));
   }
 
   /* --- a narrow window: dock -> drawer, and the button opens it --- */

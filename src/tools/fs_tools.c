@@ -291,6 +291,56 @@ int cst_tool_view_image(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   return rc;
 }
 
+/* --- deliver_file -------------------------------------------------------- */
+
+/* The file IS the answer: copy it into the session store and hand it to the
+ * person as a card the front end can open or share. It is marked for_user, so
+ * the model never sees the copy again -- the result line has to say what was
+ * delivered. */
+int cst_tool_deliver_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                          cst_tool_result_t *r) {
+  const char *path = tool_arg(c, "path");
+  if (!path || !path[0])
+    return tool_set_result(r, "error: missing path", 1);
+  const char *session = ctx->agent ? cst_agent_session_path(ctx->agent) : NULL;
+  if (!session || !session[0])
+    return tool_set_result(r, "error: no session to store the file in", 1);
+  char full[OS_PATH_MAX];
+  if (resolve(ctx, path, full, sizeof(full)) != 0)
+    return tool_set_resultf(r, 1,
+                            "error: path outside workspace or missing parent: "
+                            "%.200s",
+                            path);
+  if (is_dir(full))
+    return tool_set_resultf(r, 1, "error: %.200s is a directory", path);
+
+  char err[256];
+  cst_attachment_t *a =
+      cst_attach_import_artifact(session, full, tool_arg(c, "title"), err,
+                                 sizeof(err));
+  if (!a)
+    return tool_set_resultf(r, 1, "error: cannot deliver %.200s: %.200s", path,
+                            err);
+  char human[32];
+  if (a->bytes >= 1024 * 1024)
+    snprintf(human, sizeof(human), "%.1f MB",
+             (double)a->bytes / (1024.0 * 1024.0));
+  else if (a->bytes >= 1024)
+    snprintf(human, sizeof(human), "%.0f KB", (double)a->bytes / 1024.0);
+  else
+    snprintf(human, sizeof(human), "%lld B", a->bytes);
+  cst_buf_t out = {0};
+  cst_buf_printf(&out, "delivered %.120s (%s, %s)\n", a->name, a->mime, human);
+  cst_buf_puts(&out,
+               "(the user sees it as a file card they can open or share; "
+               "you will not be shown its bytes again)\n");
+  /* After tool_take_buf: it clears the result, and view_image does the same. */
+  int rc = tool_take_buf(r, &out, 0);
+  r->attach = a; /* one entry; freed as a block by cst_tool_result_free */
+  r->nattach = 1;
+  return rc;
+}
+
 /* --- edit_file ----------------------------------------------------------- */
 
 static size_t count_occ(const char *hay, size_t hn, const char *needle,

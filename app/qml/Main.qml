@@ -566,11 +566,26 @@ ApplicationWindow {
         }
     }
 
-    /* Images a tool produced, on the card of the call that made them. */
+    /* Files a tool produced, on the card of the call that made them. The
+     * engine reports the result first and the files after it, so the card is
+     * normally already complete by the time they arrive -- findTool() only
+     * looks at cards still running, which is why this looks for the call id
+     * itself (and falls back to findTool for a call that has no id). */
     function engineToolImages(callId, images) {
         if (!images.length)
             return
-        const i = win.findTool(callId, "")
+        let i = -1
+        if (callId.length) {
+            for (let k = transcript.count - 1; k >= 0; k--) {
+                const r = transcript.get(k)
+                if (r.kind === "tool" && r.callId === callId) {
+                    i = k
+                    break
+                }
+            }
+        } else {
+            i = win.findTool("", "")
+        }
         if (i >= 0)
             transcript.setProperty(i, "images", images)
     }

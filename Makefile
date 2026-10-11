@@ -140,6 +140,7 @@ TESTS = \
 	tests/test_apply_patch \
 	tests/test_session_roundtrip \
 	tests/test_attach \
+	tests/test_artifacts \
 	tests/test_pdf_text \
 	tests/test_shell \
 	tests/test_diff \

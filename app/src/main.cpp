@@ -10,6 +10,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -19,6 +20,11 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QUrl>
+
+#if defined(Q_OS_ANDROID)
+#include <QJniObject>
+#include <QtCore/private/qandroidextras_p.h>
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -50,13 +56,41 @@ namespace {
 int runSelftest() {
   QTextStream out(stdout);
   int bad = 0;
-  QTemporaryDir tmp;
-  if (!tmp.isValid()) {
+  QTemporaryDir tmp, cfg;
+  if (!tmp.isValid() || !cfg.isValid()) {
     out << "selftest: cannot create a scratch dir\n";
     return 1;
   }
+  /* The window passes no --api-key, so the key the user saved for the provider
+   * has to come back from <config>/cst-agent/credentials -- the file the
+   * settings dialog writes. Planted in a scratch config dir, never in the
+   * real one. */
+  const QString cfgdir = cfg.path() + QStringLiteral("/cst-agent");
+  QDir().mkpath(cfgdir);
+  QFile creds(cfgdir + QStringLiteral("/credentials"));
+  if (!creds.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+      creds.write("deepseek.api_key=selftest-saved\n") < 0) {
+    out << "selftest: cannot write a scratch credentials file\n";
+    return 1;
+  }
+  creds.close();
+  qputenv("XDG_CONFIG_HOME", cfg.path().toUtf8());
+
   AgentCore core;
   QString err;
+  if (!core.open(tmp.path(), QStringLiteral("deepseek"), QString(), QString(),
+                 &err)) {
+    out << "selftest: engine did not start: " << err << "\n";
+    return 1;
+  }
+  const cst_agent_config_t *live =
+      core.agent() ? cst_agent_config(core.agent()) : nullptr;
+  if (!live || strcmp(live->api_key, "selftest-saved") != 0) {
+    out << "selftest: the saved key did not reach the engine config\n";
+    bad++;
+  } else {
+    out << "selftest: the saved key is in the engine config\n";
+  }
   if (!core.open(tmp.path(), QStringLiteral("deepseek"),
                  QStringLiteral("deepseek-flash"), QStringLiteral("test-key"),
                  &err)) {
@@ -83,6 +117,18 @@ int runSelftest() {
     char why[160] = "";
     const bool ok = cst_tool_available(t, why, sizeof(why)) == 0;
     out << "selftest: notification_send available=" << (ok ? "yes" : "no")
+        << (ok ? "" : QStringLiteral(" (%1)").arg(QString::fromUtf8(why)))
+        << "\n";
+  }
+  /* The engine's own deliver_file: the file a tool hands to the person. */
+  const cst_tool_def_t *dv = cst_tool_find("deliver_file");
+  if (!dv) {
+    out << "selftest: deliver_file is not in the registry\n";
+    bad++;
+  } else {
+    char why[160] = "";
+    const bool ok = cst_tool_available(dv, why, sizeof(why)) == 0;
+    out << "selftest: deliver_file available=" << (ok ? "yes" : "no")
         << (ok ? "" : QStringLiteral(" (%1)").arg(QString::fromUtf8(why)))
         << "\n";
   }
@@ -199,6 +245,19 @@ int main(int argc, char **argv) {
     return 1;
   }
   app::registerPlatformTools(&core); /* the app's own tools */
+#if defined(Q_OS_ANDROID)
+  /* notification_send sits behind POST_NOTIFICATIONS from Android 13 on, and
+   * the tool is hidden while it is not granted (its probe says so): ask once,
+   * here, so the tool is there for the first turn rather than a prompt that
+   * shows up mid-answer. Denying it only costs the tool. */
+  if (QNativeInterface::QAndroidApplication::context().isValid() &&
+      QtAndroidPrivate::checkPermission(
+          QStringLiteral("android.permission.POST_NOTIFICATIONS"))
+              .result() != QtAndroidPrivate::Authorized) {
+    QtAndroidPrivate::requestPermission(
+        QStringLiteral("android.permission.POST_NOTIFICATIONS"));
+  }
+#endif
   if (parser.isSet(planOpt))
     core.setPlanMode(true);
 

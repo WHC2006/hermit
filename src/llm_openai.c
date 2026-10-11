@@ -296,10 +296,12 @@ static cJSON *document_part(const cst_llm_request_t *req,
 }
 
 /* Append every attachment of m: images as image parts (or a note saying why
- * not), documents inline as text. */
-static void parts_add_attachments(const cst_llm_request_t *req, cJSON *parts,
-                                  const cst_message_t *m, size_t *budget,
-                                  size_t *doc_budget, const char *img_off) {
+ * not), documents inline as text. Returns how many parts were added: a
+ * delivered file (for_user) adds none. */
+static int parts_add_attachments(const cst_llm_request_t *req, cJSON *parts,
+                                 const cst_message_t *m, size_t *budget,
+                                 size_t *doc_budget, const char *img_off) {
+  int added = 0;
   int n = m->nattach;
   if (n > CST_ATTACH_MAX_COUNT) {
     char note[160];
@@ -307,10 +309,15 @@ static void parts_add_attachments(const cst_llm_request_t *req, cJSON *parts,
              "[only the first %d of %d attachments are sent]",
              CST_ATTACH_MAX_COUNT, n);
     parts_add_text(parts, cJSON_CreateString(note));
+    added++;
     n = CST_ATTACH_MAX_COUNT;
   }
   for (int i = 0; i < n; i++) {
     const cst_attachment_t *a = &m->attach[i];
+    /* A delivered file belongs to the person, not to the model: no part, and
+     * not even a "not sent" note -- it was never meant to be in the request. */
+    if (a->for_user)
+      continue;
     int is_img = cst_attach_is_image(a);
     char why[256];
     cJSON *p = NULL;
@@ -322,13 +329,16 @@ static void parts_add_attachments(const cst_llm_request_t *req, cJSON *parts,
       p = document_part(req, a, doc_budget, why, sizeof(why));
     if (p) {
       cJSON_AddItemToArray(parts, p);
+      added++;
       continue;
     }
     char note[512];
     snprintf(note, sizeof(note), "[%s \"%.120s\" not sent: %.200s]",
              is_img ? "image" : "document", a->name, why);
     parts_add_text(parts, cJSON_CreateString(note));
+    added++;
   }
+  return added;
 }
 
 /* Images a tool result produced are deferred: an assistant tool_call must be
@@ -345,8 +355,14 @@ static void defer_attachments(const cst_llm_request_t *req,
     cJSON_AddArrayToObject(p, "content");
     *pending = p;
   }
-  parts_add_attachments(req, cJSON_GetObjectItemCaseSensitive(p, "content"), m,
-                        budget, doc_budget, img_off);
+  cJSON *content = cJSON_GetObjectItemCaseSensitive(p, "content");
+  parts_add_attachments(req, content, m, budget, doc_budget, img_off);
+  if (cJSON_GetArraySize(content) == 0) {
+    /* Nothing to carry (a tool result that only delivered a file): an empty
+     * user message is noise, and some providers refuse it. */
+    cJSON_Delete(p);
+    *pending = NULL;
+  }
 }
 
 /* m's text plus one line per image it would have carried (malloc'd); a

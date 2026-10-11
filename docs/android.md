@@ -158,10 +158,27 @@ have, so the script rewrites the shebang of the build-tools wrappers.
 * The APK builds, installs and runs: the Qt front end links the engine
   in-process (no port), `main.cpp` puts the workspace, config and tmp under
   `/data/user/0/xyz.whcself.cstagent/files/`, and a turn does a real HTTPS
-  request from inside the ART process (with no API key the provider answers
-  401 -- the engine, curl and TLS parts of the round trip are what that
-  shows). Rotation keeps the session; the sidebar appears in landscape.
-* Still to come: the Android platform tools behind `app:android`
-  (`notification_send`, clipboard, share sheet, SAF file picker), the back
-  gesture, and the icon glyphs -- `ThemeIcon` finds no icon files on the phone
-  and draws empty boxes where the desktop shows Breeze icons.
+  request from inside the ART process. The saved provider key is resolved into
+  the engine's config on every start (`AgentCore::open()`: saved key, the
+  provider's environment variable, `CST_API_KEY`), so the phone answers without
+  being asked for the key again. Rotation keeps the session; the sidebar
+  appears in landscape.
+* Platform tools behind `app:android` (`app/src/platform/android/AndroidTools.cpp`):
+  `clipboard_get` / `clipboard_set` under the engine's own tool names and
+  `share` (`ACTION_SEND` + chooser) both work on the device. The file
+  card's **Open** builds a `content://` URI through the app's FileProvider
+  (`<package>.qtprovider`, Qt's `@xml/qtprovider_paths`), checks
+  `resolveActivity()` before starting `ACTION_VIEW` and grants the reader
+  permission; **Share** reuses the share sheet.
+  `notification_send` still fails on the NX789J: the channel and the small
+  icon are found, `Notification.Builder.build()` returns null, and Qt clears
+  the Java exception before C++ can read it ("no exception detail"). Catching
+  it needs the call to be wrapped in Java (a small `app/android/src/...`
+  helper class), which is the next step there.
+* A session's transcript replays a delivered file (`deliver_file`) as a card
+  with Open and Share -- the copy lives next to the session, marked `for_user`
+  so no request ever contains it (see `app/README.md`, "Files the agent
+  delivers").
+* Still to come: the SAF picker for attaching a picture from another app, the
+  back gesture, and the icon glyphs -- `ThemeIcon` finds no icon files on the
+  phone and draws empty boxes where the desktop shows Breeze icons.

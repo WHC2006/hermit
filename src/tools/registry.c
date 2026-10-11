@@ -67,6 +67,17 @@ static const cst_tool_def_t TOOLS[] = {
      {{"path", S, 1, "image file path relative to the workspace"},
       {"detail", S, 0, "low or high (provider hint; default auto)"}},
      CST_TP_READ, 0, cst_tool_view_image, NULL, NO_DYN, NO_META},
+    {"deliver_file",
+     "Hand a finished file to the person: it is copied into the session store "
+     "and shown in the transcript as a card they can open or share. Use it "
+     "whenever the answer is a file -- a report, an export, a patch, a "
+     "picture, a build. You are not shown the copy again, so say what it "
+     "contains in your answer.",
+     "Deliver a workspace file to the user (a file card in the transcript, "
+     "openable and shareable from there).",
+     {{"path", S, 1, "file path relative to the workspace"},
+      {"title", S, 0, "display name (default: the file name)"}},
+     CST_TP_READ, 0, cst_tool_deliver_file, NULL, NO_DYN, NO_META},
     {"run_shell",
      "Run a non-interactive shell command in the workspace root: builds, "
      "tests, git, scripts, computations, data processing, other CLIs "

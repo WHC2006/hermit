@@ -344,16 +344,18 @@ static char *read_whole(const char *path, size_t *out_len, size_t max) {
 }
 
 /* FNV over the bytes, the name and the clock: short, stable, unique enough
- * inside one session. */
-static void make_id(const char *name, const char *data, size_t n, char *out,
-                    size_t out_sz) {
+ * inside one session. The prefix says what the name is for: "img" for what a
+ * model is shown, "art" for what a person is handed. */
+static void make_id(const char *prefix, const char *name, const char *data,
+                    size_t n, char *out, size_t out_sz) {
   uint64_t h = cst_fnv1a64(CST_FNV_INIT, data, n > 4096 ? 4096 : n);
   h = cst_fnv1a64(h, name, strlen(name));
   h = cst_fnv1a64(h, &n, sizeof(n));
   double now = os_now_ms();
   h = cst_fnv1a64(h, &now, sizeof(now));
   h = cst_fnv1a64(h, &(int){os_getpid()}, sizeof(int));
-  snprintf(out, out_sz, "img-%08x", (unsigned)(h & 0xFFFFFFFFu));
+  snprintf(out, out_sz, "%s-%08x", prefix && prefix[0] ? prefix : "img",
+           (unsigned)(h & 0xFFFFFFFFu));
 }
 
 /* n bytes, NUL-terminated: a text payload is handed around as a C string. */
@@ -416,11 +418,15 @@ static char *prepare(const char *data, size_t n, char *mime, size_t mime_sz,
   return copy;
 }
 
-/* Write one payload whose kind is already known. */
+/* Write one payload whose kind is already known. id_prefix names it ("img" /
+ * "art"), for_user marks it as the person's rather than the model's, and
+ * ext_override is the stored file's extension when the caller knows better
+ * than the mime does. */
 static cst_attachment_t *store(const char *session_path, const char *name,
                                const char *data, size_t n, const char *mime,
-                               int pages, const char *origin, char *err,
-                               size_t err_sz) {
+                               int pages, const char *origin, int for_user,
+                               const char *id_prefix, const char *ext_override,
+                               char *err, size_t err_sz) {
   if (!name || !name[0])
     name = "image";
   char dir[OS_PATH_MAX];
@@ -433,12 +439,14 @@ static cst_attachment_t *store(const char *session_path, const char *name,
     snprintf(err, err_sz, "out of memory");
     return NULL;
   }
-  make_id(name, data, n, a->id, sizeof(a->id));
-  snprintf(a->rel, sizeof(a->rel), "%s.%s", a->id, mime_of_ext(mime));
+  make_id(id_prefix, name, data, n, a->id, sizeof(a->id));
+  snprintf(a->rel, sizeof(a->rel), "%s.%s", a->id,
+           ext_override && ext_override[0] ? ext_override : mime_of_ext(mime));
   snprintf(a->name, sizeof(a->name), "%s", name && name[0] ? name : "image");
   snprintf(a->mime, sizeof(a->mime), "%s", mime);
   snprintf(a->origin, sizeof(a->origin), "%s", origin ? origin : "user");
   snprintf(a->detail, sizeof(a->detail), "auto");
+  a->for_user = for_user ? 1 : 0;
   a->bytes = (long long)n;
   a->pages = pages;
   if (cst_attach_is_image(a))
@@ -494,7 +502,8 @@ cst_attachment_t *cst_attach_import_bytes(const char *session_path,
              (double)n / (1024 * 1024), (int)(CST_ATTACH_MAX_BYTES >> 20));
     return NULL;
   }
-  return store(session_path, name, data, n, mime, 0, "user", err, err_sz);
+  return store(session_path, name, data, n, mime, 0, "user", 0, "img", NULL,
+               err, err_sz);
 }
 
 cst_attachment_t *cst_attach_import_file(const char *session_path,
@@ -526,8 +535,132 @@ cst_attachment_t *cst_attach_import_file(const char *session_path,
   if (!payload)
     return NULL;
   cst_attachment_t *a =
-      store(session_path, leaf, payload, pn, mime, pages, "user", err, err_sz);
+      store(session_path, leaf, payload, pn, mime, pages, "user", 0, "img",
+            NULL, err, err_sz);
   free(payload);
+  return a;
+}
+
+/* The mime of a delivered file: its extension decides (the content is not
+ * sniffed -- a .zip is not a picture), and anything unknown is a plain blob
+ * the OS still opens by name. */
+static const char *mime_from_name(const char *name) {
+  static const struct {
+    const char *ext, *mime;
+  } T[] = {
+      {"md", "text/markdown"},      {"markdown", "text/markdown"},
+      {"txt", "text/plain"},        {"log", "text/plain"},
+      {"json", "application/json"}, {"csv", "text/csv"},
+      {"html", "text/html"},        {"htm", "text/html"},
+      {"xml", "application/xml"},   {"yaml", "application/yaml"},
+      {"yml", "application/yaml"},  {"toml", "application/toml"},
+      {"pdf", "application/pdf"},   {"zip", "application/zip"},
+      {"gz", "application/gzip"},   {"tgz", "application/gzip"},
+      {"tar", "application/x-tar"}, {"sh", "text/x-shellscript"},
+      {"py", "text/x-python"},      {"c", "text/x-c"},
+      {"h", "text/x-c"},            {"cpp", "text/x-c++"},
+      {"java", "text/x-java"},      {"kt", "text/x-kotlin"},
+      {"js", "text/javascript"},    {"ts", "text/typescript"},
+      {"go", "text/x-go"},          {"rs", "text/x-rust"},
+      {"rb", "text/x-ruby"},        {"qml", "text/x-qml"},
+      {"css", "text/css"},          {"sql", "text/x-sql"},
+      {"diff", "text/x-diff"},      {"patch", "text/x-diff"},
+      {"png", "image/png"},         {"jpg", "image/jpeg"},
+      {"jpeg", "image/jpeg"},       {"gif", "image/gif"},
+      {"webp", "image/webp"},       {"bmp", "image/bmp"},
+      {"svg", "image/svg+xml"},     {"ico", "image/x-icon"},
+      {"mp3", "audio/mpeg"},        {"m4a", "audio/mp4"},
+      {"ogg", "audio/ogg"},         {"wav", "audio/wav"},
+      {"mp4", "video/mp4"},         {"webm", "video/webm"},
+      {"apk", "application/vnd.android.package-archive"},
+      {"docx",
+       "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+      {"xlsx",
+       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+      {"pptx",
+       "application/vnd.openxmlformats-officedocument.presentationml."
+       "presentation"},
+  };
+  const char *dot = name ? strrchr(name, '.') : NULL;
+  if (!dot || !dot[1])
+    return "application/octet-stream";
+  const char *e = dot + 1;
+  size_t el = strlen(e);
+  for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+    if (strlen(T[i].ext) != el)
+      continue;
+    size_t k = 0;
+    for (; k < el; k++) {
+      char c = e[k];
+      if (c >= 'A' && c <= 'Z')
+        c = (char)(c - 'A' + 'a');
+      if (c != T[i].ext[k])
+        break;
+    }
+    if (k == el)
+      return T[i].mime;
+  }
+  return "application/octet-stream";
+}
+
+/* The stored file's extension: the name's own when it is plain ([a-z0-9], at
+ * most 8 characters -- a stored name has to stay portable), else whatever the
+ * mime maps to. */
+static void ext_for_name(const char *name, const char *mime, char *out,
+                         size_t out_sz) {
+  size_t k = 0;
+  const char *dot = name ? strrchr(name, '.') : NULL;
+  if (dot && dot[1] && out_sz > 1) {
+    for (const char *p = dot + 1; *p && k < 8 && k + 1 < out_sz; p++) {
+      char c = *p;
+      if (c >= 'A' && c <= 'Z')
+        c = (char)(c - 'A' + 'a');
+      if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))
+        break;
+      out[k++] = c;
+    }
+  }
+  out[k] = 0;
+  if (!k)
+    snprintf(out, out_sz, "%s", mime_of_ext(mime));
+}
+
+cst_attachment_t *cst_attach_import_artifact(const char *session_path,
+                                             const char *src_path,
+                                             const char *title, char *err,
+                                             size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!session_path || !session_path[0]) {
+    snprintf(err, err_sz, "no session to store the file in");
+    return NULL;
+  }
+  if (!src_path || !src_path[0]) {
+    snprintf(err, err_sz, "no file to deliver");
+    return NULL;
+  }
+  size_t n = 0;
+  char *data = read_whole(src_path, &n, CST_ARTIFACT_MAX_BYTES);
+  if (!data) {
+    snprintf(err, err_sz, "cannot read %.300s (or it is larger than %d MB)",
+             src_path, (int)(CST_ARTIFACT_MAX_BYTES >> 20));
+    return NULL;
+  }
+  const char *leaf = src_path;
+  for (const char *p = src_path; *p; p++)
+    if (*p == '/' || *p == '\\')
+      leaf = p + 1;
+  const char *name = (title && title[0]) ? title : leaf;
+  char mime[64], ext[16];
+  snprintf(mime, sizeof(mime), "%s", mime_from_name(name));
+  ext_for_name(name, mime, ext, sizeof(ext));
+  cst_attachment_t *a = store(session_path, name, data, n, mime, 0, "tool", 1,
+                              "art", ext, err, err_sz);
+  free(data);
   return a;
 }
 
@@ -538,7 +671,8 @@ int cst_attach_is_image(const cst_attachment_t *a) {
 }
 
 int cst_attach_is_text(const cst_attachment_t *a) {
-  return a && !cst_attach_is_image(a);
+  /* A delivered file is the person's: it is never inlined into a request. */
+  return a && !a->for_user && !cst_attach_is_image(a);
 }
 
 char *cst_attach_read(const char *session_path, const cst_attachment_t *a,
@@ -688,6 +822,8 @@ char *cst_attachments_to_json(const cst_attachment_t *list, int n) {
       cJSON_AddStringToObject(o, "detail", a->detail);
     if (a->origin[0])
       cJSON_AddStringToObject(o, "origin", a->origin);
+    if (a->for_user)
+      cJSON_AddNumberToObject(o, "for_user", 1);
     cJSON_AddItemToArray(arr, o);
   }
   char *s = cJSON_PrintUnformatted(arr);
@@ -740,6 +876,8 @@ cst_attachment_t *cst_attachments_from_json(const void *array_json, int *n_out) 
     v = cJSON_GetObjectItemCaseSensitive(it, "origin");
     snprintf(a->origin, sizeof(a->origin), "%s",
              cJSON_IsString(v) ? v->valuestring : "");
+    v = cJSON_GetObjectItemCaseSensitive(it, "for_user");
+    a->for_user = cJSON_IsNumber(v) ? v->valueint : 0;
     k++;
   }
   if (k == 0) {
