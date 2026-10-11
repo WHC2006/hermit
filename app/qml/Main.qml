@@ -61,7 +61,7 @@ ApplicationWindow {
     function addRow(kind, role, state) {
         transcript.append({ kind: kind, role: role, text: "", html: "", complete: false,
                             name: "", callId: "", state: state, detail: "", output: "",
-                            exitCode: 0 })
+                            exitCode: 0, images: "" })
     }
 
     // The engine streams one kind at a time: close whatever was open before.
@@ -112,7 +112,7 @@ ApplicationWindow {
     function submit(text) {
         transcript.append({ kind: "message", role: "user", text: text, html: "", complete: true,
                             name: "", callId: "", state: "", detail: "", output: "",
-                            exitCode: 0 })
+                            exitCode: 0, images: "" })
         agent.send(text)
     }
 
@@ -545,6 +545,29 @@ ApplicationWindow {
         win.statusText = ""
     }
 
+    /* The images the prompt just carried (AgentCore::promptImages): the
+     * composer has appended the user row, so they attach to it. */
+    function enginePromptImages(images) {
+        if (!images.length)
+            return
+        for (let i = transcript.count - 1; i >= 0; i--) {
+            const r = transcript.get(i)
+            if (r.kind === "message" && r.role === "user") {
+                transcript.setProperty(i, "images", images)
+                return
+            }
+        }
+    }
+
+    /* Images a tool produced, on the card of the call that made them. */
+    function engineToolImages(callId, images) {
+        if (!images.length)
+            return
+        const i = win.findTool(callId, "")
+        if (i >= 0)
+            transcript.setProperty(i, "images", images)
+    }
+
     /* For --uitest: one transcript row, or null. */
     function rowAt(i) {
         return (i >= 0 && i < transcript.count) ? transcript.get(i) : null
@@ -582,6 +605,14 @@ ApplicationWindow {
 
         function onToolResult(id, name, exitCode, output) {
             win.engineToolResult(id, name, exitCode, output)
+        }
+
+        function onToolImages(callId, images) {
+            win.engineToolImages(callId, images)
+        }
+
+        function onPromptImages(images) {
+            win.enginePromptImages(images)
         }
 
         function onPermissionRequested(tool, detail, preview) {

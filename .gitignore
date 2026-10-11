@@ -39,5 +39,13 @@ vendor/sashidown/libsashidown-mingw.a
 .gen/
 .build-tmp/
 
+# Android APK builds (scripts/build_apk_android.sh) and what gradle leaves
+build-apk-android/
+*.apk
+*.aab
+app/android/.gradle/
+app/android/build/
+app/android/local.properties
+
 # the engine as a static library (app/ links it; built by `make`)
 libcstcore.a

@@ -40,6 +40,7 @@ Item {
                     role: model.role
                     text: model.text
                     complete: model.complete
+                    images: model.images !== undefined ? model.images : ""
                     /* html comes from the streaming renderer (Main.qml) or,
                      * for a replayed session, from here once. */
                     html: model.html.length > 0 ? model.html
@@ -65,6 +66,7 @@ Item {
                     output: model.output
                     exitCode: model.exitCode
                     hasResult: model.complete
+                    images: model.images !== undefined ? model.images : ""
                 }
             }
             Component {

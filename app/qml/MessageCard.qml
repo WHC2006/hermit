@@ -11,6 +11,7 @@ Rectangle {
     property string text: ""
     property string html: ""
     property bool complete: true
+    property string images: ""
 
     radius: Theme.radius
     color: role === "user" ? Theme.surfaceAlt : Theme.surface
@@ -104,6 +105,13 @@ Rectangle {
             font.pixelSize: Theme.bodySize
             wrapMode: Text.Wrap
             onLinkActivated: function (link) { Qt.openUrlExternally(link) }
+        }
+
+        // What the prompt carried: pictures from the store, not their names.
+        ImageStrip {
+            Layout.fillWidth: true
+            visible: card.images.length > 0
+            text: card.images
         }
     }
 }

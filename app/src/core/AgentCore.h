@@ -63,7 +63,8 @@ class AgentCore : public QObject {
   Q_INVOKABLE QVariantList sessions() const;
   /* The open session as transcript rows, in exactly the shape the live
    * signals build (kind, role, text, name, state, detail, output, exitCode,
-   * complete), so a reopened session renders like the turn that wrote it. */
+   * complete, images), so a reopened session renders like the turn that wrote
+   * it. */
   Q_INVOKABLE QVariantList history() const;
   /* None of these run during a turn; all return false when one does. */
   Q_INVOKABLE bool newSession();
@@ -128,6 +129,16 @@ class AgentCore : public QObject {
    * clipboard) or stay with the editor (text). */
   Q_INVOKABLE bool clipboardHasImage() const;
   Q_INVOKABLE void clearPending();
+  /* The images among the pending attachments, in the engine's order, in the
+   * same text history() and toolImages() carry (see imagesText()): one line
+   * per picture, "<stored name>|<name>|<origin>|<w>x<h>". Empty for a PDF or
+   * a text file, and for a picture whose stored name the engine did not
+   * report. */
+  Q_INVOKABLE QString pendingImages() const;
+  /* Where the current session keeps its stored images: the directory
+   * image://cstattach/ serves (SessionImages.cpp). "" until the engine is
+   * open. It follows the session. */
+  Q_INVOKABLE QString attachmentDir() const;
   /* 1 the model is shown images, 0 it is not (they go as notes), -1 unknown. */
   Q_INVOKABLE int seesImages() const;
 
@@ -176,6 +187,12 @@ class AgentCore : public QObject {
                  const QString &detail);
   void toolResult(const QString &id, const QString &name, int exitCode,
                   const QString &output);
+  /* Images a tool produced (view_image, an MCP image), right after its
+   * result, as the text ImageStrip.qml decodes. */
+  void toolImages(const QString &callId, const QString &images);
+  /* The images the prompt that was just sent carries, in the same shape,
+   * fired before the turn's first delta. */
+  void promptImages(const QString &images);
   void todoChanged(const QString &text);
   void permissionRequested(const QString &tool, const QString &detail,
                            const QString &preview);
@@ -203,6 +220,8 @@ class AgentCore : public QObject {
                             const char *detail, void *ud);
   static void hookToolResult(const ctl_tool_call_t *call, const char *out,
                              size_t len, int exit_code, void *ud);
+  static void hookToolImages(const ctl_tool_call_t *call,
+                             const cst_attachment_t *list, int n, void *ud);
   static void hookTodo(const char *text, void *ud);
   static int hookPermission(const char *tool, const char *detail,
                             const char *preview, void *ud);

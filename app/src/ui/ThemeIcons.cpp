@@ -48,6 +48,21 @@ void adoptIconTheme() {
   }
 }
 
+/* The bundled set: app/icons/*.svg, compiled in as :/cst-icons/<name>.svg by
+ * app/CMakeLists.txt. A machine without an icon theme -- Android, where the
+ * Qt theme lookup finds nothing and QML was left showing its glyph fallback,
+ * which the phone fonts cannot draw -- gets the same icons from here. */
+QIcon bundledIcon(const QString &name) {
+  return QIcon(QStringLiteral(":/cst-icons/") + name + QStringLiteral(".svg"));
+}
+
+QIcon iconForName(const QString &name) {
+  const QIcon themed = QIcon::fromTheme(name);
+  if (!themed.isNull())
+    return themed;
+  return bundledIcon(name);
+}
+
 /* "?color=%23eff0f1": the tint, and nothing else so far. */
 QColor colorOption(const QString &id, QString *name) {
   QColor color;
@@ -85,7 +100,7 @@ QImage ThemeIconProvider::requestImage(const QString &id, QSize *size,
   if (name.isEmpty())
     return QImage();
 
-  const QIcon icon = QIcon::fromTheme(name);
+  const QIcon icon = iconForName(name);
   if (icon.isNull())
     return QImage(); /* QML shows its fallback glyph */
 
@@ -116,8 +131,6 @@ void installThemeIcons(QQmlApplicationEngine *engine) {
 
 QString iconThemeName() { return QIcon::themeName(); }
 
-bool themeIconAvailable(const QString &name) {
-  return QIcon::hasThemeIcon(name);
-}
+bool themeIconAvailable(const QString &name) { return !iconForName(name).isNull(); }
 
 }  // namespace app

@@ -334,6 +334,12 @@ typedef struct {
   /* Full tool output, fired right after execution (before it is persisted). */
   void (*on_tool_result)(const ctl_tool_call_t *call, const char *out,
                          size_t len, int exit_code, void *ud);
+  /* Images a tool produced (view_image, MCP image content), fired right after
+   * the call ran and before the result is persisted. Only a call that made at
+   * least one image is reported, so a front end can show it at once instead of
+   * reading the store. */
+  void (*on_tool_images)(const ctl_tool_call_t *call,
+                         const cst_attachment_t *list, int n, void *ud);
   void *userdata;
 } cst_agent_hooks_t;
 
@@ -378,6 +384,12 @@ int cst_agent_pending_count(const cst_agent_t *a);
 /* One line "<name> (<mime>, 12 KB)"; -1 when i is out of range. */
 int cst_agent_pending_describe(const cst_agent_t *a, int i, char *out,
                                size_t out_sz);
+/* The stored name of pending attachment i ("img-1a2b3c4d.png"), or NULL when
+ * i is out of range. The file is already in the session store, so a front end
+ * can show the image before the message is sent. */
+const char *cst_agent_pending_rel(const cst_agent_t *a, int i);
+/* 1 when pending attachment i is an image, 0 otherwise (or out of range). */
+int cst_agent_pending_is_image(const cst_agent_t *a, int i);
 void cst_agent_pending_clear(cst_agent_t *a);
 /* Latest todo_write list of this session, or NULL. */
 const char *cst_agent_todo(const cst_agent_t *a);

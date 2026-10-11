@@ -17,6 +17,7 @@
 #include <cstdlib>
 
 #include "cst_agent.h"
+#include "cst_attach.h"
 #include "cst_models.h"
 #include "cst_provider_switch.h"
 #include "cst_web_md.h"
@@ -53,6 +54,7 @@ AgentCore::AgentCore(QObject *parent) : QObject(parent) {
   m_hooks.on_think_delta = hookThink;
   m_hooks.on_tool_event = hookToolEvent;
   m_hooks.on_tool_result = hookToolResult;
+  m_hooks.on_tool_images = hookToolImages;
   m_hooks.on_todo = hookTodo;
   m_hooks.on_permission = hookPermission;
   m_hooks.on_ask_user = hookAskUser;
@@ -172,7 +174,12 @@ void AgentCore::close() {
 void AgentCore::send(const QString &prompt) {
   if (!m_agent || m_running || prompt.trimmed().isEmpty())
     return;
+  /* The prompt takes the pending images with it: the view shows them on the
+   * message the composer just appended, before the turn can say anything. */
+  const QString sending = pendingImages();
   setRunning(true);
+  if (!sending.isEmpty())
+    emit promptImages(sending);
   m_turn = new Turn(this, prompt);
   m_turn->start();
 }
@@ -314,7 +321,39 @@ QVariantMap sessionRow(const QString &kind, const QString &role) {
   r["detail"] = QString();
   r["output"] = QString();
   r["exitCode"] = 0;
+  r["images"] = QString();
   return r;
+}
+
+/* One field of one picture line: names come from the user and from tool
+ * output, so a separator may not split a line in two. */
+QString field(const char *s) {
+  QString out = utf8(s);
+  out.replace(QLatin1Char('|'), QLatin1Char('/'));
+  out.replace(QLatin1Char('\n'), QLatin1Char(' '));
+  return out;
+}
+
+/* The images of one message or tool result, one line per picture:
+ *
+ *   <stored name>|<name>|<origin>|<w>x<h>
+ *
+ * A list role is not an option: a ListModel keeps what fits in a QVariant of
+ * a simple type -- a list reads back as undefined there, and setProperty drops
+ * the role -- so the rows carry this text and ImageStrip.qml decodes it. A
+ * document (PDF, text) is not a picture and stays out of it. */
+QString imagesText(const cst_attachment_t *list, int n) {
+  QStringList lines;
+  for (int i = 0; list && i < n; i++) {
+    const cst_attachment_t *a = &list[i];
+    if (!cst_attach_is_image(a))
+      continue;
+    lines << QStringLiteral("%1|%2|%3|%4x%5")
+                 .arg(field(a->rel), field(a->name), field(a->origin))
+                 .arg(a->width)
+                 .arg(a->height);
+  }
+  return lines.join(QLatin1Char('\n'));
 }
 
 /* The open tool row this result belongs to, -1 when none. Rows are paired by
@@ -352,6 +391,20 @@ QString AgentCore::sessionId() const {
   char id[128] = "";
   cst_agent_session_id(m_agent, id, sizeof(id));
   return utf8(id);
+}
+
+/* Where the session keeps its images: what image://cstattach/ serves, and
+ * what the view asks for when the session changes. */
+QString AgentCore::attachmentDir() const {
+  if (!m_agent)
+    return QString();
+  const char *sess = cst_agent_session_path(m_agent);
+  if (!sess || !sess[0])
+    return QString();
+  char dir[4096] = "";
+  if (cst_attach_dir(sess, dir, sizeof(dir)) != 0)
+    return QString();
+  return utf8(dir);
 }
 
 QVariantList AgentCore::sessions() const {
@@ -404,12 +457,14 @@ QVariantList AgentCore::history() const {
         r["name"] = name;
         r["callId"] = callId;
         r["output"] = utf8(m->content);
+        r["images"] = imagesText(m->attach, m->nattach);
         r["state"] = "done";
         r["complete"] = true;
         rows.append(r);
       } else {
         QVariantMap r = rows.at(at).toMap();
         r["output"] = utf8(m->content);
+        r["images"] = imagesText(m->attach, m->nattach);
         r["state"] = "done";
         r["complete"] = true;
         rows[at] = r;
@@ -426,13 +481,16 @@ QVariantList AgentCore::history() const {
     if (m->role == CST_ROLE_USER) {
       QVariantMap r = sessionRow(QStringLiteral("message"), QStringLiteral("user"));
       QString text = utf8(m->content);
-      if (m->nattach > 0) {
-        QStringList names;
-        for (int a = 0; a < m->nattach; a++)
+      /* A document keeps its name in the text; a picture is shown instead
+       * (the images below), so only the rest is worth naming. */
+      QStringList names;
+      for (int a = 0; a < m->nattach; a++)
+        if (!cst_attach_is_image(&m->attach[a]))
           names << utf8(m->attach[a].name);
+      if (!names.isEmpty())
         text += QStringLiteral("\n\n[attached: %1]").arg(names.join(", "));
-      }
       r["text"] = text;
+      r["images"] = imagesText(m->attach, m->nattach);
       r["complete"] = true;
       rows.append(r);
       continue;
@@ -802,6 +860,30 @@ QVariantMap AgentCore::usage() const {
 
 /* --- attachments ---------------------------------------------------------- */
 
+/* What the prompt about to be sent carries, ready for the view. The stored
+ * name is the engine's (the file already lives next to the session), the
+ * display name is the one the window kept when it copied the file in. */
+QString AgentCore::pendingImages() const {
+  QStringList lines;
+  if (!m_agent)
+    return QString();
+  const int n = cst_agent_pending_count(m_agent);
+  for (int i = 0; i < n; i++) {
+    if (!cst_agent_pending_is_image(m_agent, i))
+      continue;
+    const char *rel = cst_agent_pending_rel(m_agent, i);
+    if (!rel || !rel[0])
+      continue;
+    const QString name =
+        i < m_attachNames.size() ? m_attachNames.at(i) : utf8(rel);
+    /* The size is not known before the engine stores the file; the strip
+     * falls back to a picture's usual shape until it is. */
+    lines << QStringLiteral("%1|%2|user|0x0")
+                 .arg(field(rel), field(name.toUtf8().constData()));
+  }
+  return lines.join(QLatin1Char('\n'));
+}
+
 QStringList AgentCore::pendingAttachments() const {
   QStringList out;
   if (!m_agent)
@@ -935,6 +1017,16 @@ void AgentCore::hookToolResult(const ctl_tool_call_t *call, const char *out,
     o = o.left(4000) + QStringLiteral("\n… (truncated for the UI)");
   self->post(
       [self, id, n, exit_code, o] { emit self->toolResult(id, n, exit_code, o); });
+}
+
+void AgentCore::hookToolImages(const ctl_tool_call_t *call,
+                               const cst_attachment_t *list, int n, void *ud) {
+  AgentCore *self = static_cast<AgentCore *>(ud);
+  const QString images = imagesText(list, n);
+  if (images.isEmpty())
+    return; /* a call that made no picture needs no signal */
+  const QString id = QString::fromUtf8(call && call->id ? call->id : "");
+  self->post([self, id, images] { emit self->toolImages(id, images); });
 }
 
 void AgentCore::hookTodo(const char *text, void *ud) {

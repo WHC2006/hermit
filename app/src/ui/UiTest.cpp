@@ -10,10 +10,12 @@
 
 #include <QGuiApplication>
 #include <QClipboard>
+#include <QBuffer>
 #include <QFile>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPainter>
 #include <QPointingDevice>
 #include <QQuickItem>
 #include <QQmlApplicationEngine>
@@ -27,6 +29,8 @@
 #include <cstring>
 
 #include "cst_agent.h"
+#include "cst_attach.h"
+#include "ui/SessionImages.h"
 #include "ui/ThemeIcons.h"
 
 namespace app {
@@ -118,7 +122,26 @@ QString writeFixtureSession(const QString &ws, const QString &id) {
   memset(&m, 0, sizeof(m));
   m.role = CST_ROLE_USER;
   m.content = strdup("what is here?");
+  /* The prompt carries a picture, stored exactly the way the engine stores
+   * one (the file next to the session, the message naming it). */
+  {
+    QImage pic(320, 200, QImage::Format_RGB32);
+    pic.fill(Qt::darkCyan);
+    QPainter painter(&pic);
+    painter.fillRect(QRect(0, 0, 160, 100), Qt::darkYellow);
+    painter.end();
+    QByteArray png;
+    QBuffer buf(&png);
+    buf.open(QIODevice::WriteOnly);
+    pic.save(&buf, "PNG");
+    char aerr[256] = "";
+    m.attach = cst_attach_import_bytes(path, "shot.png", png.constData(),
+                                       static_cast<size_t>(png.size()), aerr,
+                                       sizeof(aerr));
+    m.nattach = m.attach ? 1 : 0;
+  }
   cst_session_append(s, &m);
+  cst_attachments_free(m.attach, m.nattach);
   memset(&m, 0, sizeof(m));
   m.role = CST_ROLE_ASSISTANT;
   m.content = strdup("let me look. ");
@@ -175,6 +198,12 @@ int runUiTest(AgentCore &core, const QString &size) {
 
   QQmlApplicationEngine engine;
   installThemeIcons(&engine); /* the window's icons, same as main() */
+  /* image://cstattach/: the session's stored images, pointed at the session
+   * the engine has open (and re-pointed on every switch). */
+  SessionImages *images = installSessionImages(&engine);
+  images->setDir(core.attachmentDir());
+  QObject::connect(&core, &AgentCore::sessionChanged, images,
+                   [images, &core] { images->setDir(core.attachmentDir()); });
   engine.rootContext()->setContextProperty(QStringLiteral("agent"), &core);
   engine.rootContext()->setContextProperty(QStringLiteral("initialWidth"), width);
   engine.rootContext()->setContextProperty(QStringLiteral("initialHeight"), height);
@@ -303,6 +332,36 @@ int runUiTest(AgentCore &core, const QString &size) {
   clickMouse(win, QStringLiteral("sessionRow:") + fixture);
   check(core.sessionId() == fixture && list && list->property("count").toInt() == 5,
         QStringLiteral("switching back replays it again"));
+  {
+    bool promptImage = false;
+    const QVariantList rows = core.history();
+    for (const QVariant &v : rows) {
+      const QVariantMap r = v.toMap();
+      if (r.value(QStringLiteral("role")).toString() == QLatin1String("user") &&
+          r.value(QStringLiteral("images")).toString().contains(
+              QLatin1String("|")))
+        promptImage = true;
+    }
+    check(promptImage,
+          QStringLiteral("a stored prompt image comes back with its row"));
+    /* The rows are in the model by now; the cards -- and the thumbnails in
+     * them -- are built on the view's next layout pass. A frame forces it,
+     * and that frame is also the picture a person looks at. */
+    maybeShot(win, QStringLiteral("-images"));
+    QTest::qWait(150);
+    if (qEnvironmentVariableIsSet("CST_APP_DUMP")) {
+      QVariant v;
+      QMetaObject::invokeMethod(win, "rowJson", Q_RETURN_ARG(QVariant, v),
+                                Q_ARG(QVariant, 0));
+      std::printf("note: replayed row 0: %s\n", qPrintable(v.toString()));
+      std::printf("note: %d strips and %d thumbs in the tree\n",
+                  countNamed(win->contentItem(), QStringLiteral("imageStrip")),
+                  countNamed(win->contentItem(), QStringLiteral("imageThumb")));
+    }
+    check(countNamed(win->contentItem(), QStringLiteral("imageThumb")) >= 1,
+          QStringLiteral("the replayed transcript shows it as a thumbnail (%1)")
+              .arg(countNamed(win->contentItem(), QStringLiteral("imageThumb"))));
+  }
 
   /* --- provider, model, key: the settings dialog ------------------------ */
   check(core.providers().size() > 0 &&
@@ -556,6 +615,72 @@ int runUiTest(AgentCore &core, const QString &size) {
           QStringLiteral("markdown is rendered while the answer streams"));
   } else {
     check(false, QStringLiteral("assistant deltas are reachable"));
+  }
+
+  /* --- the image provider: only the session's own files ----------------- */
+  {
+    const QString dir = core.attachmentDir();
+    check(!dir.isEmpty() && dir.contains(QLatin1String("/attachments/")),
+          QStringLiteral("the agent names its image directory (%1)").arg(dir));
+    QImage pic(32, 16, QImage::Format_RGB32);
+    pic.fill(Qt::darkGreen);
+    QByteArray png;
+    QBuffer buf(&png);
+    buf.open(QIODevice::WriteOnly);
+    pic.save(&buf, "PNG");
+    char aerr[256] = "";
+    cst_attachment_t *stored = cst_attach_import_bytes(
+        cst_agent_session_path(core.agent()), "probe.png", png.constData(),
+        static_cast<size_t>(png.size()), aerr, sizeof(aerr));
+    check(stored != nullptr,
+          QStringLiteral("a picture can be stored next to the session"));
+    if (stored) {
+      QSize got;
+      const QImage shrunk =
+          images->requestImage(QString::fromUtf8(stored->rel),
+                               &got, QSize(8, 8));
+      check(!shrunk.isNull() && shrunk.width() == 8 && shrunk.height() == 4,
+            QStringLiteral("the provider serves it, shrunk to what was asked "
+                           "(%1x%2)")
+                .arg(shrunk.width())
+                .arg(shrunk.height()));
+      check(images->requestImage(QStringLiteral("../escape.png"), &got,
+                                 QSize(64, 64))
+                .isNull(),
+            QStringLiteral("a name outside the attachment directory is refused"));
+      check(images->requestImage(QStringLiteral("no-such-file.png"), &got,
+                                 QSize(64, 64))
+                .isNull(),
+            QStringLiteral("a file that is not there is refused"));
+      cst_attach_free(stored);
+    }
+  }
+
+  /* --- a tool that made a picture: its card shows it -------------------- */
+  {
+    const int before = list->property("count").toInt();
+    const int thumbsBefore =
+        countNamed(win->contentItem(), QStringLiteral("imageThumb"));
+    event4("engineToolEvent", QStringLiteral("open"), QStringLiteral("call-img"),
+           QStringLiteral("view_image"), QStringLiteral("{\"path\":\"shot.png\"}"));
+    const QString imgs =
+        QStringLiteral("img-fixture.png|shot.png|view_image|24x8");
+    check(QMetaObject::invokeMethod(win, "engineToolImages",
+                                    Q_ARG(QVariant, QStringLiteral("call-img")),
+                                    Q_ARG(QVariant, imgs)),
+          QStringLiteral("images a tool made reach the view"));
+    QTest::qWait(150);
+    const QVariantMap card = rowAt(before);
+    check(card.value(QStringLiteral("images"))
+                  .toString()
+                  .contains(QLatin1String("img-fixture.png")) &&
+              card.value(QStringLiteral("name")).toString() ==
+                  QLatin1String("view_image"),
+          QStringLiteral("the card of that call carries the image"));
+    check(countNamed(win->contentItem(), QStringLiteral("imageThumb")) >
+              thumbsBefore,
+          QStringLiteral("its thumbnail is in the card"));
+    maybeShot(win, QStringLiteral("-toolimage"));
   }
 
   /* --- a narrow window: dock -> drawer, and the button opens it --- */

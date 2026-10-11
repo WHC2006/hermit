@@ -540,6 +540,15 @@ static void test_agent_pending(const char *root) {
   EXPECT(cst_agent_pending_describe(a, 0, line, sizeof(line)) == 0 &&
              strstr(line, "4x2") != NULL,
          "pending describe shows the size");
+  EXPECT(cst_agent_pending_is_image(a, 0) == 1,
+         "a pending image says that it is one");
+  EXPECT(cst_agent_pending_rel(a, 0) != NULL &&
+             cst_attach_rel_ok(cst_agent_pending_rel(a, 0)),
+         "its stored name is one a view may serve");
+  EXPECT(cst_agent_pending_rel(a, -1) == NULL &&
+             cst_agent_pending_rel(a, 99) == NULL &&
+             cst_agent_pending_is_image(a, 99) == 0,
+         "out of range has no name and is no image");
 
   EXPECT(cst_agent_attach_file(a, "/nonexistent/x.png", err, sizeof(err)) == -1,
          "missing file refused");

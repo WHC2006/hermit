@@ -9,6 +9,7 @@
 
 #include "cst_agent.h"
 #include "cst_tools.h"
+#include "os_compat.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,8 +55,14 @@ static int probe_missing(char *why, size_t why_sz) {
 }
 
 int main(void) {
-  char ws[1024];
-  snprintf(ws, sizeof(ws), "/tmp/cst-app-selftest-%d", (int)getpid());
+  /* The scratch workspace goes where this host can actually write: /tmp on a
+   * desktop, the app's own directory on Android (where /tmp is off limits,
+   * so TMPDIR is pointed at it -- see app/src/main.cpp). */
+  char tmp[1024] = "";
+  if (os_temp_dir(tmp, sizeof(tmp)) != 0 || !tmp[0])
+    snprintf(tmp, sizeof(tmp), "%s", "/tmp");
+  char ws[1200];
+  snprintf(ws, sizeof(ws), "%s/cst-app-selftest-%d", tmp, (int)getpid());
 #ifdef _WIN32
   _mkdir(ws); /* the engine wants its workspace to exist */
 #else

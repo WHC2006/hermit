@@ -1181,6 +1181,8 @@ static void exec_end(turn_t *t, pcall_t *pc, exec_t *x) {
   if (t->hooks && t->hooks->on_tool_result)
     t->hooks->on_tool_result(c, pc->output, pc->output_len, pc->exit_code,
                              t->hooks->userdata);
+  if (t->hooks && t->hooks->on_tool_images && pc->nattach > 0)
+    t->hooks->on_tool_images(c, pc->attach, pc->nattach, t->hooks->userdata);
   if (pc->status != PC_DENIED) {
     char d[96];
     snprintf(d, sizeof(d), "%sexit=%d bytes=%zu",
@@ -2171,6 +2173,20 @@ int cst_agent_attach_bytes(cst_agent_t *a, const char *name, const char *data,
   return pending_add(
       a, cst_attach_import_bytes(session, name, data, n, err, err_sz), total,
       err, err_sz);
+}
+
+/* The stored name of a pending attachment: the window serves the file from the
+ * session's attachment directory while the message is still being written. */
+const char *cst_agent_pending_rel(const cst_agent_t *a, int i) {
+  if (!a || i < 0 || i >= a->npending)
+    return NULL;
+  return a->pending[i].rel;
+}
+
+int cst_agent_pending_is_image(const cst_agent_t *a, int i) {
+  if (!a || i < 0 || i >= a->npending)
+    return 0;
+  return cst_attach_is_image(&a->pending[i]);
 }
 
 const char *cst_agent_todo(const cst_agent_t *a) { return a ? a->todo : NULL; }

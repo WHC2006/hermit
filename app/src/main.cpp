@@ -27,8 +27,23 @@
 #include "core/AgentCore.h"
 #include "core/ToolProvider.h"
 #include "ui/UiTest.h"
+#include "ui/SessionImages.h"
 #include "ui/ThemeIcons.h"
 #include "cst_version.h"
+
+#if defined(Q_OS_ANDROID)
+/* Where an Android app is allowed to write: its own data directory. There is
+ * no usable $HOME, no writable "/" (QDir::currentPath()) and no /tmp, while
+ * the engine wants a config dir ($XDG_CONFIG_HOME/cst-agent, os_config_dir())
+ * and a scratch dir (the first writable entry of os_temp_dir()'s list). All
+ * of them are pointed here -- once, before the engine exists. */
+QString androidRoot() {
+  const QString root =
+      QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+  return root.isEmpty() ? QDir::tempPath() + QStringLiteral("/cst-agent")
+                        : root;
+}
+#endif
 
 namespace {
 
@@ -141,8 +156,13 @@ int main(int argc, char **argv) {
   parser.process(app);
 
   QString ws = parser.value(wsOpt);
-  if (ws.isEmpty())
+  if (ws.isEmpty()) {
+#if defined(Q_OS_ANDROID)
+    ws = androidRoot() + QStringLiteral("/workspace");
+#else
     ws = QDir::currentPath();
+#endif
+  }
   ws = QFileInfo(ws).absoluteFilePath();
 
   /* --uitest drives a scratch workspace when none was given: the session
@@ -159,6 +179,17 @@ int main(int argc, char **argv) {
       qputenv("XDG_CONFIG_HOME", scratch->path().toUtf8());
     }
   }
+
+#if defined(Q_OS_ANDROID)
+  /* Before the engine is created: its settings, credentials and session store
+   * all resolve their paths from the environment. */
+  const QString root = androidRoot();
+  for (const QString &sub : {QStringLiteral("config"), QStringLiteral("tmp")})
+    QDir().mkpath(root + QLatin1Char('/') + sub);
+  qputenv("XDG_CONFIG_HOME", (root + QStringLiteral("/config")).toUtf8());
+  qputenv("TMPDIR", (root + QStringLiteral("/tmp")).toUtf8());
+  qputenv("HOME", root.toUtf8());
+#endif
 
   AgentCore core;
   QString err;
@@ -195,6 +226,13 @@ int main(int argc, char **argv) {
   QQmlApplicationEngine engine;
   /* image://csttheme/ plus the desktop's icon theme behind it. */
   app::installThemeIcons(&engine);
+  /* image://cstattach/: the session's own store, so the pictures a tool made
+   * (view_image, an MCP image) and the ones the user attached are shown, not
+   * only named. The directory follows the session. */
+  app::SessionImages *images = app::installSessionImages(&engine);
+  images->setDir(core.attachmentDir());
+  QObject::connect(&core, &AgentCore::sessionChanged, images,
+                   [images, &core] { images->setDir(core.attachmentDir()); });
   engine.rootContext()->setContextProperty(QStringLiteral("agent"), &core);
   engine.rootContext()->setContextProperty(QStringLiteral("initialWidth"), winW);
   engine.rootContext()->setContextProperty(QStringLiteral("initialHeight"), winH);

@@ -14,6 +14,7 @@ Rectangle {
     property int exitCode: 0
     property bool hasResult: false
     property bool expanded: false
+    property string images: ""
 
     readonly property bool running: state === "pending" || state === "ready" || state === "running"
     readonly property color stateColor: state === "denied" ? Theme.err
@@ -123,6 +124,14 @@ Rectangle {
                 }
                 onClicked: card.expanded = !card.expanded
             }
+        }
+
+        // What the tool made (view_image, an MCP image): shown as it is, with
+        // the output left folded -- the picture is the result.
+        ImageStrip {
+            Layout.fillWidth: true
+            visible: card.images.length > 0
+            text: card.images
         }
 
         // Folded view: the first line of the result, so a done card still says
