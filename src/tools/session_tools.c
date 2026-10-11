@@ -121,8 +121,8 @@ int cst_tool_session_search(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
     char *line = NULL;
     size_t cap = 0;
     cst_buf_t one = {0};
-    ssize_t got;
-    while ((got = getline(&line, &cap, fp)) > 0) {
+    long long got;
+    while ((got = os_getline(&line, &cap, fp)) > 0) {
       lineno++;
       scanned_bytes += got;
       /* A tool output line can be megabytes (a whole file read back): such a

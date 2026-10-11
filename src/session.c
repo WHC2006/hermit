@@ -15,39 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _WIN32
-typedef long long cst_ssize_t;
-static cst_ssize_t cst_getline(char **lineptr, size_t *n, FILE *stream) {
-  if (!lineptr || !n || !stream)
-    return -1;
-  if (!*lineptr || *n == 0) {
-    *n = 256;
-    *lineptr = (char *)malloc(*n);
-    if (!*lineptr)
-      return -1;
-  }
-  size_t len = 0;
-  int c = 0;
-  while ((c = fgetc(stream)) != EOF) {
-    if (len + 2 > *n) {
-      size_t nn = (*n) * 2;
-      char *nb = (char *)realloc(*lineptr, nn);
-      if (!nb)
-        return -1;
-      *lineptr = nb;
-      *n = nn;
-    }
-    (*lineptr)[len++] = (char)c;
-    if (c == '\n')
-      break;
-  }
-  if (len == 0 && c == EOF)
-    return -1;
-  (*lineptr)[len] = 0;
-  return (cst_ssize_t)len;
-}
-#define getline cst_getline
-#endif
+#include "os_compat.h"
 
 struct cst_session {
   char path[4096];
@@ -158,7 +126,7 @@ static void load_existing(cst_session_t *s) {
     return;
   char *line = NULL;
   size_t cap = 0;
-  while (getline(&line, &cap, rp) != -1) {
+  while (os_getline(&line, &cap, rp) != -1) {
     cJSON *o = cJSON_Parse(line);
     if (!o || !cJSON_IsObject(o)) {
       cJSON_Delete(o);

@@ -2,6 +2,7 @@
 #define CST_OS_COMPAT_H
 
 #include <stddef.h>
+#include <stdio.h>
 #include <time.h>
 
 #ifdef __cplusplus
@@ -11,6 +12,13 @@ extern "C" {
 #ifndef OS_PATH_MAX
 #define OS_PATH_MAX 4096
 #endif
+
+/* --- text --- */
+/* One line of a file into *lineptr, growing it as needed: POSIX getline(3),
+ * which a MinGW CRT does not have (the session file readers used it directly
+ * and only the Windows build noticed). Returns the number of bytes read -- 0
+ * for an empty line -- or -1 at the end of the file. */
+long long os_getline(char **lineptr, size_t *n, FILE *stream);
 
 /* --- path --- */
 int os_path_is_abs(const char *p);

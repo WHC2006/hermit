@@ -1217,3 +1217,40 @@ int unsetenv(const char *name) {
 }
 
 #endif /* _WIN32 */
+
+/* getline(3) itself where the libc has it; the same thing spelled out with
+ * fgetc() where it does not (Windows), so the callers read the same on every
+ * platform. */
+long long os_getline(char **lineptr, size_t *n, FILE *stream) {
+#ifndef _WIN32
+  return (long long)getline(lineptr, n, stream);
+#else
+  if (!lineptr || !n || !stream)
+    return -1;
+  if (!*lineptr || *n == 0) {
+    *n = 256;
+    *lineptr = (char *)malloc(*n);
+    if (!*lineptr)
+      return -1;
+  }
+  size_t len = 0;
+  int c = 0;
+  while ((c = fgetc(stream)) != EOF) {
+    if (len + 2 > *n) {
+      const size_t nn = (*n) * 2;
+      char *nb = (char *)realloc(*lineptr, nn);
+      if (!nb)
+        return -1;
+      *lineptr = nb;
+      *n = nn;
+    }
+    (*lineptr)[len++] = (char)c;
+    if (c == '\n')
+      break;
+  }
+  if (len == 0 && c == EOF)
+    return -1;
+  (*lineptr)[len] = 0;
+  return (long long)len;
+#endif
+}
