@@ -8,6 +8,10 @@
 
 #include "UiTest.h"
 
+#include <QGuiApplication>
+#include <QClipboard>
+#include <QFile>
+#include <QImage>
 #include <QPointingDevice>
 #include <QQuickItem>
 #include <QQmlApplicationEngine>
@@ -328,6 +332,44 @@ int runUiTest(AgentCore &core, const QString &size) {
     check(!panel->isVisible(), QStringLiteral("Close puts the dialog away"));
   } else {
     check(false, QStringLiteral("the dialog has a model field"));
+  }
+
+  /* --- attachments: a file goes next to the session -------------------- */
+  const QString att = core.workspace() + QStringLiteral("/note.txt");
+  {
+    QFile f(att);
+    f.open(QIODevice::WriteOnly);
+    f.write("hello from a fixture\n");
+  }
+  check(core.attachFile(att).isEmpty(),
+        QStringLiteral("a file on disk can be attached"));
+  check(core.pendingAttachments().size() == 1,
+        QStringLiteral("the engine reports one attachment for the next prompt"));
+  check(core.pendingAttachments().first().contains(QLatin1String("note.txt")),
+        QStringLiteral("the attachment names the file it came from"));
+  check(!core.attachFile(QStringLiteral("/no/such/file-here")).isEmpty(),
+        QStringLiteral("a missing file is refused with a reason"));
+  QTest::qWait(120);
+  check(countNamed(win->contentItem(), QStringLiteral("attachChip")) == 1,
+        QStringLiteral("the composer lists it"));
+  maybeShot(win, QStringLiteral("-attach"));
+  clickMouse(win, QStringLiteral("clearAttachments"));
+  check(core.pendingAttachments().isEmpty(),
+        QStringLiteral("clear all drops them"));
+
+  /* the paste path: an image on the clipboard becomes an attachment */
+  QGuiApplication *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+  if (gui && gui->clipboard()) {
+    QImage img(8, 8, QImage::Format_RGB32);
+    img.fill(Qt::red);
+    gui->clipboard()->setImage(img);
+    check(core.clipboardHasImage(), QStringLiteral("the clipboard image is seen"));
+    check(core.attachClipboard().isEmpty() &&
+              core.pendingAttachments().size() == 1,
+          QStringLiteral("an image on the clipboard is attached"));
+    core.clearPending();
+  } else {
+    check(false, QStringLiteral("there is a clipboard to paste from"));
   }
 
   /* --- a narrow window: dock -> drawer, and the button opens it --- */

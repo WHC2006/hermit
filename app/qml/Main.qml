@@ -326,18 +326,61 @@ ApplicationWindow {
             }
 
             Composer {
+                id: composer
                 Layout.fillWidth: true
                 Layout.leftMargin: win.compact ? Theme.gap : Theme.gapL
                 Layout.rightMargin: win.compact ? Theme.gap : Theme.gapL
                 Layout.bottomMargin: win.compact ? Theme.gap : Theme.gapL
                 running: agent.running
                 compact: win.compact
+                attachments: agent.pending
                 onSubmitted: function (text) { win.submit(text) }
             }
         }
     }
 
     // ---- compact: the sidebar slides in over the transcript --------------
+    /* Files dropped anywhere on the window: the engine copies them next to
+     * the session and the next prompt carries them. The picker and Ctrl+V in
+     * the composer land in the same list. */
+    DropArea {
+        id: dropZone
+        objectName: "dropZone"
+        anchors.fill: parent
+        onDropped: function (drop) {
+            if (!drop.hasUrls)
+                return
+            let note = ""
+            let n = 0
+            for (let i = 0; i < drop.urls.length; i++) {
+                const r = agent.attachFile(composer.localPath(drop.urls[i]))
+                if (r.length)
+                    note = r
+                else
+                    n++
+            }
+            composer.note = note.length ? note
+                                        : n + (n === 1 ? " file attached" : " files attached")
+            drop.accept()
+        }
+    }
+
+    // While something is dragged over the window, say what will happen.
+    Rectangle {
+        anchors.fill: parent
+        visible: dropZone.containsDrag
+        color: "transparent"
+        border.width: 2
+        border.color: Theme.accent
+        Text {
+            anchors.centerIn: parent
+            text: "drop to attach"
+            color: Theme.accent
+            font.pixelSize: Theme.bodySize
+            font.bold: true
+        }
+    }
+
     Rectangle {
         id: scrim
         objectName: "navScrim"

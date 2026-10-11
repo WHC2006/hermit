@@ -618,9 +618,10 @@ void cst_attach_describe(const cst_attachment_t *a, char *out, size_t out_sz) {
   if (a->bytes >= 1024 * 1024)
     snprintf(out, out_sz, "%s%s %.1f MB", dim, kind,
              (double)a->bytes / (1024 * 1024));
+  else if (a->bytes >= 1024)
+    snprintf(out, out_sz, "%s%s %.1f KB", dim, kind, (double)a->bytes / 1024);
   else
-    snprintf(out, out_sz, "%s%s %.0f KB", dim, kind,
-             (double)a->bytes / 1024);
+    snprintf(out, out_sz, "%s%s %lld B", dim, kind, a->bytes);
 }
 
 /* --- lifetime ------------------------------------------------------------ */

@@ -1,8 +1,12 @@
 #include "AgentCore.h"
 
+#include <QBuffer>
+#include <QClipboard>
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -182,6 +186,9 @@ void AgentCore::finishTurn(int rc, const QString &err) {
   Turn *t = static_cast<Turn *>(sender());
   post([this, rc, err] {
     setRunning(false);
+    /* The prompt carried whatever was pending; the engine dropped it. */
+    m_attachNames.clear();
+    emit pendingChanged();
     emit turnFinished(rc, err);
   });
   if (t) {
@@ -662,6 +669,87 @@ QVariantMap AgentCore::usage() const {
   m["turnPrompt"] = static_cast<qlonglong>(turn.prompt);
   m["turnOut"] = static_cast<qlonglong>(turn.out);
   return m;
+}
+
+/* --- attachments ---------------------------------------------------------- */
+
+QStringList AgentCore::pendingAttachments() const {
+  QStringList out;
+  if (!m_agent)
+    return out;
+  const int n = cst_agent_pending_count(m_agent);
+  for (int i = 0; i < n; i++) {
+    char line[256] = "";
+    if (cst_agent_pending_describe(m_agent, i, line, sizeof(line)) != 0)
+      continue;
+    /* The engine describes what the model gets ("png 12.0 KB"); the file it
+     * came from is the window's own business, so the name goes in front. */
+    const QString desc = utf8(line);
+    out << (i < m_attachNames.size()
+                ? QStringLiteral("%1 — %2").arg(m_attachNames.at(i), desc)
+                : desc);
+  }
+  return out;
+}
+
+QString AgentCore::attachFile(const QString &path) {
+  if (!m_agent)
+    return QStringLiteral("no engine");
+  if (path.isEmpty())
+    return QStringLiteral("no file");
+  char err[256] = "";
+  if (cst_agent_attach_file(m_agent, path.toUtf8().constData(), err,
+                            sizeof(err)) != 0)
+    return utf8(err[0] ? err : "that file cannot be attached");
+  m_attachNames << QFileInfo(path).fileName();
+  emit pendingChanged();
+  return QString();
+}
+
+QString AgentCore::attachClipboard() {
+  if (!m_agent)
+    return QStringLiteral("no engine");
+  QGuiApplication *gui =
+      qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+  if (!gui || !gui->clipboard())
+    return QStringLiteral("no clipboard here");
+  /* An image is what this is for: text belongs to the editor's own paste. */
+  const QImage img = gui->clipboard()->image();
+  if (img.isNull())
+    return QStringLiteral("no image on the clipboard");
+  QByteArray png;
+  QBuffer buf(&png);
+  buf.open(QIODevice::WriteOnly);
+  if (!img.save(&buf, "PNG"))
+    return QStringLiteral("cannot encode the clipboard image");
+  char err[256] = "";
+  if (cst_agent_attach_bytes(m_agent, "clipboard.png", png.constData(),
+                             static_cast<size_t>(png.size()), err,
+                             sizeof(err)) != 0)
+    return utf8(err[0] ? err : "the clipboard image was refused");
+  m_attachNames << QStringLiteral("clipboard.png");
+  emit pendingChanged();
+  return QString();
+}
+
+void AgentCore::clearPending() {
+  if (!m_agent)
+    return;
+  cst_agent_pending_clear(m_agent);
+  m_attachNames.clear();
+  emit pendingChanged();
+}
+
+bool AgentCore::clipboardHasImage() const {
+  QGuiApplication *gui =
+      qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+  if (!gui || !gui->clipboard())
+    return false;
+  return !gui->clipboard()->image().isNull();
+}
+
+int AgentCore::seesImages() const {
+  return m_agent ? cst_agent_sees_images(m_agent) : 0;
 }
 
 /* --- tools the front end provides ---------------------------------------- */
