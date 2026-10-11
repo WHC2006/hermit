@@ -1,0 +1,59 @@
+/* How the front end hands a tool to the engine.
+ *
+ * A tool implemented in C++ is an ordinary cst_tool_def_t: the engine owns a
+ * copy of the definition, so a static (or stack) value is enough, and
+ * `ud`/`run_ex` keep pointing at the front end's state. The callback runs on
+ * the turn's worker thread -- touch Qt objects only through queued signals.
+ *
+ * See app/src/platform/linux/NotifyTool.cpp for a worked example, and
+ * tests/test_embed.c for the same contract without Qt.
+ */
+
+#ifndef CST_APP_TOOLPROVIDER_H
+#define CST_APP_TOOLPROVIDER_H
+
+#include <QString>
+
+#include "cst_tools.h"
+
+/* The engine wrapper of the front end (core/AgentCore.h). Only a pointer
+ * travels through this header, so the class stays incomplete here. */
+class AgentCore;
+
+namespace app {
+
+/* Fill a definition in one place, so every front-end tool carries the same
+ * metadata (class + policy name + platform list + probe). */
+inline void setMeta(cst_tool_def_t *def, const char *name, const char *desc,
+                    cst_tool_perm_t perm, const char *perm_name,
+                    const char *const *platforms,
+                    int (*available)(char *, size_t)) {
+  def->name = name;
+  def->desc = desc;
+  def->perm = perm;
+  def->perm_name = perm_name;
+  def->platforms = platforms;
+  def->available = available;
+}
+
+/* Tools that only work on the phone. */
+extern const char *const kAndroidOnly[];
+/* Tools that only work on a desktop (linux / win / macos). */
+extern const char *const kDesktopOnly[];
+
+/* The platform tools this app provides. Called once the engine exists;
+ * returns how many were registered. */
+int registerPlatformTools(AgentCore *core);
+/* Drop them again (they belong to the owners "app:*"). */
+void unregisterPlatformTools(AgentCore *core);
+
+/* One entry point per platform, implemented by the file under
+ * src/platform/<os>/; ToolProvider.cpp picks one at compile time. */
+int platformRegisterLinux(AgentCore *core);
+int platformRegisterMac(AgentCore *core);
+int platformRegisterWindows(AgentCore *core);
+int platformRegisterAndroid(AgentCore *core);
+
+}  // namespace app
+
+#endif /* CST_APP_TOOLPROVIDER_H */

@@ -6,6 +6,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(CST_BUILD_TUI "Build ncurses/PDCurses TUI" ON)
 option(CST_BUILD_WEBUI "Build the HTTP/SSE WebUI (--web)" ON)
+option(CST_BUILD_APP "Build the Qt front end in app/ (in-process engine, no port)" OFF)
 option(CST_NATIVE_ARCH "Pass -march=native to sashidown" OFF)
 option(CST_BUNDLE_BUSYBOX "Install placeholder/scripts for busybox beside binary" ON)
 
@@ -63,6 +64,29 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
             "${SD_DIR}/libsashidown.a" "${SASHIDOWN_A}"
     COMMAND ${CST_MAKE} -C "${SD_DIR}" clean
     COMMENT "Building libsashidown for MinGW"
+    VERBATIM)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Android")
+  # The host archive has to stay host-built (the CLI, the tests and the
+  # Makefile link it), so the NDK build keeps its own copy, one per ABI.
+  # CMake's compiler is plain clang (the --target/--sysroot flags live in its
+  # own variables), so the vendor make gets the per-target wrapper instead:
+  # aarch64-linux-android24-clang carries both.
+  get_filename_component(_SD_CC_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
+  string(REPLACE "-none" "" _SD_TRIPLE "${CMAKE_C_COMPILER_TARGET}")
+  set(_SD_CC "${_SD_CC_BIN}/${_SD_TRIPLE}-clang")
+  if(NOT EXISTS "${_SD_CC}")
+    set(_SD_CC "${CMAKE_C_COMPILER}")
+  endif()
+  set(SASHIDOWN_A "${SD_DIR}/libsashidown-${ANDROID_ABI}.a")
+  add_custom_command(
+    OUTPUT "${SASHIDOWN_A}"
+    COMMAND ${CST_MAKE} -C "${SD_DIR}" clean
+    COMMAND ${CST_MAKE} -C "${SD_DIR}" libsashidown.a
+            CC=${_SD_CC} AR=${CMAKE_AR} RANLIB=${CMAKE_RANLIB}
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${SD_DIR}/libsashidown.a" "${SASHIDOWN_A}"
+    COMMAND ${CST_MAKE} -C "${SD_DIR}" clean
+    COMMENT "Building libsashidown for Android (${ANDROID_ABI})"
     VERBATIM)
 else()
   set(SASHIDOWN_A "${SD_DIR}/libsashidown.a")
@@ -181,7 +205,34 @@ if(WIN32)
   set_source_files_properties(${_CST_TRE_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
-set(CST_SOURCES ${CST_CORE_SOURCES} src/main.c)
+# --- the engine as a library ---------------------------------------------
+# cstcore is the core without main()/TUI: the CLI links it and the Qt front
+# end in app/ (CST_BUILD_APP) embeds the very same objects in-process, so the
+# engine is compiled once per build instead of once per front end.
+add_library(cstcore STATIC ${CST_CORE_SOURCES})
+add_dependencies(cstcore sashidown)
+target_include_directories(cstcore PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${SD_DIR}/include"
+  "${CJSON_DIR}"
+)
+target_compile_definitions(cstcore PRIVATE _GNU_SOURCE)
+if(WIN32)
+  target_compile_definitions(cstcore PRIVATE _WIN32_WINNT=0x0A00)
+  target_link_libraries(cstcore PUBLIC
+    "${SASHIDOWN_A}" CURL::libcurl Threads::Threads
+    ws2_32 crypt32 secur32 bcrypt advapi32 user32)
+else()
+  target_compile_definitions(cstcore PRIVATE _XOPEN_SOURCE_EXTENDED)
+  target_link_libraries(cstcore PUBLIC
+    "${SASHIDOWN_A}" CURL::libcurl Threads::Threads m)
+endif()
+
+if(CST_BUILD_APP)
+  add_subdirectory(app)
+endif()
+
+set(CST_SOURCES src/main.c)
 
 if(CST_BUILD_TUI)
   list(APPEND CST_SOURCES src/textsel.c src/tui.c)
@@ -204,14 +255,8 @@ if(NOT WIN32)
   target_compile_definitions(cst-agent PRIVATE _XOPEN_SOURCE_EXTENDED)
 endif()
 
-target_link_libraries(cst-agent PRIVATE
-  "${SASHIDOWN_A}"
-  CURL::libcurl
-  Threads::Threads
-)
-if(NOT WIN32)
-  target_link_libraries(cst-agent PRIVATE m)
-endif()
+# cstcore carries sashidown, curl, threads and libm as usage requirements.
+target_link_libraries(cst-agent PRIVATE cstcore)
 
 set(CST_WIN_CURSES "ncurses" CACHE STRING "Windows TUI backend: ncurses or pdcurses")
 set_property(CACHE CST_WIN_CURSES PROPERTY STRINGS ncurses pdcurses)
@@ -330,7 +375,8 @@ set(_CST_CORE_TESTS test_llm_body test_prefix_stable test_sse_decode
     test_undo test_config test_models test_model_registry test_sandbox
     test_keymap test_shell_compact test_skills
     test_plugins test_mcp test_subagent test_lowil
-    test_win_utf8 test_os_dir test_tmpdir)
+    test_win_utf8 test_os_dir test_tmpdir
+    test_tool_meta test_embed)
 if(CST_BUILD_WEBUI)
   # test_webui drives the real server; the stub has nothing to test.
   list(APPEND _CST_CORE_TESTS test_webui)

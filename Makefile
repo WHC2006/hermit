@@ -120,6 +120,10 @@ CORE_SRC = \
 
 SRC = $(CORE_SRC) src/textsel.c src/tui.c src/main.c
 OBJ = $(SRC:.c=.o)
+# The core as a static library: what the Qt app embeds in-process (app/), so
+# the GUI links the same engine the CLI/TUI/WebUI run. No TUI, no main.
+CORE_OBJ = $(CORE_SRC:.c=.o)
+CST_CORE_LIB = libcstcore.a
 HDRS = $(wildcard include/*.h) $(wildcard src/tools/*.h) $(CJSON_DIR)/cJSON.h \
 	.gen/models_builtin.inc .gen/web_assets.inc
 
@@ -141,6 +145,8 @@ TESTS = \
 	tests/test_diff \
 	tests/test_tools_fs \
 	tests/test_registry \
+	tests/test_tool_meta \
+	tests/test_embed \
 	tests/test_undo \
 	tests/test_config \
 	tests/test_models \
@@ -171,7 +177,11 @@ TEST_OS_SRC = src/os_compat.c src/os_win.c src/util.c
 
 .PHONY: all clean check demo sashidown-lib FORCE cmake-gcc cmake-clang asan install uninstall
 
-all: sashidown-lib cst-agent
+all: sashidown-lib cst-agent $(CST_CORE_LIB)
+
+$(CST_CORE_LIB): $(CORE_OBJ) FORCE
+	rm -f $@
+	$(AR) rcs $@ $(CORE_OBJ)
 
 cmake-gcc:
 	cmake -B build-gcc -DCMAKE_C_COMPILER=gcc -DCST_BUILD_TUI=ON
@@ -257,7 +267,8 @@ demo: cst-agent
 	./cst-agent --demo-ctl --workspace .
 
 clean:
-	rm -f $(OBJ) cst-agent $(TESTS) .gen/models_builtin.inc .gen/web_assets.inc
+	rm -f $(OBJ) cst-agent $(CST_CORE_LIB) $(TESTS) .gen/models_builtin.inc \
+		.gen/web_assets.inc
 
 install: cst-agent
 	install -d "$(DESTDIR)$(PREFIX)/bin"

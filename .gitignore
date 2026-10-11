@@ -28,10 +28,16 @@ third_party/busybox-src/
 third_party/prefix-mingw/
 third_party/prefix-linux-*/
 third_party/build-linux-*/
+third_party/prefix-android-*/
+third_party/build-android-*/
 third_party/src/
 vendor/sashidown/*.o
 vendor/sashidown/src/*.o
 vendor/sashidown/libsashidown.a
+vendor/sashidown/libsashidown-*.a
 vendor/sashidown/libsashidown-mingw.a
 .gen/
 .build-tmp/
+
+# the engine as a static library (app/ links it; built by `make`)
+libcstcore.a

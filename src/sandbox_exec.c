@@ -24,7 +24,13 @@
 #include <sddl.h>
 #endif
 
-#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+/* Android keeps the plain exec path, like its Landlock branch above: the NDK
+ * build compiles the seccomp supervisor, the probe then reports "seccomp",
+ * but on the device the writes outside the workspace are not denied
+ * (tests/test_sandbox.c:308). Claiming a sandbox that does not hold is worse
+ * than reporting none -- see docs/android.md. */
+#if defined(__linux__) && !defined(__ANDROID__) &&                            \
+    (defined(__x86_64__) || defined(__aarch64__))
 #include <fcntl.h>
 #include <linux/audit.h>
 #include <linux/filter.h>

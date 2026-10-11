@@ -108,8 +108,13 @@ static void test_tool_calls_and_null_content(void) {
   EXPECT(cJSON_IsString(tid) && strcmp(tid->valuestring, "c1") == 0,
          "tool_call_id");
   const cJSON *tools = cJSON_GetObjectItemCaseSensitive(j, "tools");
-  EXPECT(cJSON_IsArray(tools) && cJSON_GetArraySize(tools) >= 4,
+  /* The exact set depends on the host: a tool whose platform probe fails is
+   * offered nowhere, so look for a core tool instead of counting. */
+  char *tj = tools ? cJSON_PrintUnformatted(tools) : NULL;
+  EXPECT(cJSON_IsArray(tools) && cJSON_GetArraySize(tools) >= 4 && tj &&
+             strstr(tj, "read_file") != NULL,
          "tools[] schema present");
+  free(tj);
   const cJSON *choice = cJSON_GetObjectItemCaseSensitive(j, "tool_choice");
   EXPECT(cJSON_IsString(choice) && strcmp(choice->valuestring, "auto") == 0,
          "tool_choice auto");

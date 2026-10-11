@@ -138,7 +138,13 @@ int main(void) {
   }
 
   cJSON *all = cst_tools_schema_cfg(&cfg);
-  EXPECT(cJSON_GetArraySize(all) == cst_tool_count(), "default: every tool");
+  /* Every tool the host can actually run is offered in the default profile;
+   * one whose platform probe fails (the clipboard without a helper) is not. */
+  int usable = 0;
+  for (int i = 0; i < cst_tool_count(); i++)
+    if (cst_tool_available(cst_tool_at(i), NULL, 0) == 0)
+      usable++;
+  EXPECT(cJSON_GetArraySize(all) == usable, "default: every usable tool");
   EXPECT(schema_has(all, "edit_file") && schema_has(all, "grep") &&
              schema_has(all, "web_fetch"),
          "default schema has new tools");

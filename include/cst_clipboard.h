@@ -31,6 +31,10 @@ int cst_clipboard_set_text(const char *text, size_t n, char *err,
  * for uncompressed 24/32-bit bitmaps, else a BMP. NULL when malformed. */
 char *cst_dib_to_image(const void *dib, size_t sz, size_t *n);
 
+/* 0 when this host has a clipboard to talk to (a helper on PATH, or the
+ * Win32/AppKit API), -1 with a reason otherwise. Cheap: no forks. */
+int cst_clipboard_available(char *why, size_t why_sz);
+
 #define CST_PASTE_MAX_PATHS 8
 #define CST_PASTE_PATH_MAX 1024
 

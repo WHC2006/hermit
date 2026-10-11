@@ -18,6 +18,51 @@ static void set_err(char *err, size_t err_sz, const char *msg) {
     snprintf(err, err_sz, "%s", msg);
 }
 
+#ifndef _WIN32
+/* PATH lookup without shelling out: cheap enough for a capability probe. */
+static int on_path(const char *name) {
+  const char *path = getenv("PATH");
+  if (!path)
+    return 0;
+  for (const char *p = path;;) {
+    const char *colon = strchr(p, ':');
+    size_t len = colon ? (size_t)(colon - p) : strlen(p);
+    char cand[4096];
+    if (len + strlen(name) + 2 < sizeof(cand)) {
+      if (len == 0)
+        snprintf(cand, sizeof(cand), "./%s", name);
+      else
+        snprintf(cand, sizeof(cand), "%.*s/%s", (int)len, p, name);
+      if (access(cand, X_OK) == 0)
+        return 1;
+    }
+    if (!colon)
+      break;
+    p = colon + 1;
+  }
+  return 0;
+}
+#endif
+
+int cst_clipboard_available(char *why, size_t why_sz) {
+  if (why && why_sz)
+    why[0] = 0;
+#ifdef _WIN32
+  return 0; /* the Win32 clipboard API is always there */
+#elif defined(__APPLE__)
+  return 0; /* pbpaste / pbcopy ship with the OS */
+#else
+  static const char *const helpers[] = {"wl-paste", "wl-copy", "xclip", NULL};
+  for (int i = 0; helpers[i]; i++)
+    if (on_path(helpers[i]))
+      return 0;
+  if (why && why_sz)
+    snprintf(why, why_sz,
+             "no clipboard helper on PATH (install wl-clipboard or xclip)");
+  return -1;
+#endif
+}
+
 static void put_le32(unsigned char *p, unsigned long v) {
   p[0] = (unsigned char)(v & 0xff);
   p[1] = (unsigned char)((v >> 8) & 0xff);

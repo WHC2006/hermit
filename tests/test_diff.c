@@ -77,10 +77,26 @@ static char *gnu_diff(const char *a, const char *b) {
 }
 
 static int have_gnu_diff(void) {
+#ifdef _WIN32
+  return 0; /* gnu_diff() has no implementation there */
+#else
+  /* Android's toybox diff (and busybox's) print the same "@@ -1 +1 @@" for a
+   * one-line change but group hunks and context their own way, so the layout
+   * comparisons only make sense against real diffutils. */
+  FILE *pp = popen("LC_ALL=C diff --version 2>/dev/null", "r");
+  char line[128] = "";
+  if (pp) {
+    if (!fgets(line, sizeof(line), pp))
+      line[0] = 0;
+    pclose(pp);
+  }
+  if (!strstr(line, "GNU diffutils"))
+    return 0;
   char *o = gnu_diff("x\n", "y\n");
   int ok = o && strstr(o, "@@ -1 +1 @@");
   free(o);
   return ok;
+#endif
 }
 
 static char *mine(const char *a, const char *b) {

@@ -1699,9 +1699,32 @@ static int h_settings_get(cst_http_conn_t *c, void *ud) {
     cJSON_AddStringToObject(t, "name", d->name);
     cJSON_AddStringToObject(t, "perm", (int)d->perm < 6 ? wui_perm_names[d->perm]
                                                          : "?");
+    cJSON_AddStringToObject(t, "perm_name", cst_tool_perm_name(d));
     cJSON_AddBoolToObject(t, "on", cst_tool_active(cfg, d));
     cJSON_AddBoolToObject(t, "off", cst_tool_disabled(cfg, d->name));
     cJSON_AddStringToObject(t, "desc", first);
+    if (d->platforms) {
+      cJSON *pl = cJSON_AddArrayToObject(t, "platforms");
+      for (int k = 0; pl && d->platforms[k]; k++)
+        cJSON_AddItemToArray(pl, cJSON_CreateString(d->platforms[k]));
+    }
+    char why[160] = "";
+    if (cst_tool_available(d, why, sizeof(why)) != 0) {
+      cJSON_AddBoolToObject(t, "available", 0);
+      cJSON_AddStringToObject(t, "why", why);
+    } else {
+      cJSON_AddBoolToObject(t, "available", 1);
+    }
+    if (d->params[0].name) {
+      cJSON *pa = cJSON_AddArrayToObject(t, "params");
+      for (int k = 0; pa && k < CST_TOOL_MAX_PARAMS && d->params[k].name; k++) {
+        cJSON *p = cJSON_CreateObject();
+        cJSON_AddStringToObject(p, "name", d->params[k].name);
+        cJSON_AddStringToObject(p, "type", d->params[k].type);
+        cJSON_AddBoolToObject(p, "required", d->params[k].required);
+        cJSON_AddItemToArray(pa, p);
+      }
+    }
     if (d->owner)
       cJSON_AddStringToObject(t, "owner", d->owner);
     cJSON_AddItemToArray(tools, t);

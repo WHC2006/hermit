@@ -62,6 +62,14 @@ typedef int (*cst_tool_run_ex_fn)(const cst_tool_ctx_t *ctx,
                                   const ctl_tool_call_t *call,
                                   cst_tool_result_t *r, void *ud);
 
+/* Platforms a tool exists on, for def.platforms (NULL-terminated).
+ * CST_PLAT_DESKTOP covers linux / win / macos; an app-provided tool can
+ * declare its own, e.g. a static {"android", NULL} in the Qt frontend. */
+extern const char *const CST_PLAT_DESKTOP[];
+/* Host platform: "linux" | "win" | "macos" | "android" | "termux" | "other".
+ * CST_PLATFORM overrides it (tests, cross checks). */
+const char *cst_platform_name(void);
+
 typedef struct {
   const char *name;
   const char *desc;
@@ -81,10 +89,34 @@ typedef struct {
   const char *owner; /* "plugin:<name>", "mcp:<server>", ... */
   /* Non-READ tools that may still join a parallel batch for this call. */
   int (*parallel)(const ctl_tool_call_t *call, void *ud);
+  /* --- capability metadata (discovery + availability) ------------------- */
+  /* Fine-grained policy name for permissions.json and consent UIs
+   * ("read","write","delete","shell","net","notify","device","ui","meta").
+   * NULL falls back to the class name of perm. */
+  const char *perm_name;
+  /* Platforms the tool exists on (NULL = everywhere). A tool that is not
+   * for this host never reaches the prompt or tools[]. */
+  const char *const *platforms;
+  /* Probe: 0 when the tool can run here, -1 with a reason in why (NULL =
+   * always). Keep it cheap (no forks); the answer is cached until
+   * cst_tool_meta_reload(). */
+  int (*available)(char *why, size_t why_sz);
 } cst_tool_def_t;
 
+/* 0 when t exists on this platform. */
+int cst_tool_platform_ok(const cst_tool_def_t *t);
+/* 0 when the tool can run here, -1 with a reason in why. Cached. */
+int cst_tool_available(const cst_tool_def_t *t, char *why, size_t why_sz);
+/* Drop cached probes (a platform service appeared or went away). */
+void cst_tool_meta_reload(void);
+/* Policy name of t: perm_name, or the class default of perm. */
+const char *cst_tool_perm_name(const cst_tool_def_t *t);
+
 /* Add a tool at runtime (strings are copied, ud is not). Safe while turns
- * run; returns 0, or -1 when the name is taken or the table is full. */
+ * run; returns 0, or -1 when the name is taken or the table is full. An
+ * app-provided tool may take a name whose built-in cannot run on this host
+ * (the Android clipboard replacing the xclip one) and then shadows it for
+ * lookups: one capability, one name. */
 int cst_tool_register(const cst_tool_def_t *def);
 /* Drop every dynamic tool of owner (call only while no turn runs). */
 int cst_tool_unregister_owner(const char *owner);
