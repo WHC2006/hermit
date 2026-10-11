@@ -201,18 +201,25 @@ ApplicationWindow {
     }
 
     // ---- the shell -------------------------------------------------------
-    header: ToolBar {
+    /* A plain Rectangle, not a ToolBar. A Controls ToolBar hands its children
+     * to a style-owned contentItem, and on this phone that item sat 35 px below
+     * the bar itself -- header y 0 h 42 with its gear at y 56 -- so the gear
+     * was drawn, and clicked, outside the header, over the sidebar. A
+     * Rectangle puts its children where it is (checked with --uitest on the
+     * device and on both styles at home). */
+    header: Rectangle {
         id: appBar
+        objectName: "appBar"
         implicitHeight: Theme.headerHeight
-        background: Rectangle {
-            color: Theme.surface
-            Rectangle {
-                anchors.bottom: parent.bottom
-                width: parent.width
-                height: 1
-                color: Theme.border
-            }
+        color: Theme.surface
+
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: Theme.border
         }
+
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: Theme.pad

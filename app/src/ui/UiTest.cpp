@@ -20,6 +20,7 @@
 #include <QPainter>
 #include <QPointingDevice>
 #include <QQuickItem>
+#include <QQuickStyle>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
@@ -84,6 +85,19 @@ void check(bool ok, const QString &what) {
   }
   if (!ok)
     g_fail++;
+}
+
+/* A line in the run's log that is not a check: what the window looked like at
+ * a step, for the cases where "it did nothing" is all the checks can say. */
+void note(const QString &what) {
+  std::printf("note %s\n", qPrintable(what));
+  std::fflush(stdout);
+  if (g_runLog.isOpen()) {
+    g_runLog.write("note ");
+    g_runLog.write(what.toUtf8());
+    g_runLog.write("\n");
+    g_runLog.flush();
+  }
 }
 
 /* Every item with this objectName in the visual tree. A view that has just
@@ -665,6 +679,29 @@ int runUiTest(AgentCore &core, const QString &size) {
   clickMouse(win, QStringLiteral("settingsButton"));
   QQuickItem *panel = item(win, QStringLiteral("settingsPanel"));
   check(panel && panel->isVisible(), QStringLiteral("the gear opens the settings dialog"));
+  /* Where the pieces actually are, whether or not that worked: a click goes to
+   * whatever is on top at that point, and a style lays a header out its own
+   * way -- the phone runs a different style from a desktop (Universal against
+   * Basic), which is where the header's content ended up 35 px below the
+   * header itself. */
+  {
+    QQuickItem *bar = item(win, QStringLiteral("appBar"));
+    const QMargins safe = win->property("safeAreaMargins").value<QMargins>();
+    note(QStringLiteral("style %1, window %2x%3, header y %4 h %5, "
+                        "gear centre y %6, safe area %7/%8/%9/%10")
+             .arg(QQuickStyle::name())
+             .arg(win->width())
+             .arg(win->height())
+             .arg(bar ? bar->y() : -1)
+             .arg(bar ? bar->height() : -1)
+             .arg(item(win, QStringLiteral("settingsButton"))
+                      ? centre(item(win, QStringLiteral("settingsButton"))).y()
+                      : -1)
+             .arg(safe.left())
+             .arg(safe.top())
+             .arg(safe.right())
+             .arg(safe.bottom()));
+  }
   /* item() answers with an item that exists even when nothing is visible (the
    * QObject-tree fallback), so "the dialog is not open" is the invisible case
    * too. */
