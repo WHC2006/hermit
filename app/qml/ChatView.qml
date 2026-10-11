@@ -12,6 +12,7 @@ Item {
 
     ListView {
         id: list
+        objectName: "transcript"
         anchors.fill: parent
         anchors.leftMargin: Theme.gapL
         anchors.rightMargin: Theme.gapL

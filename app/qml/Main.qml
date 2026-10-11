@@ -22,6 +22,7 @@ ApplicationWindow {
     title: "CST-agent — " + (agent.workspace.length ? agent.workspace : "no workspace")
 
     property string statusText: ""
+    property var sessionsView: []         // the store, for the sidebar
     property bool navOpen: false          // the sliding sidebar, compact only
     property int sidebarWidth: 0          // 0 = follow the window width
     readonly property bool compact: width < Theme.compactBreakpoint
@@ -41,7 +42,12 @@ ApplicationWindow {
         running: agent.running
         status: win.statusText
         todo: agent.todo
+        sessions: win.sessionsView
+        sessionId: agent.sessionId
         onModeRequested: function (m) { agent.setMode(m) }
+        onSessionRequested: function (id) { win.switchSession(id) }
+        onSessionNewRequested: win.newSession()
+        onSessionDeleteRequested: function (id) { win.deleteSession(id) }
         onApprovalRequested: function (a) { agent.setApproval(a) }
         onPlanModeRequested: function (on) { agent.setPlanMode(on) }
     }
@@ -97,6 +103,38 @@ ApplicationWindow {
                             name: "", state: "", detail: "", output: "", exitCode: 0 })
         agent.send(text)
     }
+
+    // ---- sessions --------------------------------------------------------
+    function reloadSessions() { win.sessionsView = agent.sessions() }
+
+    // A stored session comes back as rows: the engine holds the transcript
+    // (AgentCore::history()), these rows only mirror it.
+    function replay() {
+        transcript.clear()
+        const rows = agent.history()
+        for (let i = 0; i < rows.length; i++)
+            transcript.append(rows[i])
+        chat.stickBottom = true
+    }
+
+    function switchSession(id) {
+        if (agent.switchSession(id))
+            win.reloadSessions()
+    }
+
+    function newSession() {
+        if (agent.newSession()) {
+            transcript.clear()
+            win.reloadSessions()
+        }
+    }
+
+    function deleteSession(id) {
+        if (agent.deleteSession(id))
+            win.reloadSessions()
+    }
+
+    Component.onCompleted: win.reloadSessions()
 
     // ---- the shell -------------------------------------------------------
     header: ToolBar {
@@ -334,6 +372,9 @@ ApplicationWindow {
     // ---- engine -> UI ----------------------------------------------------
     Connections {
         target: agent
+
+        function onSessionChanged() { win.reloadSessions(); win.replay() }
+        function onSessionListChanged() { win.reloadSessions() }
 
         function onAssistantDelta(text) { win.appendDelta("message", "agent", text) }
         function onThinkDelta(text) { win.appendDelta("think", "agent", text) }

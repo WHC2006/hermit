@@ -80,9 +80,9 @@ One shell, three sizes (everything is styled from `qml/Theme.qml`):
 
 `--uitest` checks this without a human: it loads the window, clicks with
 synthesized **mouse** events, taps with a synthesized **touch** device, types
-into the composer, then narrows the window to 460 px to assert the dock →
-drawer switch and opens/closes the drawer. One line per check, non-zero exit
-on failure:
+into the composer, drives the session list, then narrows the window to 460 px
+to assert the dock → drawer switch and opens/closes the drawer. One line per
+check, non-zero exit on failure:
 
 ```sh
 QT_QPA_PLATFORM=offscreen ./build-app/cst-agent-app --uitest
@@ -91,6 +91,36 @@ QT_QPA_PLATFORM=offscreen ./build-app/cst-agent-app --uitest
 # ok   touch tap on "coding" reaches the engine
 # ...
 ```
+
+## Sessions
+
+A GUI session is a file in the workspace's store (`.agent/sessions/<id>.jsonl`),
+the same one the CLI, the TUI and the WebUI use — `AgentCore::open()` resolves
+the workspace's current session before the engine starts, so nothing is written
+next to the process's working directory.
+
+- The sidebar lists the store (newest first): title or first prompt, message
+  count, "3h ago"; the open one is highlighted. `+ new` starts a session, `×`
+  deletes one (the engine first moves off a session it has open, so it never
+  sits on a file that is gone), and a click switches.
+- Switching **replays** the transcript: `AgentCore::history()` walks the stored
+  messages and returns the same rows the live signals build — messages,
+  thoughts, notes, and one card per tool call, with its result paired by name
+  (a call with no result keeps state `unfinished`, so no spinner runs
+  forever). A reopened session therefore renders like the turn that wrote it.
+- Session controls are disabled while a turn runs: switching would move the
+  engine out from under it.
+
+`--uitest` covers the flow end to end: `writeFixtureSession()` writes a small
+session through the store API (a tool call with its result), the checks click
+its row, assert the five replayed rows and the paired result, start two new
+sessions (the view empties), delete one by its `×` (the open one stays), and
+switch back.
+
+`--uitest` uses a scratch workspace unless `--workspace` is given, since it
+creates and deletes sessions. On a machine without a screen,
+`CST_APP_SHOT=shot.png` makes the run save the window as a PNG when it is
+done; `CST_APP_DUMP=1` prints how many session rows the visual tree holds.
 
 ## Tools the app provides
 
@@ -147,7 +177,8 @@ The build flag that keeps Unix helpers out of the picture is
 - [x] QML shell: transcript cards, tool cards with diff coloring, thinking
       blocks, consent/ask dialogs, sidebar, responsive dock/drawer layout,
       `--uitest` for mouse, touch and small-screen checks
+- [x] session list in the sidebar: new / switch / delete, transcript replay
 - [ ] a real turn driven through the window (needs a provider key)
-- [ ] session list / switch, attachments, settings page
+- [ ] attachments (drag in, paste), settings page (provider, model, key)
 - [ ] Kirigami (Breeze look), tray, global shortcuts
 - [ ] Android APK (engine in-process, JNI platform tools)

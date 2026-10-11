@@ -22,6 +22,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 #include "core/AgentCore.h"
 #include "core/ToolProvider.h"
@@ -142,6 +143,16 @@ int main(int argc, char **argv) {
   if (ws.isEmpty())
     ws = QDir::currentPath();
   ws = QFileInfo(ws).absoluteFilePath();
+
+  /* --uitest drives a scratch workspace when none was given: the session
+   * checks create and delete sessions, which is not something to do in
+   * whatever directory the app happened to be started from. */
+  std::unique_ptr<QTemporaryDir> scratch;
+  if (parser.isSet(uitestOpt) && parser.value(wsOpt).isEmpty()) {
+    scratch.reset(new QTemporaryDir);
+    if (scratch->isValid())
+      ws = scratch->path();
+  }
 
   AgentCore core;
   QString err;

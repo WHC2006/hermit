@@ -12,6 +12,7 @@
 #include <QMutex>
 #include <QObject>
 #include <QString>
+#include <QVariantList>
 #include <QWaitCondition>
 
 #include "cst_agent.h"
@@ -29,6 +30,7 @@ class AgentCore : public QObject {
   Q_PROPERTY(int approval READ approval WRITE setApproval NOTIFY approvalChanged)
   Q_PROPERTY(bool planMode READ planMode WRITE setPlanMode NOTIFY planModeChanged)
   Q_PROPERTY(QString todo READ todo NOTIFY todoChanged)
+  Q_PROPERTY(QString sessionId READ sessionId NOTIFY sessionChanged)
 
  public:
   explicit AgentCore(QObject *parent = nullptr);
@@ -48,10 +50,26 @@ class AgentCore : public QObject {
   int approval() const { return m_cfg.approval; }
   bool planMode() const { return m_cfg.plan_mode != 0; }
   QString todo() const { return m_todo; }
+  QString sessionId() const;
 
   /* Markdown -> HTML with the engine's own renderer (cst_web_md_html), so a
    * message looks the same here as it does in the WebUI. */
   Q_INVOKABLE QString renderMarkdown(const QString &text) const;
+
+  /* --- sessions (the workspace's .agent/sessions store) ------------------- */
+
+  /* Stored sessions, newest first; one map each: id, title (a rename, else
+   * empty), firstUser, messages, mtime (ms since the epoch), current. */
+  Q_INVOKABLE QVariantList sessions() const;
+  /* The open session as transcript rows, in exactly the shape the live
+   * signals build (kind, role, text, name, state, detail, output, exitCode,
+   * complete), so a reopened session renders like the turn that wrote it. */
+  Q_INVOKABLE QVariantList history() const;
+  /* None of these run during a turn; all return false when one does. */
+  Q_INVOKABLE bool newSession();
+  Q_INVOKABLE bool switchSession(const QString &id);
+  Q_INVOKABLE bool deleteSession(const QString &id);
+  Q_INVOKABLE bool renameSession(const QString &id, const QString &title);
 
   /* The engine, for the parts that need it (tool registration). */
   cst_agent_t *agent() const { return m_agent; }
@@ -85,6 +103,8 @@ class AgentCore : public QObject {
   void configChanged();
   void approvalChanged();
   void planModeChanged();
+  void sessionChanged();     /* another session is open now */
+  void sessionListChanged(); /* the store gained, lost or renamed one */
   void statusChanged(const QString &text);
   void assistantDelta(const QString &text);
   void thinkDelta(const QString &text);
@@ -104,6 +124,8 @@ class AgentCore : public QObject {
   friend class Turn;
   void finishTurn(int rc, const QString &err);
   void setRunning(bool on);
+  /* Re-read what a session switch changed (id, todo) and say so. */
+  void afterSessionChange();
 
   /* Hook trampolines (C, run on the worker thread). */
   static void hookStatus(const char *msg, void *ud);

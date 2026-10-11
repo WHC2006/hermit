@@ -31,6 +31,12 @@ Rectangle {
 
         RowLayout {
             spacing: Theme.gap
+            /* A handler, not a MouseArea: a layout decides the geometry of its
+             * children, and anchoring one of them is undefined behavior. */
+            TapHandler {
+                cursorShape: Qt.PointingHandCursor
+                onTapped: block.expanded = !block.expanded
+            }
             Text {
                 text: block.expanded ? "▾" : "▸"
                 color: Theme.textDim
@@ -49,11 +55,6 @@ Rectangle {
                 text: block.text.replace(/\s+/g, " ").trim()
                 color: Theme.textFaint
                 font.pixelSize: Theme.smallSize
-            }
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: block.expanded = !block.expanded
             }
         }
         Text {

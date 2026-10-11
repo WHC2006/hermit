@@ -8,6 +8,7 @@ Rectangle {
     id: card
     property string name: ""
     property string state: "pending"   // pending | ready | running | done | denied
+                                       // | unfinished (replayed, no result)
     property string detail: ""
     property string output: ""
     property int exitCode: 0
@@ -16,6 +17,7 @@ Rectangle {
 
     readonly property bool running: state === "pending" || state === "ready" || state === "running"
     readonly property color stateColor: state === "denied" ? Theme.err
+                                       : state === "unfinished" ? Theme.textFaint
                                        : running ? Theme.warn
                                        : hasResult && exitCode !== 0 ? Theme.err
                                        : Theme.ok
@@ -23,6 +25,7 @@ Rectangle {
                                       : state === "ready" ? "queued"
                                       : state === "running" ? "running"
                                       : state === "denied" ? "denied"
+                                      : state === "unfinished" ? "no result"
                                       : hasResult && exitCode !== 0 ? "failed" : "done"
 
     function lines() {

@@ -102,8 +102,8 @@ if(CST_APP_GUI)
     # Sources live in qml/, but a module whose files sit in a subdirectory of
     # the URI makes Qt register the types with relative URLs ("qmlRegisterType
     # requires absolute URLs" on every start).
-    foreach(_qml Main ChatView Sidebar MessageCard ToolCard ThinkBlock NoteLine
-                 TodoPanel Composer ConsentDialog AskDialog Theme)
+    foreach(_qml Main ChatView Sidebar SessionRow MessageCard ToolCard ThinkBlock
+                 NoteLine TodoPanel Composer ConsentDialog AskDialog Theme)
       set_source_files_properties(qml/${_qml}.qml PROPERTIES QT_RESOURCE_ALIAS ${_qml}.qml)
     endforeach()
     qt_add_qml_module(cst-agent-app
@@ -113,6 +113,7 @@ if(CST_APP_GUI)
         qml/Main.qml
         qml/ChatView.qml
         qml/Sidebar.qml
+        qml/SessionRow.qml
         qml/MessageCard.qml
         qml/ToolCard.qml
         qml/ThinkBlock.qml
