@@ -416,6 +416,25 @@ int runUiTest(AgentCore &core, const QString &size) {
           QStringLiteral("and the line is where the card is"));
   }
 
+  /* The approval switch is not decoration: the engine asks for a tool only
+   * when its own confirm_* flags say so (needs_confirm() in agent_loop.c),
+   * and every front end that has a consent dialog has to set them -- the
+   * window used to leave all three at zero, which is why "ask" never asked. */
+  {
+    const int was = core.approval();
+    core.setApproval(CST_APPROVAL_ASK);
+    const cst_agent_config_t *live = cst_agent_config(core.agent());
+    check(live && live->approval == CST_APPROVAL_ASK && live->confirm_shell &&
+              live->confirm_write && live->confirm_net,
+          QStringLiteral("'ask' reaches the engine as the three confirm flags"));
+    core.setApproval(CST_APPROVAL_YOLO);
+    live = cst_agent_config(core.agent());
+    check(live && live->approval == CST_APPROVAL_YOLO && !live->confirm_shell &&
+              !live->confirm_write && !live->confirm_net,
+          QStringLiteral("and 'yolo' takes them all away"));
+    core.setApproval(was); /* leave the machine as it was found */
+  }
+
   /* --- md_to_pdf: the front end's own document writer ------------------- */
   {
     const cst_tool_def_t *def = cst_tool_find("md_to_pdf");
