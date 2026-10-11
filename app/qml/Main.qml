@@ -374,6 +374,7 @@ ApplicationWindow {
 
             ChatView {
                 id: chat
+                objectName: "chatView"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 model: transcript
