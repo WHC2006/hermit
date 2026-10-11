@@ -135,6 +135,24 @@ QString writeFixtureSession(const QString &ws, const QString &id) {
   return id;
 }
 
+/* A picture of an interesting state on request: the only way to look at the
+ * layout on a machine without a screen (CST_APP_SHOT=shot.png makes the run
+ * write shot.png at the end and shot-settings.png while the settings dialog
+ * is open). */
+void maybeShot(QQuickWindow *win, const QString &suffix) {
+  if (!qEnvironmentVariableIsSet("CST_APP_SHOT"))
+    return;
+  const QString base = qEnvironmentVariable("CST_APP_SHOT");
+  const QString path =
+      suffix.isEmpty() ? base
+      : base.endsWith(QLatin1String(".png"))
+          ? base.left(base.size() - 4) + suffix + QStringLiteral(".png")
+          : base + suffix + QStringLiteral(".png");
+  std::printf("%s %s\n",
+              win->grabWindow().save(path) ? "note wrote" : "note cannot write",
+              qPrintable(path));
+}
+
 }  // namespace
 
 int runUiTest(AgentCore &core, const QString &size) {
@@ -278,6 +296,40 @@ int runUiTest(AgentCore &core, const QString &size) {
   check(core.sessionId() == fixture && list && list->property("count").toInt() == 5,
         QStringLiteral("switching back replays it again"));
 
+  /* --- provider, model, key: the settings dialog ------------------------ */
+  check(core.providers().size() > 0 &&
+            !core.providers().first().toMap().value(QStringLiteral("name"))
+                 .toString()
+                 .isEmpty(),
+        QStringLiteral("the provider presets are readable"));
+  check(core.useProvider(QStringLiteral("no-such-provider"), QString(), QString())
+            .contains(QLatin1String("no such provider")),
+        QStringLiteral("switching to an unknown provider is refused"));
+  check(core.usage().contains(QStringLiteral("requests")),
+        QStringLiteral("the token counters are readable"));
+
+  clickMouse(win, QStringLiteral("settingsButton"));
+  QQuickItem *panel = item(win, QStringLiteral("settingsPanel"));
+  check(panel && panel->isVisible(), QStringLiteral("the gear opens the settings dialog"));
+  check(countNamed(win->contentItem(), QStringLiteral("providerRow:")) > 0,
+        QStringLiteral("the dialog lists the providers"));
+  maybeShot(win, QStringLiteral("-settings"));
+  QQuickItem *mfield = item(win, QStringLiteral("settingsModel"));
+  if (mfield && panel) {
+    mfield->setProperty("text", QStringLiteral("cst-test-model"));
+    clickMouse(win, QStringLiteral("settingsApply"));
+    check(core.model() == QLatin1String("cst-test-model"),
+          QStringLiteral("the model picked in the dialog reaches the engine"));
+    QQuickItem *note = item(win, QStringLiteral("settingsNote"));
+    check(note && note->property("text").toString().contains(
+                      QLatin1String("cst-test-model")),
+          QStringLiteral("the dialog says what it is using now"));
+    clickMouse(win, QStringLiteral("settingsClose"));
+    check(!panel->isVisible(), QStringLiteral("Close puts the dialog away"));
+  } else {
+    check(false, QStringLiteral("the dialog has a model field"));
+  }
+
   /* --- a narrow window: dock -> drawer, and the button opens it --- */
   resizeTo(win, 460, 900);
   check(docked && !docked->isVisible(),
@@ -295,15 +347,8 @@ int runUiTest(AgentCore &core, const QString &size) {
   check(docked && docked->isVisible(),
         QStringLiteral("widening again docks the sidebar back"));
 
-  /* A picture of the last state on request: the only way to look at the
-   * layout on a machine without a screen
-   * (CST_APP_SHOT=shot.png cst-agent-app --uitest). */
-  if (qEnvironmentVariableIsSet("CST_APP_SHOT")) {
-    const QString shot = qEnvironmentVariable("CST_APP_SHOT");
-    std::printf("%s %s\n",
-                win->grabWindow().save(shot) ? "note wrote" : "note cannot write",
-                qPrintable(shot));
-  }
+  /* A picture of the last state on request (see maybeShot). */
+  maybeShot(win, QString());
 
   std::printf("--- %s\n", g_fail ? "FAILED" : "all UI checks passed");
   return g_fail ? 1 : 0;

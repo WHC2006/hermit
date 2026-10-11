@@ -134,6 +134,20 @@ ApplicationWindow {
             win.reloadSessions()
     }
 
+    // ---- provider, model, key --------------------------------------------
+    function openSettings() {
+        settings.load(agent.providers(), agent.provider, agent.model)
+        settings.open()
+    }
+
+    function applySettings(provider, model, key) {
+        const err = agent.useProvider(provider, model, key)
+        settings.note = err.length ? err
+                                   : "using " + agent.provider + " / " + agent.model
+        settings.choices = agent.modelChoices(provider)
+        settings.syncPick()
+    }
+
     Component.onCompleted: win.reloadSessions()
 
     // ---- the shell -------------------------------------------------------
@@ -206,6 +220,25 @@ ApplicationWindow {
                 visible: agent.running
                 implicitWidth: 22
                 implicitHeight: 22
+            }
+            ToolButton {
+                objectName: "settingsButton"
+                implicitWidth: Theme.touchTarget
+                implicitHeight: Theme.touchTarget
+                ToolTip.visible: hovered
+                ToolTip.text: "Provider, model and key"
+                contentItem: Text {
+                    text: "⚙"
+                    color: parent.hovered ? Theme.text : Theme.textDim
+                    font.pixelSize: 16
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: Theme.radiusSm
+                    color: parent.hovered ? Theme.surfaceHi : "transparent"
+                }
+                onClicked: win.openSettings()
             }
             ToolButton {
                 objectName: "clearButton"
@@ -352,6 +385,13 @@ ApplicationWindow {
     ConsentDialog {
         id: consent
         onAnswered: function (choice) { agent.answerPermission(choice) }
+    }
+
+    SettingsDialog {
+        id: settings
+        onApplyRequested: function (provider, model, key) {
+            win.applySettings(provider, model, key)
+        }
     }
 
     AskDialog {

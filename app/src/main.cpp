@@ -150,8 +150,13 @@ int main(int argc, char **argv) {
   std::unique_ptr<QTemporaryDir> scratch;
   if (parser.isSet(uitestOpt) && parser.value(wsOpt).isEmpty()) {
     scratch.reset(new QTemporaryDir);
-    if (scratch->isValid())
+    if (scratch->isValid()) {
       ws = scratch->path();
+      /* settings.json and credentials live in <config>/cst-agent: point them
+       * at the scratch dir too, so a test run never rewrites the user's own
+       * provider choice or key. */
+      qputenv("XDG_CONFIG_HOME", scratch->path().toUtf8());
+    }
   }
 
   AgentCore core;

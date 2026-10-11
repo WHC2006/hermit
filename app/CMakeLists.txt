@@ -103,7 +103,8 @@ if(CST_APP_GUI)
     # the URI makes Qt register the types with relative URLs ("qmlRegisterType
     # requires absolute URLs" on every start).
     foreach(_qml Main ChatView Sidebar SessionRow MessageCard ToolCard ThinkBlock
-                 NoteLine TodoPanel Composer ConsentDialog AskDialog Theme)
+                 NoteLine TodoPanel Composer ConsentDialog AskDialog SettingsDialog
+                 Theme)
       set_source_files_properties(qml/${_qml}.qml PROPERTIES QT_RESOURCE_ALIAS ${_qml}.qml)
     endforeach()
     qt_add_qml_module(cst-agent-app
@@ -122,6 +123,7 @@ if(CST_APP_GUI)
         qml/Composer.qml
         qml/ConsentDialog.qml
         qml/AskDialog.qml
+        qml/SettingsDialog.qml
         qml/Theme.qml)
   endif()
 endif()

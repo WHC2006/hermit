@@ -12,6 +12,9 @@
 
 #include <cstdlib>
 
+#include "cst_agent.h"
+#include "cst_models.h"
+#include "cst_provider_switch.h"
 #include "cst_web_md.h"
 
 /* --- the worker thread --------------------------------------------------- */
@@ -76,6 +79,34 @@ bool AgentCore::open(const QString &workspace, const QString &provider,
   if (!apiKey.isEmpty())
     snprintf(m_cfg.api_key, sizeof(m_cfg.api_key), "%s",
              apiKey.toUtf8().constData());
+  /* A window with no provider cannot do anything: fall back to the one the
+   * engine used last, then to its built-in default, and take that provider's
+   * base URL and model with it (a --model still wins). */
+  cst_settings_t st;
+  memset(&st, 0, sizeof(st));
+  const bool have_settings = cst_settings_load(&st) == 0;
+  if (m_cfg.provider[0] == 0) {
+    const char *pick = (have_settings && st.provider[0])
+                           ? st.provider
+                           : (cst_provider_default()
+                                  ? cst_provider_default()->name
+                                  : "");
+    if (pick && pick[0])
+      snprintf(m_cfg.provider, sizeof(m_cfg.provider), "%s", pick);
+  }
+  const cst_provider_t *preset = cst_provider_find(m_cfg.provider);
+  if (preset) {
+    if (m_cfg.api_base[0] == 0 && preset->api_base)
+      snprintf(m_cfg.api_base, sizeof(m_cfg.api_base), "%s", preset->api_base);
+    if (m_cfg.model[0] == 0) {
+      const char *remembered =
+          have_settings ? cst_settings_model(&st, m_cfg.provider) : nullptr;
+      const char *m =
+          (remembered && remembered[0]) ? remembered : preset->model;
+      if (m && m[0])
+        snprintf(m_cfg.model, sizeof(m_cfg.model), "%s", m);
+    }
+  }
   /* Sessions live in the workspace's store -- the same files the CLI and the
    * WebUI use. Without this the engine would open session.jsonl in the
    * process's working directory, next to a session list that stays empty. */
@@ -479,6 +510,158 @@ bool AgentCore::renameSession(const QString &id, const QString &title) {
     return false;
   emit sessionListChanged();
   return true;
+}
+
+/* --- provider, model, key ------------------------------------------------ */
+
+void AgentCore::syncConfig() {
+  if (m_agent)
+    m_cfg = *cst_agent_config(m_agent);
+  emit configChanged();
+}
+
+QVariantList AgentCore::providers() const {
+  QVariantList out;
+  cst_settings_t st;
+  memset(&st, 0, sizeof(st));
+  const bool have_settings = cst_settings_load(&st) == 0;
+  const int n = cst_provider_count();
+  for (int i = 0; i < n; i++) {
+    const cst_provider_t *p = cst_provider_at(i);
+    if (!p || !p->name)
+      continue;
+    char key[512] = "";
+    const char *from = "";
+    const bool has_key =
+        cst_creds_resolve(p->name, key, sizeof(key), &from) == 0;
+    memset(key, 0, sizeof(key)); /* never let it outlive the call */
+    const char *remembered =
+        have_settings ? cst_settings_model(&st, p->name) : nullptr;
+    QVariantMap m;
+    m["name"] = utf8(p->name);
+    m["base"] = utf8(cst_ps_base(&m_cfg, p->name));
+    m["model"] = utf8(remembered && remembered[0]
+                          ? remembered
+                          : (p->model ? p->model : ""));
+    m["hasKey"] = has_key;
+    m["keyFrom"] = utf8(from);
+    m["keyEnv"] = utf8(p->key_env);
+    m["source"] = utf8(cst_provider_source(p));
+    m["current"] = (m_cfg.provider[0] && strcmp(p->name, m_cfg.provider) == 0);
+    out.append(m);
+  }
+  return out;
+}
+
+QStringList AgentCore::modelChoices(const QString &provider) const {
+  QStringList out;
+  if (provider.isEmpty())
+    return out;
+  const QByteArray name = provider.toUtf8();
+  const int kMax = 64;
+  char(*ids)[128] = new char[kMax][128];
+
+  const cst_provider_t *p = cst_provider_find(name.constData());
+  if (p) {
+    const int n = cst_provider_models(p, ids, kMax);
+    for (int i = 0; i < n && i < kMax; i++)
+      if (ids[i][0])
+        out << utf8(ids[i]);
+  }
+  int fresh = 0;
+  const int cached = cst_ps_cached(name.constData(), ids, kMax, &fresh);
+  for (int i = 0; i < cached && i < kMax; i++)
+    if (ids[i][0])
+      out << utf8(ids[i]);
+  delete[] ids;
+
+  cst_settings_t st;
+  memset(&st, 0, sizeof(st));
+  if (cst_settings_load(&st) == 0) {
+    const char *cur = cst_settings_model(&st, name.constData());
+    if (cur && cur[0])
+      out.prepend(utf8(cur));
+  }
+  out.removeDuplicates();
+  return out;
+}
+
+QString AgentCore::modelInfo(const QString &model) const {
+  if (model.isEmpty())
+    return QString();
+  cst_model_info_t mi;
+  memset(&mi, 0, sizeof(mi));
+  const QByteArray mdl = model.toUtf8();
+  cst_model_info(m_cfg.provider[0] ? m_cfg.provider : nullptr, mdl.constData(),
+                 &mi);
+  char label[64] = "";
+  cst_model_info_label(&mi, label, sizeof(label));
+  return utf8(label);
+}
+
+QString AgentCore::useProvider(const QString &provider, const QString &model,
+                               const QString &key) {
+  if (!m_agent)
+    return QStringLiteral("no engine");
+  if (m_running)
+    return QStringLiteral("a turn is running — stop it first");
+  if (provider.isEmpty())
+    return QStringLiteral("pick a provider");
+  const QByteArray name = provider.toUtf8(), k = key.toUtf8();
+  const QByteArray mdl = model.trimmed().toUtf8();
+  cst_agent_config_t *cfg = cst_agent_config_mut(m_agent);
+  char err[512] = "";
+  if (strcmp(name.constData(), cfg->provider) != 0) {
+    const int rc = cst_ps_switch_provider(
+        cfg, name.constData(), k.isEmpty() ? nullptr : k.constData(), err,
+        sizeof(err));
+    if (rc < 0)
+      return rc == CST_PS_UNKNOWN
+                 ? QStringLiteral("no such provider: %1").arg(provider)
+             : rc == CST_PS_NEED_KEY
+                 ? QStringLiteral("no key for %1 yet: paste one here")
+                       .arg(provider)
+                 : utf8(err[0] ? err : "the provider was refused");
+    if (rc & CST_PS_UNVERIFIED)
+      emit statusChanged(QStringLiteral("%1: key saved, not verified (%2)")
+                             .arg(provider, utf8(err)));
+    else if (rc & CST_PS_UNSAVED)
+      emit statusChanged(QStringLiteral("%1: the key was not saved (%2)")
+                             .arg(provider, utf8(err)));
+  } else if (!k.isEmpty()) {
+    const int rc = cst_ps_set_key(cfg, k.constData(), err, sizeof(err));
+    if (rc < 0)
+      return utf8(err[0] ? err : "the key was rejected");
+    if (rc & CST_PS_UNVERIFIED)
+      emit statusChanged(QStringLiteral("key saved, not verified (%1)")
+                             .arg(utf8(err)));
+  }
+  if (mdl[0] && strcmp(mdl.constData(), cfg->model) != 0) {
+    snprintf(cfg->model, sizeof(cfg->model), "%s", mdl.constData());
+    cst_settings_remember(cfg);
+  }
+  syncConfig();
+  return QString();
+}
+
+QVariantMap AgentCore::usage() const {
+  QVariantMap m;
+  if (!m_agent)
+    return m;
+  cst_usage_t session, turn;
+  memset(&session, 0, sizeof(session));
+  memset(&turn, 0, sizeof(turn));
+  cst_agent_usage(m_agent, &session, &turn);
+  m["requests"] = session.requests;
+  m["prompt"] = static_cast<qlonglong>(session.prompt);
+  m["out"] = static_cast<qlonglong>(session.out);
+  m["cached"] = static_cast<qlonglong>(session.cached);
+  m["cost"] = session.cost;
+  m["currency"] = utf8(session.currency);
+  m["priced"] = session.priced != 0;
+  m["turnPrompt"] = static_cast<qlonglong>(turn.prompt);
+  m["turnOut"] = static_cast<qlonglong>(turn.out);
+  return m;
 }
 
 /* --- tools the front end provides ---------------------------------------- */
