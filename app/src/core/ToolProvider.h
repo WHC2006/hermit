@@ -19,6 +19,9 @@
 /* The engine wrapper of the front end (core/AgentCore.h). Only a pointer
  * travels through this header, so the class stays incomplete here. */
 class AgentCore;
+/* Same for the document md_to_pdf lays out (PdfTools.cpp): the caller owns
+ * it, and the test in ui/UiTest.cpp inspects how it draws. */
+class QTextDocument;
 
 namespace app {
 
@@ -48,6 +51,10 @@ int registerPlatformTools(AgentCore *core);
  * (they are Qt, not a platform API): today md_to_pdf, owned by "app:qt".
  * Called next to registerPlatformTools(). */
 int registerQtTools(AgentCore *core);
+/* The document md_to_pdf lays out from `html`: the page's own defaults
+ * applied (text with no colour of its own is black, not the window's palette
+ * colour). The caller owns the result. */
+QTextDocument *paperDocument(const QString &html);
 /* Drop them again (they belong to the owners "app:*"). */
 void unregisterPlatformTools(AgentCore *core);
 

@@ -13,6 +13,7 @@
 #include <QBuffer>
 #include <QFile>
 #include <QImage>
+#include <QPalette>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
@@ -22,14 +23,17 @@
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QTest>
+#include <QTextDocument>
 
 #include <QVariantMap>
 
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 #include "cst_agent.h"
 #include "cst_attach.h"
+#include "core/ToolProvider.h"
 #include "ui/SessionImages.h"
 #include "ui/ThemeIcons.h"
 
@@ -480,6 +484,36 @@ int runUiTest(AgentCore &core, const QString &size) {
                 .arg(QString::fromLatin1(head)));
       cst_tool_result_free(&res);
     }
+  }
+
+  /* Paper is white whatever the window's palette says: markdown carries no
+   * colour, so a dark window turned every plain paragraph #eeeeee -- a PDF
+   * that looked blank. Draw it on a white image and look for ink. */
+  {
+    const QPalette was = QGuiApplication::palette();
+    QPalette darkPalette = was;
+    darkPalette.setColor(QPalette::Text, QColor(0xee, 0xee, 0xee));
+    darkPalette.setColor(QPalette::WindowText, QColor(0xee, 0xee, 0xee));
+    QGuiApplication::setPalette(darkPalette);
+    std::unique_ptr<QTextDocument> page(app::paperDocument(
+        QStringLiteral("<html><body>text that names no colour of its own"
+                       "</body></html>")));
+    QImage paper(320, 60, QImage::Format_RGB32);
+    paper.fill(0xffffffffu);
+    QPainter ink(&paper);
+    page->drawContents(&ink);
+    ink.end();
+    int darkest = 255;
+    for (int y = 0; y < paper.height(); y++) {
+      const QRgb *row = reinterpret_cast<const QRgb *>(paper.constScanLine(y));
+      for (int x = 0; x < paper.width(); x++)
+        darkest = qMin(darkest, qGray(row[x]));
+    }
+    check(darkest < 64,
+          QStringLiteral("a dark window still lays out black ink on paper "
+                         "(darkest pixel %1)")
+              .arg(darkest));
+    QGuiApplication::setPalette(was);
   }
 
   /* new sessions: the engine moves, the view empties, the store grows */

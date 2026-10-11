@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 
 #include "core/AgentCore.h"
 #include "core/ToolProvider.h"
@@ -168,10 +169,9 @@ bool sourceHtml(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
  * strip. */
 bool writePdf(const QString &html, const QString &path, const QString &title,
               QString *err) {
-  QTextDocument doc;
-  doc.setHtml(html);
+  std::unique_ptr<QTextDocument> doc(paperDocument(html));
   if (!title.isEmpty())
-    doc.setMetaInformation(QTextDocument::DocumentTitle, title);
+    doc->setMetaInformation(QTextDocument::DocumentTitle, title);
 
   QPdfWriter writer(path);
   writer.setPageSize(QPageSize(QPageSize::A4));
@@ -186,17 +186,17 @@ bool writePdf(const QString &html, const QString &path, const QString &title,
     return false;
   }
   const QRectF page = writer.pageLayout().paintRectPixels(writer.resolution());
-  doc.setPageSize(page.size());
-  const int pages = qMax(1, doc.pageCount());
+  doc->setPageSize(page.size());
+  const int pages = qMax(1, doc->pageCount());
   for (int i = 0; i < pages; i++) {
     if (i)
       writer.newPage();
     painter.save();
     painter.translate(page.topLeft());
     painter.translate(0, -i * page.height());
-    doc.drawContents(&painter,
-                     QRectF(0, 0, page.width(), page.height())
-                         .translated(0, i * page.height()));
+    doc->drawContents(&painter,
+                      QRectF(0, 0, page.width(), page.height())
+                          .translated(0, i * page.height()));
     painter.restore();
   }
   painter.end();
@@ -284,6 +284,24 @@ int mdToPdfRun(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
 }
 
 }  // namespace
+
+/* The document writePdf lays out, with a colour filled in for text that names
+ * none of its own.
+ *
+ * Paper is white and has no theme, but a QTextDocument takes its default text
+ * colour from the application palette: in a window running a dark palette --
+ * which is what a phone in dark mode hands Qt -- every plain markdown
+ * paragraph came out #eeeeee on a white page, i.e. a PDF that looks blank
+ * when printed, and reads as "the font is oddly faint" on screen. Naming the
+ * colour makes the page depend on the paper rather than on the window. A
+ * colour the document does name still wins (an .html file somebody handed us
+ * keeps its own), so this only fills the holes. */
+QTextDocument *paperDocument(const QString &html) {
+  auto *doc = new QTextDocument;
+  doc->setDefaultStyleSheet(QStringLiteral("body { color: #000000; }"));
+  doc->setHtml(html);
+  return doc;
+}
 
 int registerQtTools(AgentCore *core) {
   if (!core)
