@@ -404,6 +404,8 @@ TUI 中 `/tools off NAME`、`/tools on NAME` 可临时开关单个工具。
 
 ### 扩展：Skills、插件、MCP、子 agent
 
+多模型角色绑定、可续接 worker、共享执行预算与编排模式见 [worker 配置指南](docs/workers.md)。
+
 `--tools minimal` 下这些都不加载（论文口径保持不变）。配置写法与示例见 [docs/plugins.md](docs/plugins.md)。
 
 - **Skills**：`<dir>/SKILL.md`（frontmatter `name` + `description`），放在工作区 `.agent/skills/`、`.claude/skills/`
