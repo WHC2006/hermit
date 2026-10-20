@@ -24,6 +24,7 @@ ApplicationWindow {
     property string statusText: ""
     property var sessionsView: []         // the store, for the sidebar
     property bool navOpen: false          // the sliding sidebar, compact only
+    TaskPanel { id: taskPanel; anchors.centerIn: parent }
     property int sidebarWidth: 0          // 0 = follow the window width
     readonly property bool compact: width < Theme.compactBreakpoint
     readonly property int sidebarWide: sidebarWidth > 0
@@ -317,6 +318,12 @@ ApplicationWindow {
                     transcript.clear()
                     win.statusText = ""
                 }
+            }
+            ToolButton {
+                objectName: "taskPanelButton"
+                text: "Tasks"
+                implicitHeight: Theme.touchTarget
+                onClicked: taskPanel.open()
             }
         }
     }
