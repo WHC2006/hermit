@@ -1,0 +1,17 @@
+.git
+result
+build/
+build-*/
+dist/
+third_party/
+backups/
+reports/
+*.o
+*.a
+cst-agent
+tests/test_*
+!tests/test_*.c
+app/
+.cursor/
+*.apk
+*.tar.gz

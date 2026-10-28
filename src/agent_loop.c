@@ -3251,11 +3251,19 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
     }
     turn_free(&t);
 
-    if (empty_retries < 2 && step + 1 < a->cfg.max_steps) {
-      empty_retries++;
-      nudge = NUDGE_EMPTY;
-      hook_status(&t, "empty response — retrying...");
-      continue;
+    /* Headless / unattended turns allow more empty-answer retries so a
+     * flaky gateway does not end the turn blank. CST_EMPTY_RETRIES overrides. */
+    {
+      int empty_cap = a->cfg.headless ? 4 : 2;
+      const char *env_er = getenv("CST_EMPTY_RETRIES");
+      if (env_er && atoi(env_er) > 0)
+        empty_cap = atoi(env_er);
+      if (empty_retries < empty_cap && step + 1 < a->cfg.max_steps) {
+        empty_retries++;
+        nudge = NUDGE_EMPTY;
+        hook_status(&t, "empty response — retrying...");
+        continue;
+      }
     }
     /* Last resort: surface the latest tool output so the turn isn't blank. */
     if (tools_ran) {

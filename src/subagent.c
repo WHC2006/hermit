@@ -775,6 +775,14 @@ static int task_run(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   (void)ud;
   if (!ctx->agent)
     return out_text(r, 1, "error: task needs a running agent");
+  {
+    cst_settings_t s; cst_settings_load(&s);
+    const char *mode = getenv("CST_COLLABORATION");
+    if ((!mode || !mode[0]) && s.collaboration[0]) mode = s.collaboration;
+    if (mode && !strcmp(mode, "parliament"))
+      return out_text(r, 1, "error: collaboration=parliament replaces in-process "
+                            "workers; use Realm peer seats");
+  }
   const cst_agent_config_t *pcfg = cst_agent_config(ctx->agent);
   if (pcfg->depth > 0)
     return out_text(r, 1, "error: a sub-agent cannot start sub-agents; do "
@@ -1179,6 +1187,13 @@ static int async_worker_tool(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c
   if (!ctx->agent) return out_text(out, 1, "error: no agent");
   const cst_agent_config_t *cfg = cst_agent_config(ctx->agent);
   if (cfg->depth || !cfg->runtime) return out_text(out, 1, "error: only the main agent can schedule workers");
+  {
+    cst_settings_t s; cst_settings_load(&s);
+    const char *mode = getenv("CST_COLLABORATION");
+    if ((!mode || !mode[0]) && s.collaboration[0]) mode = s.collaboration;
+    if (mode && !strcmp(mode, "parliament"))
+      return out_text(out, 1, "error: collaboration=parliament replaces in-process workers; use Realm peer seats");
+  }
   if (strcmp(c->name, "worker_start")) {
     const char *wt = arg(c, "worktree"); int code;
     if (wt && cst_runtime_resource_busy(cfg->runtime, wt)) return out_text(out, 1, "error: worker is still using this worktree; wait before review/integration");

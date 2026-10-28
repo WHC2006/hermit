@@ -497,6 +497,8 @@ typedef struct {
   char effort[16];
   char mode[16];     /* coding | general, "" = not chosen yet */
   char approval[8]; /* "" = not chosen yet */
+  /* legacy_workers | parliament — parliament replaces in-process subagents. */
+  char collaboration[24];
   int show_thinking; /* TUI: Thought blocks start expanded */
   /* workspaces whose .agent/plugins and .agent/mcp.json may run */
   int ntrusted;
