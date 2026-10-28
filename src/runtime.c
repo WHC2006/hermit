@@ -184,6 +184,9 @@ unsigned long cst_runtime_begin(cst_runtime_t *r, const char *goal) {
   if (!r) return 0;
   pthread_mutex_lock(&r->mu);
   r->revision++; r->evidence = r->failures = r->mutations = r->last_failure = 0;
+  /* A new user turn clears pause: pause is a control for the previous turn,
+   * not a sticky lock across messages (resume is still available mid-turn). */
+  r->paused = 0;
   replace(&r->goal, goal); replace(&r->summary, ""); r->cause[0] = 0;
   snprintf(r->status, sizeof(r->status), "running");
   event_locked(r, "task_started", ""); save_locked(r);
@@ -318,10 +321,16 @@ static void *job_main(void *p) {
   if (!cancelled) { os_set_cancel_flag(&j->cancel); os_set_output_observer(&observer); rc = j->run(j->data, &j->cancel, &result); os_set_output_observer(NULL); os_set_cancel_flag(NULL); }
   if (j->destroy) j->destroy(j->data);
   pthread_mutex_lock(&r->mu);
-  /* A cancellation request arriving after a successful side effect must not
-   * rewrite that success into "cancelled". Keep the request source separately. */
-  j->exit_code = cancelled ? 130 : rc ? (j->cancel ? 130 : 1) : result.exit_code;
-  if (j->cancel && j->exit_code != 0) j->exit_code = 130;
+  /* Cancellation before/during the run yields 130. A cancel that arrives
+   * after the run returns must not rewrite a real exit: success stays
+   * completed, and a failed command stays failed (cause still records the
+   * cancel source). */
+  if (cancelled)
+    j->exit_code = 130;
+  else if (rc)
+    j->exit_code = j->cancel ? 130 : 1;
+  else
+    j->exit_code = result.exit_code;
   if (j->revision == r->revision) r->last_failure = j->exit_code != 0;
   j->output = result.out ? result.out : strdup(""); result.out = NULL;
   char artifact[OS_PATH_MAX + 64]; snprintf(artifact, sizeof(artifact), "%s.%s", r->path, j->id);
@@ -445,7 +454,10 @@ int cst_runtime_shell(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c, cst_t
       free(out->out); out->out = strdup(cfg->runtime->jobs[i].output); break;
     }
     pthread_mutex_unlock(&cfg->runtime->mu);
-    out->exit_code = cJSON_GetObjectItemCaseSensitive(j, "exit_code")->valueint;
+    {
+      const cJSON *ex = cJSON_GetObjectItemCaseSensitive(j, "exit_code");
+      out->exit_code = cJSON_IsNumber(ex) ? ex->valueint : 1;
+    }
     free(text);
   } else { out->out = text; out->exit_code = 0; }
   cJSON_Delete(j); out->out_len = out->out ? strlen(out->out) : 0; return 0;

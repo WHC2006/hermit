@@ -269,7 +269,10 @@ int cst_undo_restore_last(const char *ws, const char *sid, char *report,
     }
     fclose(fp);
   }
-  rm_dir(dir);
+  /* Keep the snapshot if anything failed so /undo can be retried; only
+   * drop it when every targeted file was handled. */
+  if (!failed)
+    rm_dir(dir);
   if (!rep.buf)
     cst_buf_puts(&rep, "nothing changed\n");
   snprintf(report, report_sz, "%s", rep.buf);

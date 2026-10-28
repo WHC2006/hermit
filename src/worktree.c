@@ -87,7 +87,14 @@ int cst_worktree_create(const char *ws, const char *files, char *out, size_t n, 
   if (code) { snprintf(err, en, "git worktree add failed"); pthread_mutex_unlock(&git_mu); return -1; }
   snprintf(meta, sizeof(meta), "%s.scope.json", out);
   FILE *f = fopen(meta, "wb"); if (f) { fputs(files, f); fclose(f); }
-  pthread_mutex_unlock(&git_mu); return f ? 0 : -1;
+  if (!f) {
+    cst_buf_puts(&cmd, "git worktree remove --force "); quote(&cmd, out);
+    free(run(ws, &cmd, &code));
+    snprintf(err, en, "cannot write worktree scope manifest");
+    pthread_mutex_unlock(&git_mu);
+    return -1;
+  }
+  pthread_mutex_unlock(&git_mu); return 0;
 }
 char *cst_worktree_diff(const char *ws, const char *wt, int integrate, int *code) {
   char prefix[OS_PATH_MAX], meta[OS_PATH_MAX + 16];
