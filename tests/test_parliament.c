@@ -44,6 +44,8 @@ int main(void) {
   assert(cst_parliament_load(&m) == 0);
   assert(!strcmp(m.chair_instance, "laptop-2"));
 
+  assert(cst_parliament_session_ok(NULL, 0));
+
   assert(cst_parliament_new_project("proj-b") == 0);
   char *ctx = cst_parliament_context_get();
   assert(ctx && ctx[0] == 0);
@@ -51,6 +53,16 @@ int main(void) {
   assert(cst_parliament_load(&m) == 0);
   assert(!strcmp(m.project_id, "proj-b"));
   assert(m.chair_instance[0] == 0);
+  assert(!cst_parliament_session_ok(NULL, 0));
+
+  assert(cst_parliament_apply_sync(9, "parl-x", "proj-c", "chair-z",
+                                   "synced-body") == 0);
+  ctx = cst_parliament_context_get();
+  assert(ctx && strstr(ctx, "synced-body"));
+  free(ctx);
+  assert(cst_parliament_load(&m) == 0);
+  assert(m.revision == 9);
+  assert(!strcmp(m.chair_instance, "chair-z"));
 
   test_rmrf(dir);
   puts("test_parliament: OK");

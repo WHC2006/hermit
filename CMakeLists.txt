@@ -125,6 +125,7 @@ set(CST_CORE_SOURCES
   src/discover.c
   src/peer_auth.c
   src/parliament.c
+  src/parliament_daemon.c
   src/parliament_cli.c
   src/attach.c
   src/clipboard.c

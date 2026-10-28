@@ -11,6 +11,13 @@ int cst_parliament_cli_realm_new(void);
 int cst_parliament_cli_realm_password_init(const char *password);
 int cst_parliament_cli_login(const char *password, const char *instance_id,
                              const char *device_label);
+/* Login then ensure background parliament service (discover + sync). */
+int cst_parliament_cli_login_and_serve(const char *password,
+                                       const char *instance_id,
+                                       const char *device_label, int peer_port);
+int cst_parliament_cli_service(const char *password, const char *instance_id,
+                               int peer_port, int foreground);
+int cst_parliament_cli_service_stop(void);
 int cst_parliament_cli_new_project(const char *project_id);
 int cst_parliament_cli_realm_enroll(const char *instance_id, const char *label);
 int cst_parliament_cli_peer_listen(int port, const char *instance_id);
