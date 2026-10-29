@@ -1,9 +1,8 @@
 # Tool-loop CST 评测笔记（反哺论文素材）
 
-> 本文是 **CST-Agent** 侧的评测/案例记录，供写入 SD 主论文附录或独立 TR 时粘贴。  
-> **不**替代 [`SD/paper/sections/eval_zh.tex`](../../SD/paper/sections/eval_zh.tex) 中 Markdown→HTML 主实验。
+> **归档。** 早期评测草稿，已停止维护；请勿当作当前产品说明。
 
-理论锚点见 [theory_tool_cst.md](theory_tool_cst.md)。
+理论锚点见同目录 [theory_tool_cst.md](theory_tool_cst.md)。
 
 ## 命题分工
 

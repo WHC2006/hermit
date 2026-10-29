@@ -22,7 +22,7 @@ adds Homebrew's keg-only `ncurses`/`curl` to `PKG_CONFIG_PATH`; without
 Homebrew it falls back to the system `-lncurses` (wide-character capable).
 
 Verified so far: NixOS x86_64 with gcc, clang and TinyCC (`-Werror` except
-tcc, `make check`, `make asan`, ctest). CI (`.gitea/workflows/ci.yml`, restored)
+tcc, `make check`, `make asan`, ctest). CI (`.gitea/workflows/ci.yml`)
 checks with TinyCC and builds the static musl releases for x86_64, x86 and
 aarch64 with gcc `-Werror` (`make check` on both x86 targets, a qemu smoke
 test on aarch64). macOS and WSL are checked by hand with the list below.

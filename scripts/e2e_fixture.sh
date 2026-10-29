@@ -7,7 +7,7 @@
 #       [--model M] [--max-steps N] [--tools minimal|default] [--out DIR]
 #       [--record] [--baseline-only]
 #
-# --tools defaults to minimal (the four tools the paper experiments used).
+# --tools defaults to minimal (read_file / run_shell / write_file / apply_patch).
 #
 # Artifacts go to <out>/<fixture>__<protocol>__<model>__<stamp>/:
 #   result.json  agent.log  session.jsonl  metrics.jsonl  check.log  [sse/]

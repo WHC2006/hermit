@@ -9,7 +9,7 @@
 #
 #   -m  provider:model pairs (model may be empty: "deepseek:")
 #   -r  also record raw SSE streams per run (for replay experiments)
-#   -t  tool profile (default minimal, as in the paper runs)
+#   -t  tool profile (default minimal)
 #
 # Each run is scripts/e2e_fixture.sh; results land in <out>/<run>/ and the
 # summary in <out>/results.csv and <out>/summary.md.
