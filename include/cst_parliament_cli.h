@@ -10,7 +10,7 @@ extern "C" {
 int cst_parliament_cli_realm_new(void);
 int cst_parliament_cli_realm_password_init(const char *password);
 int cst_parliament_cli_login(const char *password, const char *instance_id,
-                             const char *device_label);
+                             const char *device_label, int peer_port);
 /* Login then ensure background parliament service (discover + sync). */
 int cst_parliament_cli_login_and_serve(const char *password,
                                        const char *instance_id,

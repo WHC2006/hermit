@@ -55,6 +55,10 @@ int main(void) {
   assert(m.chair_instance[0] == 0);
   assert(!cst_parliament_session_ok(NULL, 0));
 
+  assert(cst_parliament_session_write("local-a") == 0);
+  /* Claim chair so session_ok matches. */
+  assert(cst_parliament_claim_chair("local-a", "dev") == 0);
+  assert(cst_parliament_session_ok(NULL, 0));
   assert(cst_parliament_apply_sync(9, "parl-x", "proj-c", "chair-z",
                                    "synced-body") == 0);
   ctx = cst_parliament_context_get();
@@ -63,6 +67,13 @@ int main(void) {
   assert(cst_parliament_load(&m) == 0);
   assert(m.revision == 9);
   assert(!strcmp(m.chair_instance, "chair-z"));
+  /* Remote chair takeover clears local login ticket. */
+  assert(!cst_parliament_session_ok(NULL, 0));
+
+  char *st = cst_parliament_status_text();
+  assert(st && strstr(st, "parliament"));
+  free(st);
+  assert(cst_parliament_is_active());
 
   test_rmrf(dir);
   puts("test_parliament: OK");
