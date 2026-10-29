@@ -28,9 +28,10 @@ cst-agent --login --realm-label "thinkpad"
 查看状态：
 
 ```bash
-cst-agent   # 进入 TUI 后 /status
-# 或 CLI
-cst-agent --service-stop   # 停服务
+cst-agent          # TUI: /status 或 /realm
+# /realm login     # TUI 内登录并启服务
+# /realm stop      # 停服务
+cst-agent --service-stop
 ```
 
 密码 Realm 开启后，直接打开 agent 会要求登录（TTY 下可当场输入密码）。
