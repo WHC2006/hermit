@@ -671,7 +671,7 @@ int main(int argc, char **argv) {
       do_migrate = 1;
       break;
     case 'V':
-      printf("cst-agent %s\n", CST_VERSION);
+      printf("hermit %s\n", CST_VERSION);
       cst_curl_cleanup();
       return 0;
     default:

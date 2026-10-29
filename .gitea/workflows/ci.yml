@@ -37,14 +37,14 @@ jobs:
       - name: Build TinyCC
         run: bash scripts/ci_tcc.sh
       - name: Build
-        run: make CC=tcc AR=ar CFLAGS="-std=c11 -Wall -O2 -g" -j"$(nproc)"
+        run: make CC=tcc AR=ar CFLAGS="-std=c11 -Wall -O2 -g" -j"$(nproc)" hermit
       - name: Unit tests
         run: make CC=tcc AR=ar CFLAGS="-std=c11 -Wall -O2 -g" check
       - name: Smoke test
         run: |
-          ./cst-agent --help
-          ./cst-agent --workspace "$PWD" --list-sessions
-          ./cst-agent --demo-ctl --workspace .
+          ./hermit --help
+          ./hermit --workspace "$PWD" --list-sessions
+          ./hermit --demo-ctl --workspace .
       - name: WebUI end-to-end (recorded stream, no API key)
         run: sh scripts/e2e_webui.sh
 
@@ -103,14 +103,14 @@ jobs:
         run: bash scripts/package_linux.sh ${{ matrix.arch }}
       - name: Smoke test
         run: |
-          d=$(ls -d dist/cst-agent-*-linux-${{ matrix.arch }})
-          file "$d/cst-agent"
+          d=$(ls -d dist/hermit-*-linux-${{ matrix.arch }})
+          file "$d/hermit"
           run=""
           [ "${{ matrix.arch }}" = aarch64 ] && run=qemu-aarch64-static
-          $run "$d/cst-agent" --version
-          $run "$d/cst-agent" --help >/dev/null
-          $run "$d/cst-agent" --workspace "$PWD" --list-sessions
-          cat dist/cst-agent-*-linux-${{ matrix.arch }}.tar.gz.sha256
+          $run "$d/hermit" --version
+          $run "$d/hermit" --help >/dev/null
+          $run "$d/hermit" --workspace "$PWD" --list-sessions
+          cat dist/hermit-*-linux-${{ matrix.arch }}.tar.gz.sha256
       # Release vVERSION (from include/cst_version.h) on Gitea. Prefer repo
       # secret RELEASE_TOKEN (write:repository); fall back to the job token.
       - name: Publish Gitea Release
@@ -121,7 +121,7 @@ jobs:
           CST_GITEA: ${{ github.server_url }}
           CST_REPO: ${{ github.repository }}
           GITHUB_REF: ${{ github.ref }}
-        run: bash scripts/ci_publish.sh dist/cst-agent-*-linux-${{ matrix.arch }}.tar.gz
+        run: bash scripts/ci_publish.sh dist/hermit-*-linux-${{ matrix.arch }}.tar.gz dist/cst-agent-*-linux-${{ matrix.arch }}.tar.gz
 
   # Release: mingw-w64 UCRT gcc (Debian trixie) with -Werror.
   # dist/cst-agent-VERSION-windows-x86_64.zip and -setup.exe (NSIS)

@@ -58,3 +58,6 @@ libcstcore.a
 
 # nix-build
 result
+hermit
+.peer_probe.out
+reports/

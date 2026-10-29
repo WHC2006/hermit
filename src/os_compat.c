@@ -230,6 +230,7 @@ int os_rename_replace(const char *from, const char *to) {
 int os_config_dir(char *out, size_t out_sz) {
   if (!out || out_sz < 8)
     return -1;
+  char neu[OS_PATH_MAX], old[OS_PATH_MAX];
 #ifdef _WIN32
   const char *base = getenv("XDG_CONFIG_HOME");
   if (!base || !os_path_is_abs(base))
@@ -238,20 +239,42 @@ int os_config_dir(char *out, size_t out_sz) {
     base = getenv("LOCALAPPDATA");
   if (!base || !base[0])
     return -1;
-  int n = snprintf(out, out_sz, "%s/cst-agent", base);
-  os_path_norm_slashes(out);
+  int n = snprintf(neu, sizeof(neu), "%s/hermit", base);
+  int o = snprintf(old, sizeof(old), "%s/cst-agent", base);
+  if (n < 0 || o < 0 || (size_t)n >= sizeof(neu) || (size_t)o >= sizeof(old))
+    return -1;
+  os_path_norm_slashes(neu);
+  os_path_norm_slashes(old);
 #else
   const char *xdg = getenv("XDG_CONFIG_HOME");
   const char *home = getenv("HOME");
-  int n;
-  if (xdg && xdg[0] == '/')
-    n = snprintf(out, out_sz, "%s/cst-agent", xdg);
-  else if (home && home[0])
-    n = snprintf(out, out_sz, "%s/.config/cst-agent", home);
-  else
+  int n, o;
+  if (xdg && xdg[0] == '/') {
+    n = snprintf(neu, sizeof(neu), "%s/hermit", xdg);
+    o = snprintf(old, sizeof(old), "%s/cst-agent", xdg);
+  } else if (home && home[0]) {
+    n = snprintf(neu, sizeof(neu), "%s/.config/hermit", home);
+    o = snprintf(old, sizeof(old), "%s/.config/cst-agent", home);
+  } else
+    return -1;
+  if (n < 0 || o < 0 || (size_t)n >= sizeof(neu) || (size_t)o >= sizeof(old))
     return -1;
 #endif
-  if (n < 0 || (size_t)n >= out_sz)
+  /* Prefer hermit/; fall back to legacy cst-agent/ when hermit is absent. */
+  {
+    struct stat st;
+    if (stat(neu, &st) == 0 && S_ISDIR(st.st_mode)) {
+      if (snprintf(out, out_sz, "%s", neu) < 0 || strlen(neu) >= out_sz)
+        return -1;
+      return 0;
+    }
+    if (stat(old, &st) == 0 && S_ISDIR(st.st_mode)) {
+      if (snprintf(out, out_sz, "%s", old) < 0 || strlen(old) >= out_sz)
+        return -1;
+      return 0;
+    }
+  }
+  if (snprintf(out, out_sz, "%s", neu) < 0 || strlen(neu) >= out_sz)
     return -1;
   return 0;
 }
@@ -298,10 +321,15 @@ static void tmp_pick(void) {
     snprintf(cand[nc++], OS_PATH_MAX, "%s/tmp", prefix);
   snprintf(cand[nc++], OS_PATH_MAX, "/tmp");
   snprintf(cand[nc++], OS_PATH_MAX, "/var/tmp");
-  if (cache && cache[0] == '/')
-    snprintf(cand[nc++], OS_PATH_MAX, "%s/cst-agent/tmp", cache);
-  else if (home && home[0] == '/')
-    snprintf(cand[nc++], OS_PATH_MAX, "%s/.cache/cst-agent/tmp", home);
+  if (cache && cache[0] == '/') {
+    snprintf(cand[nc++], OS_PATH_MAX, "%s/hermit/tmp", cache);
+    if (nc < 5)
+      snprintf(cand[nc++], OS_PATH_MAX, "%s/cst-agent/tmp", cache);
+  } else if (home && home[0] == '/') {
+    snprintf(cand[nc++], OS_PATH_MAX, "%s/.cache/hermit/tmp", home);
+    if (nc < 5)
+      snprintf(cand[nc++], OS_PATH_MAX, "%s/.cache/cst-agent/tmp", home);
+  }
   for (int i = 0; i < nc; i++) {
     tmp_trim(cand[i]);
     if (i == nc - 1)
