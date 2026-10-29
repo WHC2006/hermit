@@ -18,4 +18,6 @@ icons/{状态}-shell.svg 是大的带壳图标；icons/{状态}.svg 是小的无
 
 普通字符终端不直接渲染 SVG；图标适用于支持图形的终端界面、Webview 或 CLI 伴随应用。
 
+**TUI 双轨**：默认极简字符/色块帧见 `src/hermit_glyph.c`；`make hermit-font`（`scripts/build_hermit_font.py`）把本目录 SVG 批量打成 `res/hermit-icons.ttf`（PUA `U+E700+`），`HERMIT_ICONS=font` 时直接输出码点序列。
+
 更新：橘杏色身体、莓紫眼睛、低饱和蓝绿终端壳。预览主角色以 620ms 缓入缓出插值连续改变眼睛路径与身体姿态，支持中途切换；不重建主角色。状态符号淡入淡出。独立 SVG 保留各状态循环动效；跨状态变形逻辑位于 index.html。
