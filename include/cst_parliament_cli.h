@@ -15,6 +15,10 @@ int cst_parliament_cli_login(const char *password, const char *instance_id,
 int cst_parliament_cli_login_and_serve(const char *password,
                                        const char *instance_id,
                                        const char *device_label, int peer_port);
+/* Join as member seat (no chair steal) then start background service. */
+int cst_parliament_cli_join_and_serve(const char *password,
+                                      const char *instance_id,
+                                      const char *device_label, int peer_port);
 int cst_parliament_cli_service(const char *password, const char *instance_id,
                                int peer_port, int foreground);
 int cst_parliament_cli_service_stop(void);

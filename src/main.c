@@ -68,6 +68,7 @@ static void usage(const char *argv0) {
           "      --realm-new       create Realm file keys (legacy/dev)\n"
           "      --realm-password-init  create password-derived Realm (no sk on disk)\n"
           "      --login           unlock (CST_REALM_PASSWORD or prompt); claim chair\n"
+          "      --join            unlock; join as member seat (no chair steal)\n"
           "      --service         run parliament service (discover+context sync)\n"
           "      --service-fg      same as --service, stay in foreground\n"
           "      --service-stop    stop the parliament background service\n"
@@ -393,8 +394,8 @@ int main(int argc, char **argv) {
   int new_session = 0, do_list = 0, do_migrate = 0;
   const char *resume_id = NULL;
   int do_realm_new = 0, do_realm_enroll = 0, do_peer_listen = 0, do_peer_dial = 0,
-      do_discover = 0, do_realm_pw_init = 0, do_login = 0, do_new_project = 0,
-      do_service = 0, do_service_fg = 0, do_service_stop = 0;
+      do_discover = 0, do_realm_pw_init = 0, do_login = 0, do_join = 0,
+      do_new_project = 0, do_service = 0, do_service_fg = 0, do_service_stop = 0;
   const char *realm_enroll_id = NULL, *realm_label = NULL;
   const char *peer_dial_spec = NULL, *parliament_instance = NULL;
   const char *new_project_id = NULL;
@@ -462,6 +463,7 @@ int main(int argc, char **argv) {
       {"service", no_argument, 0, 0x11b},
       {"service-fg", no_argument, 0, 0x11c},
       {"service-stop", no_argument, 0, 0x11d},
+      {"join", no_argument, 0, 0x11e},
       {0, 0, 0, 0}};
   int c;
   while ((c = getopt_long(argc, argv, "w:s:b:k:m:P:r:n:T:Hp:dahVNcR:LyA:C:e:M:",
@@ -523,6 +525,9 @@ int main(int argc, char **argv) {
       break;
     case 0x11d:
       do_service_stop = 1;
+      break;
+    case 0x11e:
+      do_join = 1;
       break;
     case 'w':
       snprintf(cfg.workspace_root, sizeof(cfg.workspace_root), "%s", optarg);
@@ -702,6 +707,19 @@ int main(int argc, char **argv) {
       iid = iidbuf;
     }
     int rc = cst_parliament_cli_login(pw, iid, realm_label, discover_peer_port);
+    cst_curl_cleanup();
+    return rc;
+  }
+  if (do_join) {
+    const char *pw = getenv("CST_REALM_PASSWORD");
+    char iidbuf[64];
+    const char *iid = parliament_instance;
+    if (!iid || !iid[0]) {
+      cst_parliament_default_instance(iidbuf, sizeof(iidbuf));
+      iid = iidbuf;
+    }
+    int rc = cst_parliament_cli_join_and_serve(pw, iid, realm_label,
+                                               discover_peer_port);
     cst_curl_cleanup();
     return rc;
   }
