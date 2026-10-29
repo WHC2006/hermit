@@ -680,10 +680,12 @@ int main(int argc, char **argv) {
   }
   if (do_login) {
     const char *pw = getenv("CST_REALM_PASSWORD");
-    const char *iid = parliament_instance ? parliament_instance
-                                          : getenv("CST_INSTANCE_ID");
-    if (!iid || !iid[0])
-      iid = "chair-local";
+    char iidbuf[64];
+    const char *iid = parliament_instance;
+    if (!iid || !iid[0]) {
+      cst_parliament_default_instance(iidbuf, sizeof(iidbuf));
+      iid = iidbuf;
+    }
     int rc = cst_parliament_cli_login(pw, iid, realm_label, discover_peer_port);
     curl_global_cleanup();
     return rc;
@@ -700,10 +702,12 @@ int main(int argc, char **argv) {
   }
   if (do_service || do_service_fg) {
     const char *pw = getenv("CST_REALM_PASSWORD");
-    const char *iid = parliament_instance ? parliament_instance
-                                          : getenv("CST_INSTANCE_ID");
-    if (!iid || !iid[0])
-      iid = "chair-local";
+    char iidbuf[64];
+    const char *iid = parliament_instance;
+    if (!iid || !iid[0]) {
+      cst_parliament_default_instance(iidbuf, sizeof(iidbuf));
+      iid = iidbuf;
+    }
     int rc = cst_parliament_cli_service(pw, iid, discover_peer_port,
                                         do_service_fg);
     curl_global_cleanup();
@@ -761,10 +765,12 @@ int main(int argc, char **argv) {
                             sizeof(pwbuf)) == 0)
         pw = pwbuf;
       if (pw && pw[0]) {
-        const char *iid = parliament_instance ? parliament_instance
-                                              : getenv("CST_INSTANCE_ID");
-        if (!iid || !iid[0])
-          iid = "chair-local";
+        char iidbuf[64];
+        const char *iid = parliament_instance;
+        if (!iid || !iid[0]) {
+          cst_parliament_default_instance(iidbuf, sizeof(iidbuf));
+          iid = iidbuf;
+        }
         char err[256];
         char *hand =
             cst_parliament_login(pw, iid, realm_label, err, sizeof(err));

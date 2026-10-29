@@ -8,6 +8,7 @@
 
 #include "cst_tools.h"
 #include "cst_clipboard.h"
+#include "cst_parliament.h"
 #include "cst_util.h"
 #include "tools_internal.h"
 
@@ -84,6 +85,34 @@ int cst_tool_todo_write(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   cst_buf_append(&b, list.buf, list.len);
   cst_buf_free(&list);
   return tool_take_buf(r, &b, 0);
+}
+
+int cst_tool_parliament_note(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                             cst_tool_result_t *r) {
+  (void)ctx;
+  if (!cst_parliament_is_active())
+    return tool_set_result(r, "error: parliament collaboration is not active",
+                           1);
+  const char *body = tool_arg(c, "note");
+  if (!body || !body[0])
+    body = tool_arg(c, "text");
+  if (!body || !body[0])
+    return tool_set_result(r, "error: missing note", 1);
+  const char *kind = tool_arg(c, "kind");
+  if (!kind || !kind[0])
+    kind = "status";
+  char seat[64] = {0};
+  if (!cst_parliament_session_ok(seat, sizeof(seat)))
+    snprintf(seat, sizeof(seat), "%s", "anonymous");
+  if (cst_parliament_context_append(seat, kind, body) != 0)
+    return tool_set_result(r, "error: failed to append parliament note", 1);
+  cst_parliament_meta_t m;
+  memset(&m, 0, sizeof(m));
+  cst_parliament_load(&m);
+  return tool_set_resultf(r, 0,
+                          "parliament note published (kind=%s seat=%s rev=%lu); "
+                          "peers will sync on the sealed channel",
+                          kind, seat, m.revision);
 }
 
 int cst_tool_ask_user(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
