@@ -24,6 +24,9 @@ int main(void) {
   cst_realm_keys_t bad, good;
   assert(cst_realm_unlock_password(realm, "wrong", &bad) != 0);
   assert(cst_realm_unlock_password(realm, "correct horse battery", &good) == 0);
+  /* Password Realm alone must not force parliament (solo keeps workers). */
+  unsetenv("CST_COLLABORATION");
+  assert(!cst_parliament_is_active());
 
   char err[128];
   char *hand = cst_parliament_login("correct horse battery", "phone-1", "pixel",

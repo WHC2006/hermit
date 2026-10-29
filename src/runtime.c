@@ -15,12 +15,14 @@
 
 #define JOBS 64
 #define EVENTS 128
+#define COMPLETIONS 32
 typedef struct {
   struct cst_runtime *runtime;
   pthread_t thread;
   int created, finished, joined, interruptible, exit_code;
   volatile int cancel;
   unsigned long revision;
+  double started_ms, finished_ms;
   char id[32], kind[24], resource[4096], status[32], cause[64];
   char *output;
   cst_buf_t live;
@@ -37,6 +39,11 @@ struct cst_runtime {
   char *goal, *steering, *summary;
   char *events[EVENTS];
   job_t jobs[JOBS];
+  cst_job_completion_t completions[COMPLETIONS];
+  int ncompletions;
+  /* Separate fan-out so TUI can show lines without racing the agent drain. */
+  cst_job_completion_t ui_completions[COMPLETIONS];
+  int nui_completions;
 };
 static void replace(char **dst, const char *s) { free(*dst); *dst = strdup(s ? s : ""); }
 static void event_locked(cst_runtime_t *r, const char *type, const char *detail) {
@@ -51,6 +58,72 @@ static void event_locked(cst_runtime_t *r, const char *type, const char *detail)
   cJSON_Delete(j);
   pthread_cond_broadcast(&r->cv);
 }
+/* Last ~20 lines of output, capped for completion summaries. */
+static void job_tail_summary(const char *out, char *dst, size_t dst_sz) {
+  dst[0] = 0;
+  if (!out || !out[0] || dst_sz < 8)
+    return;
+  size_t n = strlen(out);
+  int lines = 0;
+  size_t i = n;
+  while (i > 0 && lines < 20) {
+    i--;
+    if (out[i] == '\n')
+      lines++;
+  }
+  if (i > 0 && out[i] == '\n')
+    i++;
+  size_t len = n - i;
+  if (len > dst_sz - 1)
+    len = cst_utf8_floor(out + i, dst_sz - 1);
+  /* Flatten newlines to " | " for one-line reports. */
+  size_t o = 0;
+  for (size_t k = 0; k < len && o + 4 < dst_sz; k++) {
+    char c = out[i + k];
+    if (c == '\n' || c == '\r') {
+      if (o > 0 && dst[o - 1] != ' ') {
+        dst[o++] = ' ';
+        dst[o++] = '|';
+        dst[o++] = ' ';
+      }
+      continue;
+    }
+    dst[o++] = c;
+  }
+  dst[o] = 0;
+}
+
+static void fill_completion(cst_job_completion_t *c, job_t *j) {
+  memset(c, 0, sizeof(*c));
+  snprintf(c->id, sizeof(c->id), "%s", j->id);
+  snprintf(c->kind, sizeof(c->kind), "%s", j->kind);
+  snprintf(c->status, sizeof(c->status), "%s", j->status);
+  c->exit_code = j->exit_code;
+  c->ms = 0;
+  if (j->started_ms > 0 && j->finished_ms >= j->started_ms)
+    c->ms = (long)(j->finished_ms - j->started_ms + 0.5);
+  const char *out = j->output ? j->output : (j->live.buf ? j->live.buf : "");
+  char tail[160];
+  job_tail_summary(out, tail, sizeof(tail));
+  if (tail[0])
+    snprintf(c->summary, sizeof(c->summary), "exit=%d %s", j->exit_code, tail);
+  else
+    snprintf(c->summary, sizeof(c->summary), "exit=%d", j->exit_code);
+}
+
+static void ring_push(cst_job_completion_t *ring, int *n, job_t *j) {
+  if (*n >= COMPLETIONS) {
+    memmove(ring, ring + 1, (COMPLETIONS - 1) * sizeof(ring[0]));
+    *n = COMPLETIONS - 1;
+  }
+  fill_completion(&ring[(*n)++], j);
+}
+
+static void push_completion_locked(cst_runtime_t *r, job_t *j) {
+  ring_push(r->completions, &r->ncompletions, j);
+  ring_push(r->ui_completions, &r->nui_completions, j);
+}
+
 static cJSON *job_json(job_t *j) {
   cJSON *o = cJSON_CreateObject();
   cJSON_AddStringToObject(o, "job_id", j->id);
@@ -61,13 +134,21 @@ static cJSON *job_json(job_t *j) {
   cJSON_AddBoolToObject(o, "interruptible", j->interruptible);
   cJSON_AddNumberToObject(o, "revision", j->revision);
   cJSON_AddNumberToObject(o, "exit_code", j->exit_code);
+  if (j->started_ms > 0 && j->finished_ms >= j->started_ms)
+    cJSON_AddNumberToObject(o, "duration_ms",
+                            (double)(j->finished_ms - j->started_ms));
   const char *out = j->output ? j->output : j->live.buf ? j->live.buf : "";
-  size_t len = strlen(out);
+  size_t full = strlen(out);
+  size_t len = full;
   if (len > 8192) len = cst_utf8_floor(out, 8192);
   cJSON_AddItemToObject(o, "output", cJSON_CreateStringReference(""));
   char *snippet = malloc(len + 1);
   if (snippet) { memcpy(snippet, out, len); snippet[len] = 0; cJSON_ReplaceItemInObject(o, "output", cJSON_CreateString(snippet)); free(snippet); }
-  cJSON_AddBoolToObject(o, "truncated", strlen(out) > len);
+  cJSON_AddBoolToObject(o, "truncated", full > len);
+  char summary[200];
+  job_tail_summary(out, summary, sizeof(summary));
+  if (summary[0])
+    cJSON_AddStringToObject(o, "summary", summary);
   return o;
 }
 static cJSON *state_locked(cst_runtime_t *r) {
@@ -87,6 +168,18 @@ static cJSON *state_locked(cst_runtime_t *r) {
   cJSON *jobs = cJSON_AddArrayToObject(o, "jobs");
   for (int i = 0; i < JOBS; i++) if (r->jobs[i].created)
     cJSON_AddItemToArray(jobs, job_json(&r->jobs[i]));
+  cJSON *comps = cJSON_AddArrayToObject(o, "completions");
+  for (int i = 0; i < r->ncompletions; i++) {
+    cst_job_completion_t *c = &r->completions[i];
+    cJSON *row = cJSON_CreateObject();
+    cJSON_AddStringToObject(row, "job_id", c->id);
+    cJSON_AddStringToObject(row, "kind", c->kind);
+    cJSON_AddStringToObject(row, "status", c->status);
+    cJSON_AddStringToObject(row, "summary", c->summary);
+    cJSON_AddNumberToObject(row, "exit_code", c->exit_code);
+    cJSON_AddNumberToObject(row, "duration_ms", (double)c->ms);
+    cJSON_AddItemToArray(comps, row);
+  }
   cJSON *events = cJSON_AddArrayToObject(o, "events");
   unsigned long first = r->sequence > EVENTS ? r->sequence - EVENTS : 0;
   for (unsigned long i = first; i < r->sequence; i++) {
@@ -314,6 +407,7 @@ static void *job_main(void *p) {
   while (!j->cancel && !r->closing && conflict_locked(j)) pthread_cond_wait(&r->cv, &r->mu);
   int cancelled = j->cancel || r->closing;
   snprintf(j->status, sizeof(j->status), "%s", cancelled ? "cancelled" : "running");
+  j->started_ms = os_now_ms();
   event_locked(r, "job_started", j->id); pthread_mutex_unlock(&r->mu);
   cst_tool_result_t result = {0};
   int rc = -1;
@@ -336,11 +430,13 @@ static void *job_main(void *p) {
   char artifact[OS_PATH_MAX + 64]; snprintf(artifact, sizeof(artifact), "%s.%s", r->path, j->id);
   FILE *file = fopen(artifact, "wb"); if (file) { fputs(j->output ? j->output : "", file); fclose(file); }
   j->finished = 1;
+  j->finished_ms = os_now_ms();
   if (j->exit_code == 124 && !j->cause[0]) snprintf(j->cause, sizeof(j->cause), "timeout");
   snprintf(j->status, sizeof(j->status), "%s", j->exit_code == 130 ? "cancelled" : j->exit_code ? "failed" : "completed");
   snprintf(artifact, sizeof(artifact), "%s.%s.json", r->path, j->id);
   cJSON *archived = job_json(j); char *archive = cJSON_PrintUnformatted(archived); cJSON_Delete(archived);
   file = archive ? fopen(artifact, "wb") : NULL; if (file) { fputs(archive, file); fclose(file); } free(archive);
+  push_completion_locked(r, j);
   event_locked(r, "job_finished", j->id); save_locked(r); pthread_cond_broadcast(&r->cv);
   pthread_mutex_unlock(&r->mu); cst_tool_result_free(&result); return NULL;
 }
@@ -404,6 +500,34 @@ int cst_runtime_wait(cst_runtime_t *r, int ms) {
   struct timespec until; deadline_ms(&until, ms);
   pthread_mutex_lock(&r->mu); pthread_cond_timedwait(&r->cv, &r->mu, &until); pthread_mutex_unlock(&r->mu);
   return cst_runtime_jobs_pending(r);
+}
+static int take_ring(cst_job_completion_t *ring, int *nn,
+                     cst_job_completion_t *out, int max) {
+  int n = *nn < max ? *nn : max;
+  if (n > 0)
+    memcpy(out, ring, (size_t)n * sizeof(out[0]));
+  if (n < *nn)
+    memmove(ring, ring + n, (size_t)(*nn - n) * sizeof(ring[0]));
+  *nn -= n;
+  return n;
+}
+int cst_runtime_take_completions(cst_runtime_t *r, cst_job_completion_t *out,
+                                 int max) {
+  if (!r || !out || max <= 0)
+    return 0;
+  pthread_mutex_lock(&r->mu);
+  int n = take_ring(r->completions, &r->ncompletions, out, max);
+  pthread_mutex_unlock(&r->mu);
+  return n;
+}
+int cst_runtime_take_ui_completions(cst_runtime_t *r, cst_job_completion_t *out,
+                                    int max) {
+  if (!r || !out || max <= 0)
+    return 0;
+  pthread_mutex_lock(&r->mu);
+  int n = take_ring(r->ui_completions, &r->nui_completions, out, max);
+  pthread_mutex_unlock(&r->mu);
+  return n;
 }
 void cst_runtime_close(cst_runtime_t *r) {
   if (!r) return;

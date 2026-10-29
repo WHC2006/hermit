@@ -786,10 +786,13 @@ int main(int argc, char **argv) {
     return rc;
   }
 
-  /* Password Realm: interactive/agent open requires a chair login session. */
+  /* Parliament mode (explicit or open meta): require a seat session before
+   * the agent. Solo / legacy_workers skips this gate so password Realm alone
+   * no longer blocks local task/worker tools. */
   {
     char rdir[OS_PATH_MAX];
-    if (cst_realm_dir(rdir, sizeof(rdir)) == 0 &&
+    if (cst_parliament_is_active() &&
+        cst_realm_dir(rdir, sizeof(rdir)) == 0 &&
         cst_realm_is_password_mode(rdir) && !cst_parliament_session_ok(NULL, 0)) {
       char pwbuf[256];
       const char *pw = getenv("CST_REALM_PASSWORD");
@@ -823,8 +826,9 @@ int main(int argc, char **argv) {
           memset(pwbuf, 0, sizeof(pwbuf));
       } else {
         fprintf(stderr,
-                "password Realm active: run --login (or set "
-                "CST_REALM_PASSWORD) before opening the agent\n");
+                "parliament mode: run --login (or set CST_REALM_PASSWORD) "
+                "before opening the agent; for solo workers use "
+                "CST_COLLABORATION=legacy_workers\n");
         cst_curl_cleanup();
         return 1;
       }

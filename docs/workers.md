@@ -82,6 +82,16 @@ HTTP 对应 `GET/POST /api/task`、`POST /api/jobs/cancel`、`POST /api/worktree
 保护取消、恢复配置、私有 index 与三方集成冲突；`tests/test_subagent` 验证模型路由和预算。
 真实 API 的费用、延迟、缓存命中提升需要运行下面的付费评测，不从模拟测试推导。
 
+## 单机默认
+
+默认协作模式是 **solo / legacy_workers**（未设 `CST_COLLABORATION` 且无 open
+parliament meta）。本机可直接使用本节全部工具；密码 Realm 不会自动关掉它们。
+仅当显式 `collaboration=parliament`（或已有 open parliament）时，这些工具被隐藏，
+改走 `parliament_note`。详见 `docs/parliament.md`「单机默认」。
+
+作业终态会入队完成事件：TUI 推送一行系统消息，下一模型回合注入 `[cst] job …`
+笔记，减少盲轮询 `job_wait`。
+
 ## 任务和续接
 
 首次通过 `task` 指定 `agent`、`description` 和完整 `prompt`，结果包含 `worker_id`。
