@@ -24,6 +24,7 @@ typedef struct {
 } cst_peer_session_t;
 
 /* Dial host:port, prove our cert, verify theirs, establish AEAD session.
+ * timeout_ms is a wall-clock budget for connect+handshake+kx (not per-read).
  * Leaves sock open for post-handshake sync; call cst_peer_close. */
 int cst_peer_dial(const char *host, int port, const cst_realm_cert_t *self,
                   const uint8_t self_sk[64], const uint8_t realm_pk[32],
