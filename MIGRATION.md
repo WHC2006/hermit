@@ -47,7 +47,7 @@ git clone https://git.whcself.xyz/WHC/CST-agent.git   # 兼容；请改 origin �
 | Release `cst-agent-VERSION-linux-*.tar.gz` | `hermit-VERSION-linux-*.tar.gz`（过渡期可能双发） |
 
 ```bash
-hermit --version    # hermit 0.10.x
+hermit --version    # hermit 1.0.0
 cst-agent --version # 同二进制（软链）
 ```
 

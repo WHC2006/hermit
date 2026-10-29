@@ -59,6 +59,20 @@ ln -sfr "$rel/hermit" "$rel/cst-agent" 2>/dev/null || ln -sf hermit "$rel/cst-ag
 "${T}strip" "$rel/hermit"
 cp -f README.md "$rel/README.md"
 echo "$ver" >"$rel/VERSION"
+# Ship icon font + animation frames with the release tarball.
+if [[ ! -f res/hermit-icons.ttf ]]; then
+  python3 scripts/build_hermit_font.py >/dev/null 2>&1 || true
+fi
+if [[ -f res/hermit-icons.ttf ]]; then
+  mkdir -p "$rel/share/hermit" "$rel/share/fonts/hermit"
+  cp -f res/hermit-icons.ttf "$rel/hermit-icons.ttf"
+  cp -f res/hermit-icons.ttf "$rel/share/hermit/hermit-icons.ttf"
+  cp -f res/hermit-icons.ttf "$rel/share/fonts/hermit/hermit-icons.ttf"
+fi
+if [[ -d res/hermit-frames ]]; then
+  mkdir -p "$rel/share/hermit/frames"
+  cp -a res/hermit-frames/. "$rel/share/hermit/frames/"
+fi
 tgz="$(cst_pack_tgz dist "$name")"
 # Compat alias package name for one release cycle
 cp -f "$tgz" "dist/cst-agent-$ver-linux-$ARCH.tar.gz"
