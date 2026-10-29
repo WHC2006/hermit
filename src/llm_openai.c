@@ -1137,7 +1137,7 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
 
   if (rep_dir && rep_dir[0]) {
     if (req->request_gate && !req->request_gate(req->request_gate_ud)) {
-      snprintf(err, err_sz, "worker request budget exhausted");
+      snprintf(err, err_sz, "budget: worker request budget exhausted");
       ret = -1;
       goto finish;
     }
@@ -1158,7 +1158,7 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
 
   for (int attempt = 0;; attempt++) {
     if (req->request_gate && !req->request_gate(req->request_gate_ud)) {
-      snprintf(err, err_sz, "worker request budget exhausted");
+      snprintf(err, err_sz, "budget: worker request budget exhausted");
       ret = -1;
       break;
     }

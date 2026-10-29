@@ -47,7 +47,8 @@ irm https://git.whcself.xyz/WHC/CST-agent/raw/branch/main/scripts/install_window
 之后再启动会沿用上次的 provider、模型和推理强度（low / medium / high / max），不需要任何参数或环境变量。
 界面里用 `/provider` 切换（没保存过 key 的会当场询问），`/model`、`/effort` 切换模型和推理强度，`/key` 更换 key。
 
-完整环境变量说明：[docs/env_openai.md](docs/env_openai.md)。
+完整环境变量说明：[docs/env_openai.md](docs/env_openai.md)。  
+多设备议会（密码 Realm / 主席 / 常驻同步）：[docs/parliament.md](docs/parliament.md)。
 
 | 平台 | 一键脚本 |
 |---|---|

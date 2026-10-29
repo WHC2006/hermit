@@ -477,6 +477,8 @@ int cst_creds_resolve(const char *provider, char *out, size_t out_sz,
                       const char **from);
 /* Hidden console prompt (no echo). */
 int cst_creds_prompt_console(const char *provider, char *out, size_t out_sz);
+/* Generic hidden prompt for passwords / secrets (TTY only). */
+int cst_prompt_secret(const char *prompt, char *out, size_t out_sz);
 
 /* Last used provider, model per provider, effort and working mode, in
  * <config>/settings.json. */

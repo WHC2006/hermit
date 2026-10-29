@@ -160,12 +160,11 @@ int cst_creds_resolve(const char *provider, char *out, size_t out_sz,
   return -1;
 }
 
-int cst_creds_prompt_console(const char *provider, char *out, size_t out_sz) {
+int cst_prompt_secret(const char *prompt, char *out, size_t out_sz) {
   if (!out || out_sz < 2)
     return -1;
   out[0] = 0;
-  fprintf(stderr, "API key for %s (input hidden, saved to the config dir): ",
-          provider ? provider : "?");
+  fprintf(stderr, "%s", prompt && prompt[0] ? prompt : "Secret: ");
   fflush(stderr);
 #ifdef _WIN32
   HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
@@ -197,4 +196,12 @@ int cst_creds_prompt_console(const char *provider, char *out, size_t out_sz) {
   }
   chomp(out);
   return out[0] ? 0 : -1;
+}
+
+int cst_creds_prompt_console(const char *provider, char *out, size_t out_sz) {
+  char prompt[128];
+  snprintf(prompt, sizeof(prompt),
+           "API key for %s (input hidden, saved to the config dir): ",
+           provider ? provider : "?");
+  return cst_prompt_secret(prompt, out, out_sz);
 }
