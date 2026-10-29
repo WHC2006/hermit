@@ -64,7 +64,7 @@ Peer 在 Realm 证书互鉴后做 **临时 X25519 密钥交换**，后续议会�
 bash scripts/docker_parliament_test.sh
 ```
 
-Alpine 内构建，chair↔member 握手 + 密封通道。
+Alpine 内构建，chair↔member 握手 + 密封通道同步（`sealed=1` / `peer_sync`）。
 
 ## 相关标志
 

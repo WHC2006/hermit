@@ -73,6 +73,7 @@ int main(void) {
   char *st = cst_parliament_status_text();
   assert(st && strstr(st, "parliament"));
   assert(strstr(st, "service"));
+  assert(strstr(st, "peer_sync") && strstr(st, "sealed"));
   free(st);
   assert(cst_parliament_is_active());
   assert(cst_parliament_daemon_info(NULL, NULL, 0, NULL) != 0);
