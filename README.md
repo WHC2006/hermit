@@ -30,8 +30,8 @@ curl -fsSL https://git.whcself.xyz/WHC/Hermit/raw/branch/main/scripts/bootstrap_
 
 ```bash
 ./scripts/bootstrap_linux.sh .
-hermit --version          # hermit 1.0.0
-cst-agent-update          # 升级助手仍可用
+hermit --version          # hermit 1.0.x
+hermit-update             # 升级（源码或 --release）；兼容 cst-agent-update
 ./scripts/migrate_remote_to_hermit.sh   # 已有 CST-agent 检出时改 origin
 ```
 
