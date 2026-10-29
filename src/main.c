@@ -22,6 +22,21 @@
 #include <unistd.h>
 #endif
 
+/* Defer libcurl init: --version / --login / parliament CLI need none of it. */
+static int g_curl_ready;
+static void cst_curl_ensure(void) {
+  if (!g_curl_ready) {
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+    g_curl_ready = 1;
+  }
+}
+static void cst_curl_cleanup(void) {
+  if (g_curl_ready) {
+    curl_global_cleanup();
+    g_curl_ready = 0;
+  }
+}
+
 static void usage(const char *argv0) {
   fprintf(stderr,
           "Usage: %s [options]        (works in the current directory)\n"
@@ -311,7 +326,6 @@ int main(int argc, char **argv) {
                     "1903 or later is required); non-ASCII text may break\n");
   os_set_prog_path(argv[0]);
   os_temp_dir_export();
-  curl_global_init(CURL_GLOBAL_DEFAULT);
 
   cst_agent_config_t cfg = {0};
   char cwd[4096];
@@ -532,7 +546,7 @@ int main(int argc, char **argv) {
     case 'r':
       if (cst_protocol_parse(optarg, &cfg.protocol) != 0) {
         fprintf(stderr, "unknown protocol: %s\n", optarg);
-        curl_global_cleanup();
+        cst_curl_cleanup();
         return 1;
       }
       break;
@@ -545,7 +559,7 @@ int main(int argc, char **argv) {
       if (cst_tool_profile_parse(optarg, &cfg.tool_profile) != 0) {
         fprintf(stderr, "unknown tool profile: %s (default | minimal)\n",
                 optarg);
-        curl_global_cleanup();
+        cst_curl_cleanup();
         return 1;
       }
       break;
@@ -580,14 +594,14 @@ int main(int argc, char **argv) {
     case 'A':
       if (cst_approval_parse(optarg, &approval) != 0) {
         fprintf(stderr, "bad --approval %s (ask | auto | yolo)\n", optarg);
-        curl_global_cleanup();
+        cst_curl_cleanup();
         return 1;
       }
       break;
     case 'C':
       if (parse_confirm(optarg, &cfg) != 0) {
         fprintf(stderr, "bad --confirm %s (shell,write,net | none)\n", optarg);
-        curl_global_cleanup();
+        cst_curl_cleanup();
         return 1;
       }
       break;
@@ -595,7 +609,7 @@ int main(int argc, char **argv) {
       if (!cst_effort_valid(optarg)) {
         fprintf(stderr, "bad --effort %s (low | medium | high | max)\n",
                 optarg);
-        curl_global_cleanup();
+        cst_curl_cleanup();
         return 1;
       }
       snprintf(cfg.effort, sizeof(cfg.effort), "%s", optarg);
@@ -603,21 +617,22 @@ int main(int argc, char **argv) {
     case 'M':
       if (!cst_mode_valid(optarg)) {
         fprintf(stderr, "bad --mode %s (coding | general)\n", optarg);
-        curl_global_cleanup();
+        cst_curl_cleanup();
         return 1;
       }
       snprintf(cfg.mode, sizeof(cfg.mode), "%s", optarg);
       break;
     case 'h':
       usage(argv[0]);
-      curl_global_cleanup();
+      cst_curl_cleanup();
       return 0;
     case 0x100: {
       const char *only = optarg;
       if (!only && optind < argc && argv[optind][0] != '-')
         only = argv[optind++];
+      cst_curl_ensure();
       int rc = list_models(only);
-      curl_global_cleanup();
+      cst_curl_cleanup();
       return rc;
     }
     case 0x101:
@@ -626,7 +641,7 @@ int main(int argc, char **argv) {
     case 0x102:
       if (parse_port(optarg, &web.port) != 0) {
         fprintf(stderr, "--web-port %s is not a port (0-65535)\n", optarg);
-        curl_global_cleanup();
+        cst_curl_cleanup();
         return 1;
       }
       web_mode = 1;
@@ -652,30 +667,30 @@ int main(int argc, char **argv) {
       break;
     case 'V':
       printf("cst-agent %s\n", CST_VERSION);
-      curl_global_cleanup();
+      cst_curl_cleanup();
       return 0;
     default:
       usage(argv[0]);
-      curl_global_cleanup();
+      cst_curl_cleanup();
       return 1;
     }
   }
 
   if (do_migrate) {
     int rc = migrate_store(cfg.workspace_root);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
 
   if (do_realm_new) {
     int rc = cst_parliament_cli_realm_new();
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
   if (do_realm_pw_init) {
     const char *pw = getenv("CST_REALM_PASSWORD");
     int rc = cst_parliament_cli_realm_password_init(pw);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
   if (do_login) {
@@ -687,17 +702,17 @@ int main(int argc, char **argv) {
       iid = iidbuf;
     }
     int rc = cst_parliament_cli_login(pw, iid, realm_label, discover_peer_port);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
   if (do_new_project) {
     int rc = cst_parliament_cli_new_project(new_project_id);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
   if (do_service_stop) {
     int rc = cst_parliament_cli_service_stop();
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
   if (do_service || do_service_fg) {
@@ -710,12 +725,12 @@ int main(int argc, char **argv) {
     }
     int rc = cst_parliament_cli_service(pw, iid, discover_peer_port,
                                         do_service_fg);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
   if (do_realm_enroll) {
     int rc = cst_parliament_cli_realm_enroll(realm_enroll_id, realm_label);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
   if (do_peer_listen) {
@@ -723,7 +738,7 @@ int main(int argc, char **argv) {
     if (!iid)
       iid = getenv("CST_INSTANCE_ID");
     int rc = cst_parliament_cli_peer_listen(peer_listen_port, iid);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
   if (do_peer_dial) {
@@ -743,13 +758,13 @@ int main(int argc, char **argv) {
       }
     }
     int rc = cst_parliament_cli_peer_dial(host, port, iid);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
   if (do_discover) {
     const char *iid = parliament_instance ? parliament_instance : getenv("CST_INSTANCE_ID");
     int rc = cst_parliament_cli_discover(iid, discover_peer_port, discover_wait_ms);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
 
@@ -778,7 +793,7 @@ int main(int argc, char **argv) {
           fprintf(stderr, "%s\n", err[0] ? err : "login required");
           if (pw == pwbuf)
             memset(pwbuf, 0, sizeof(pwbuf));
-          curl_global_cleanup();
+          cst_curl_cleanup();
           return 1;
         }
         free(hand);
@@ -792,7 +807,7 @@ int main(int argc, char **argv) {
         fprintf(stderr,
                 "password Realm active: run --login (or set "
                 "CST_REALM_PASSWORD) before opening the agent\n");
-        curl_global_cleanup();
+        cst_curl_cleanup();
         return 1;
       }
     }
@@ -800,9 +815,12 @@ int main(int argc, char **argv) {
 
   if (do_list) {
     int rc = list_sessions(cfg.workspace_root);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
+
+  /* Agent / TUI / WebUI / headless need libcurl; parliament CLI above does not. */
+  cst_curl_ensure();
 
   /* Explicit option > environment > last used (settings.json) > preset. */
   cst_settings_t saved;
@@ -815,7 +833,7 @@ int main(int argc, char **argv) {
     prov = cst_provider_find(provider_name);
     if (!prov) {
       fprintf(stderr, "unknown provider: %s\n", provider_name);
-      curl_global_cleanup();
+      cst_curl_cleanup();
       return 1;
     }
   }
@@ -894,7 +912,7 @@ int main(int argc, char **argv) {
     if (rc != 0 || cst_agent_store_path_for_id(cfg.workspace_root, id,
                                                cfg.session_path,
                                                sizeof(cfg.session_path)) != 0) {
-      curl_global_cleanup();
+      cst_curl_cleanup();
       return 1;
     }
     cst_agent_store_set_current(cfg.workspace_root, id);
@@ -906,7 +924,7 @@ int main(int argc, char **argv) {
                                         sizeof(id)) != 0) {
       fprintf(stderr, "failed to init .agent/sessions under %s\n",
               cfg.workspace_root);
-      curl_global_cleanup();
+      cst_curl_cleanup();
       return 1;
     }
     fprintf(stderr, "session %s\n", id);
@@ -914,7 +932,7 @@ int main(int argc, char **argv) {
 
   if (do_demo) {
     int rc = demo_ctl_impl(cfg.workspace_root);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return rc;
   }
 
@@ -924,7 +942,7 @@ int main(int argc, char **argv) {
     if (cst_creds_prompt_console(cfg.provider, cfg.api_key,
                                  sizeof(cfg.api_key)) != 0) {
       fprintf(stderr, "no API key entered\n");
-      curl_global_cleanup();
+      cst_curl_cleanup();
       return 1;
     }
     char dir[1024] = "the config directory";
@@ -936,7 +954,7 @@ int main(int argc, char **argv) {
               dir);
     /* --ask-key alone: save and exit */
     if (force_ask_key && !cfg.headless && !prompt) {
-      curl_global_cleanup();
+      cst_curl_cleanup();
       return 0;
     }
   }
@@ -945,7 +963,7 @@ int main(int argc, char **argv) {
             "no API key for %s: start cst-agent once to enter it, or run "
             "cst-agent --ask-key --provider %s\n",
             cfg.provider, cfg.provider);
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return 1;
   }
   /* Router presets have no fixed model: take the first one the API lists
@@ -968,7 +986,7 @@ int main(int argc, char **argv) {
     } else {
       fprintf(stderr, "no model for %s: pass --model (%s)\n", cfg.provider,
               err[0] ? err : "the API listed none");
-      curl_global_cleanup();
+      cst_curl_cleanup();
       return 1;
     }
   }
@@ -989,7 +1007,7 @@ int main(int argc, char **argv) {
   cst_agent_t *agent = cst_agent_create(&cfg);
   if (!agent) {
     fprintf(stderr, "failed to create agent (session path?)\n");
-    curl_global_cleanup();
+    cst_curl_cleanup();
     return 1;
   }
 
@@ -1021,6 +1039,6 @@ int main(int argc, char **argv) {
 
   cst_agent_destroy(agent);
   cst_extensions_unload();
-  curl_global_cleanup();
+  cst_curl_cleanup();
   return rc;
 }

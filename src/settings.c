@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 
 static int settings_path(char *out, size_t n) {
   char dir[OS_PATH_MAX];
@@ -20,11 +22,32 @@ static void copy_str(char *dst, size_t n, const cJSON *v) {
     snprintf(dst, n, "%s", v->valuestring);
 }
 
+static struct {
+  int valid;
+  time_t mtime;
+  off_t size;
+  cst_settings_t s;
+} g_settings_cache;
+
+static void settings_cache_invalidate(void) {
+  g_settings_cache.valid = 0;
+  g_settings_cache.mtime = 0;
+  g_settings_cache.size = 0;
+}
+
 int cst_settings_load(cst_settings_t *s) {
   memset(s, 0, sizeof(*s));
   char path[OS_PATH_MAX];
   if (settings_path(path, sizeof(path)) != 0)
     return -1;
+  struct stat st;
+  int have_st = stat(path, &st) == 0;
+  if (have_st && g_settings_cache.valid &&
+      g_settings_cache.mtime == st.st_mtime &&
+      g_settings_cache.size == st.st_size) {
+    *s = g_settings_cache.s;
+    return 0;
+  }
   FILE *fp = fopen(path, "rb");
   if (!fp)
     return -1;
@@ -94,10 +117,19 @@ int cst_settings_load(cst_settings_t *s) {
     s->nparams++;
   }
   cJSON_Delete(root);
+  if (!have_st)
+    have_st = stat(path, &st) == 0;
+  if (have_st) {
+    g_settings_cache.s = *s;
+    g_settings_cache.mtime = st.st_mtime;
+    g_settings_cache.size = st.st_size;
+    g_settings_cache.valid = 1;
+  }
   return 0;
 }
 
 int cst_settings_save(const cst_settings_t *s) {
+  settings_cache_invalidate();
   char dir[OS_PATH_MAX], path[OS_PATH_MAX], tmp[OS_PATH_MAX + 8];
   if (os_config_dir(dir, sizeof(dir)) != 0 || os_mkdir_p(dir, 0700) != 0 ||
       settings_path(path, sizeof(path)) != 0)
