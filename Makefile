@@ -205,6 +205,7 @@ TEST_LIBS = -L$(SD_DIR) -lsashidown $(CURL_LIBS) $(RPATH_LIBS) $(TEST_SYS_LIBS)
 # cst_test_util.h has static os_* helpers; gcc drops them when unused, tcc
 # keeps them, so the small tests link the OS layer too.
 TEST_OS_SRC = src/os_compat.c src/os_win.c src/util.c
+# hermit_getenv is in os_compat.c (HERMIT_/CST_ dual env).
 
 .PHONY: all clean check demo sashidown-lib cmake-gcc cmake-clang asan install \
 	uninstall install-service help hermit-font cst-agent
@@ -347,11 +348,11 @@ install: hermit
 	  'BIN="$(PREFIX)/bin/hermit"' \
 	  'cmd="$${1:-status}"' \
 	  'case "$$cmd" in' \
-	  'status) "$$BIN" --version; if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active cst-agent-parliament.service >/dev/null 2>&1; then systemctl --user status cst-agent-parliament.service --no-pager; else "$$BIN" --service-stop >/dev/null 2>&1 || true; echo "parliament service: not managed by systemd --user"; fi ;;' \
+	  'status) "$$BIN" --version; if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active hermit-parliament.service >/dev/null 2>&1; then systemctl --user status hermit-parliament.service --no-pager; elif command -v systemctl >/dev/null 2>&1 && systemctl --user is-active cst-agent-parliament.service >/dev/null 2>&1; then systemctl --user status cst-agent-parliament.service --no-pager; else "$$BIN" --service-stop >/dev/null 2>&1 || true; echo "parliament service: not managed by systemd --user"; fi ;;' \
 	  'install-unit) make -C "$(HERMIT_SRC)" install-service PREFIX="$(PREFIX)" ;;' \
-	  'start) systemctl --user start cst-agent-parliament.service ;;' \
-	  'stop) systemctl --user stop cst-agent-parliament.service; "$$BIN" --service-stop || true ;;' \
-	  'restart) systemctl --user restart cst-agent-parliament.service ;;' \
+	  'start) systemctl --user start hermit-parliament.service 2>/dev/null || systemctl --user start cst-agent-parliament.service ;;' \
+	  'stop) systemctl --user stop hermit-parliament.service 2>/dev/null || true; systemctl --user stop cst-agent-parliament.service 2>/dev/null || true; "$$BIN" --service-stop || true ;;' \
+	  'restart) systemctl --user restart hermit-parliament.service 2>/dev/null || systemctl --user restart cst-agent-parliament.service ;;' \
 	  '*) echo "usage: hermit-service {status|install-unit|start|stop|restart}" >&2; exit 2 ;;' \
 	  'esac' \
 	  > "$(DESTDIR)$(PREFIX)/bin/hermit-service"
@@ -383,11 +384,15 @@ install: hermit
 install-service: install
 	install -d "$(DESTDIR)$(HOME)/.config/systemd/user"
 	sed -e 's|@BIN@|$(PREFIX)/bin/hermit|g' \
-		scripts/cst-agent-parliament.service.in \
-		> "$(DESTDIR)$(HOME)/.config/systemd/user/cst-agent-parliament.service"
+		scripts/hermit-parliament.service.in \
+		> "$(DESTDIR)$(HOME)/.config/systemd/user/hermit-parliament.service"
+	ln -sfr "$(DESTDIR)$(HOME)/.config/systemd/user/hermit-parliament.service" \
+		"$(DESTDIR)$(HOME)/.config/systemd/user/cst-agent-parliament.service" 2>/dev/null || \
+	  ln -sf hermit-parliament.service \
+		"$(DESTDIR)$(HOME)/.config/systemd/user/cst-agent-parliament.service"
 	@echo "Installed user unit. Enable with:"
 	@echo "  systemctl --user daemon-reload"
-	@echo "  systemctl --user enable --now cst-agent-parliament.service"
+	@echo "  systemctl --user enable --now hermit-parliament.service"
 	@echo "(set HERMIT_/CST_ REALM_PASSWORD / INSTANCE_ID in the drop-in or environment)"
 
 uninstall:
@@ -398,6 +403,7 @@ uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/share/fonts/hermit/hermit-icons.ttf"
 	rm -rf "$(DESTDIR)$(PREFIX)/share/hermit/frames"
 	rm -f "$(HOME)/.local/share/fonts/hermit-icons.ttf"
+	rm -f "$(HOME)/.config/systemd/user/hermit-parliament.service"
 	rm -f "$(HOME)/.config/systemd/user/cst-agent-parliament.service"
 
 -include $(DEPFILES)

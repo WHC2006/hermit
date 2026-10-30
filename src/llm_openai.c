@@ -7,6 +7,7 @@
 #include "cst_tools.h"
 #include "cst_util.h"
 #include "os_compat.h"
+#include "cst_hermit_glyph.h"
 
 #include <curl/curl.h>
 #include <stdatomic.h>
@@ -68,7 +69,7 @@ void cst_curl_apply_ca(void *curl) {
   static atomic_int state; /* 0 unchecked, 1 checking, 2 done */
   int expect = 0;
   if (atomic_compare_exchange_strong(&state, &expect, 1)) {
-    const char *env = getenv("CST_CA_BUNDLE");
+    const char *env = hermit_getenv("CA_BUNDLE");
     if (ca_file_ok(env)) {
       snprintf(ca, sizeof(ca), "%s", env);
     } else {
@@ -120,7 +121,7 @@ void cst_curl_apply_ca(void *curl) {
 static size_t wire_tool_cap(const cst_llm_request_t *req) {
   if (req->tool_out_cap)
     return req->tool_out_cap;
-  const char *e = getenv("CST_TOOL_OUT_CAP");
+  const char *e = hermit_getenv("TOOL_OUT_CAP");
   if (e && atol(e) > 256)
     return (size_t)atol(e);
   return CST_DEFAULT_TOOL_OUT_CAP;
@@ -484,21 +485,22 @@ char *cst_llm_build_body(const cst_llm_request_t *req) {
     if (req->send_reasoning || is_kimi_k27(req->model))
       cJSON_AddStringToObject(thinking, "keep", "all");
   }
-  if (kimi && (!getenv("CST_NO_CACHE_HINTS") ||
-               !getenv("CST_NO_CACHE_HINTS")[0] ||
-               getenv("CST_NO_CACHE_HINTS")[0] == '0')) {
-    /* Kimi's implicit cache defaults to 5m. Agent sessions commonly pause
-     * longer than that, so opt into the 1h tier; users can select 5m/1h. */
-    const char *ttl = getenv("CST_KIMI_CACHE_TTL");
-    if (!ttl || (strcmp(ttl, "5m") != 0 && strcmp(ttl, "1h") != 0))
-      ttl = "1h";
-    cJSON *cache = cJSON_AddObjectToObject(root, "prompt_cache_options");
-    cJSON_AddStringToObject(cache, "mode", "implicit");
-    cJSON_AddStringToObject(cache, "ttl", ttl);
+  {
+    const char *noch = hermit_getenv("NO_CACHE_HINTS");
+    if (kimi && (!noch[0] || noch[0] == '0')) {
+      /* Kimi's implicit cache defaults to 5m. Agent sessions commonly pause
+       * longer than that, so opt into the 1h tier; users can select 5m/1h. */
+      const char *ttl = hermit_getenv("KIMI_CACHE_TTL");
+      if (!ttl || (strcmp(ttl, "5m") != 0 && strcmp(ttl, "1h") != 0))
+        ttl = "1h";
+      cJSON *cache = cJSON_AddObjectToObject(root, "prompt_cache_options");
+      cJSON_AddStringToObject(cache, "mode", "implicit");
+      cJSON_AddStringToObject(cache, "ttl", ttl);
+    }
   }
   cJSON_AddTrueToObject(root, "stream");
-  const char *nousage = getenv("CST_NO_STREAM_USAGE");
-  if (!nousage || !nousage[0] || nousage[0] == '0') {
+  const char *nousage = hermit_getenv("NO_STREAM_USAGE");
+  if (!nousage[0] || nousage[0] == '0') {
     cJSON *so = cJSON_AddObjectToObject(root, "stream_options");
     cJSON_AddTrueToObject(so, "include_usage");
   }
@@ -517,7 +519,7 @@ char *cst_llm_build_body(const cst_llm_request_t *req) {
   cJSON *pending = NULL;   /* images from tool results, waiting for a break */
   size_t img_budget = CST_ATTACH_MAX_TOTAL;
   size_t doc_budget = CST_ATTACH_MAX_TOTAL;
-  const char *noimg = getenv("CST_NO_IMAGES");
+  const char *noimg = hermit_getenv("NO_IMAGES");
   const char *img_off =
       noimg && noimg[0] && noimg[0] != '0'
           ? "image sending is disabled (CST_NO_IMAGES)"
@@ -653,7 +655,7 @@ char *cst_llm_build_body(const cst_llm_request_t *req) {
   if (req->cache_style == CST_CACHE_OPENAI && req->cache_key &&
       req->cache_key[0]) {
     cJSON_AddStringToObject(root, "prompt_cache_key", req->cache_key);
-    const char *ret = getenv("CST_CACHE_RETENTION");
+    const char *ret = hermit_getenv("CACHE_RETENTION");
     if (ret && ret[0])
       cJSON_AddStringToObject(root, "prompt_cache_retention", ret);
   } else if (req->cache_style == CST_CACHE_ANTHROPIC) {
@@ -1034,7 +1036,7 @@ static int replay_run(sse_t *s, const char *dir, int seq, char *err,
     return -1;
   }
   size_t chunk = 16;
-  const char *e = getenv("CST_REPLAY_CHUNK");
+  const char *e = hermit_getenv("REPLAY_CHUNK");
   if (e && atoi(e) > 0)
     chunk = (size_t)atoi(e);
   char buf[4096];
@@ -1114,8 +1116,8 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
   }
 
   int seq = atomic_fetch_add(&g_trace_seq, 1);
-  const char *rec_dir = getenv("CST_RECORD_SSE");
-  const char *rep_dir = getenv("CST_REPLAY_SSE");
+  const char *rec_dir = hermit_getenv("RECORD_SSE");
+  const char *rep_dir = hermit_getenv("REPLAY_SSE");
   if (rec_dir && rec_dir[0]) {
     os_mkdir_p(rec_dir, 0755);
     char p[OS_PATH_MAX];

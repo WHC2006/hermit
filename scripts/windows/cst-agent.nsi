@@ -16,8 +16,8 @@ RequestExecutionLevel user
   !define OUTFILE "cst-agent-${VERSION}-windows-x86_64-setup.exe"
 !endif
 
-!define APP "CST-Agent"
-!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\cst-agent"
+!define APP "Hermit"
+!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\hermit"
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"

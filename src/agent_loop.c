@@ -20,6 +20,7 @@
 #include "cst_util.h"
 #include "mm_tool.h"
 #include "os_compat.h"
+#include "cst_hermit_glyph.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -695,7 +696,7 @@ static const char NUDGE_FINAL[] =
 #define MAX_CTL_RETRIES 3
 
 static int par_max_cap(void) {
-  const char *e = getenv("CST_PAR_MAX");
+  const char *e = hermit_getenv("PAR_MAX");
   int n = e && e[0] ? atoi(e) : PAR_MAX_DEFAULT;
   if (n < 1)
     n = 1;
@@ -1844,7 +1845,7 @@ int cst_message_is_note(const cst_message_t *m) {
  * request filled 85% of the context window the oldest half is dropped. */
 static int window_start(cst_agent_t *a, int n) {
   int start = a->win_start > 0 && a->win_start < n ? a->win_start : 0;
-  const char *e = getenv("CST_CTX_WINDOW");
+  const char *e = hermit_getenv("CTX_WINDOW");
   int win = e ? atoi(e) : 0;
   int count = 0;
   for (int i = start; i < n; i++)
@@ -2048,7 +2049,7 @@ static const char *agent_tools_json(cst_agent_t *a) {
   if (a->tools_json && sig == a->tools_sig)
     return a->tools_json;
   if (!a->tools_json) {
-    const char *e = getenv("CST_MCP_WAIT_MS");
+    const char *e = hermit_getenv("MCP_WAIT_MS");
     cst_mcp_wait_ready(e && atoi(e) >= 0 ? atoi(e) : 3000);
   }
   cst_agent_config_t c = a->cfg;
@@ -2123,7 +2124,7 @@ static void fill_request(cst_agent_t *a, cst_llm_request_t *req,
                (unsigned long long)h);
       req->cache_key = a->cache_key;
     }
-    req->cache_ttl = getenv("CST_CACHE_TTL");
+    req->cache_ttl = hermit_getenv("CACHE_TTL");
   }
 }
 
@@ -2482,7 +2483,7 @@ void cst_agent_reload_notes(cst_agent_t *a) {
     return;
   free(a->notes);
   a->notes = NULL;
-  const char *e = getenv("CST_NO_PROJECT_NOTES");
+  const char *e = hermit_getenv("NO_PROJECT_NOTES");
   if (e && e[0] == '1')
     return;
   static const char *const names[] = {"AGENTS.md", "CST.md"};
@@ -3056,7 +3057,7 @@ static int can_continue(const cst_agent_t *a, const turn_t *t,
  * the context window, capped at 256K tokens. Even a cached prompt is billed on
  * every step, so a 1M-token window is not worth filling. */
 static long ctx_budget(const cst_agent_t *a) {
-  const char *e = getenv("CST_CTX_BUDGET");
+  const char *e = hermit_getenv("CTX_BUDGET");
   if (e && atol(e) > 0)
     return atol(e);
   long win = cst_model_context_tokens(a->cfg.model);
@@ -3070,7 +3071,7 @@ static long ctx_budget(const cst_agent_t *a) {
 
 /* Compact before a turn when the last request crossed the budget. */
 static void maybe_auto_compact(cst_agent_t *a, const cst_agent_hooks_t *hooks) {
-  const char *e = getenv("CST_AUTO_COMPACT");
+  const char *e = hermit_getenv("AUTO_COMPACT");
   if (e && e[0] == '0')
     return;
   long budget = ctx_budget(a);
@@ -3473,7 +3474,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
      * flaky gateway does not end the turn blank. CST_EMPTY_RETRIES overrides. */
     {
       int empty_cap = a->cfg.headless ? 4 : 2;
-      const char *env_er = getenv("CST_EMPTY_RETRIES");
+      const char *env_er = hermit_getenv("EMPTY_RETRIES");
       if (env_er && atoi(env_er) > 0)
         empty_cap = atoi(env_er);
       if (empty_retries < empty_cap && step + 1 < a->cfg.max_steps) {

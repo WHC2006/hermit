@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include "cst_hermit_glyph.h"
 
 #include "cJSON.h"
 #include "cst_clipboard.h"
@@ -342,7 +343,7 @@ int cst_tool_known(const char *name) { return cst_tool_find(name) != NULL; }
 const char *const CST_PLAT_DESKTOP[] = {"desktop", NULL};
 
 const char *cst_platform_name(void) {
-  const char *over = getenv("CST_PLATFORM");
+  const char *over = hermit_getenv("PLATFORM");
   if (over && over[0])
     return over; /* tests, cross checks, a launcher that knows better */
 #if defined(_WIN32)

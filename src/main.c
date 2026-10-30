@@ -8,6 +8,7 @@
 #include "cst_version.h"
 #include "cst_webui.h"
 #include "os_compat.h"
+#include "cst_hermit_glyph.h"
 
 #include <curl/curl.h>
 #include <getopt.h>
@@ -67,7 +68,7 @@ static void usage(const char *argv0) {
           "      --no-orchestrate  override workspace orchestration setting\n"
           "      --realm-new       create Realm file keys (legacy/dev)\n"
           "      --realm-password-init  create password-derived Realm (no sk on disk)\n"
-          "      --login           unlock (CST_REALM_PASSWORD or prompt); claim chair\n"
+          "      --login           unlock (HERMIT_REALM_PASSWORD / CST_… or prompt); claim chair\n"
           "      --join            unlock; join as member seat (no chair steal)\n"
           "      --service         run parliament service (discover+context sync)\n"
           "      --service-fg      same as --service, stay in foreground\n"
@@ -95,15 +96,14 @@ static void usage(const char *argv0) {
           "\n"
           "API keys: the TUI asks for a missing key and saves it per provider\n"
           "  in the config dir (credentials, mode 0600); /key changes it.\n"
-          "  Fallbacks: <provider env> (DEEPSEEK_API_KEY, ...), CST_API_KEY.\n"
+          "  Fallbacks: <provider env> (DEEPSEEK_API_KEY, ...), HERMIT_API_KEY / CST_API_KEY.\n"
           "Settings: provider, models, effort and mode are remembered in\n"
-          "  settings.json next to the credentials.\n"
-          "Env:  CST_PROVIDER CST_MODEL CST_EFFORT CST_MODE CST_PROTOCOL\n"
-          "      CST_TOOLS CST_CONFIRM CST_MAX_STEPS CST_TOOL_OUT_CAP\n"
-          "      CST_CTX_WINDOW CST_CTX_TOKENS CST_AUTO_COMPACT=0\n"
-          "      CST_SHELL_TIMEOUT CST_METRICS=0 CST_RECORD_SSE CST_REPLAY_SSE\n"
-          "      CST_MODELS CST_APPROVAL=ask|auto|yolo CST_AUTO_APPROVE=1 (=yolo)\n"
-          "      CST_SANDBOX=off CST_SHELL CST_NO_PROJECT_NOTES=1 NO_COLOR\n"
+          "  settings.json next to the credentials (~/.config/hermit).\n"
+          "Env:  HERMIT_* preferred, CST_* accepted. Common:\n"
+          "      PROVIDER MODEL EFFORT MODE PROTOCOL TOOLS CONFIRM APPROVAL\n"
+          "      MAX_STEPS TOOL_OUT_CAP CTX_WINDOW AUTO_COMPACT=0 SANDBOX=off\n"
+          "      REALM_PASSWORD INSTANCE_ID WEB_PORT WEB_HOST WEB_TOKEN\n"
+          "      SHELL_TIMEOUT METRICS=0 RECORD_SSE REPLAY_SSE MODELS NO_COLOR\n"
           "TUI: type /help inside for commands and keys\n",
           argv0);
 }
@@ -342,36 +342,36 @@ int main(int argc, char **argv) {
   cfg.api_key[0] = 0;
   cfg.model[0] = 0;
   cfg.protocol = CST_PROTO_NATIVE_EOS;
-  const char *env_proto = getenv("CST_PROTOCOL");
+  const char *env_proto = hermit_getenv("PROTOCOL");
   if (env_proto && env_proto[0] &&
       cst_protocol_parse(env_proto, &cfg.protocol) != 0) {
     fprintf(stderr, "unknown CST_PROTOCOL=%s\n", env_proto);
     return 1;
   }
   cfg.max_steps = CST_DEFAULT_MAX_STEPS;
-  const char *env_steps = getenv("CST_MAX_STEPS");
+  const char *env_steps = hermit_getenv("MAX_STEPS");
   if (env_steps && atoi(env_steps) > 0)
     cfg.max_steps = atoi(env_steps);
   cfg.tool_out_cap = CST_DEFAULT_TOOL_OUT_CAP;
-  const char *env_cap = getenv("CST_TOOL_OUT_CAP");
+  const char *env_cap = hermit_getenv("TOOL_OUT_CAP");
   if (env_cap && atol(env_cap) > 0)
     cfg.tool_out_cap = (size_t)atol(env_cap);
-  const char *provider_name = getenv("CST_PROVIDER");
+  const char *provider_name = hermit_getenv("PROVIDER");
   cfg.headless = 0;
   cfg.confirm_shell = 1;
   cfg.confirm_write = 1;
   cfg.confirm_net = 1;
   cfg.auto_approve = 0;
   cfg.tool_profile = CST_TOOLS_DEFAULT;
-  const char *env_tools = getenv("CST_TOOLS");
+  const char *env_tools = hermit_getenv("TOOLS");
   if (env_tools && env_tools[0] &&
       cst_tool_profile_parse(env_tools, &cfg.tool_profile) != 0) {
     fprintf(stderr, "unknown CST_TOOLS=%s (default | minimal)\n", env_tools);
     return 1;
   }
-  if (getenv("CST_AUTO_APPROVE"))
+  if (hermit_getenv("AUTO_APPROVE")[0])
     cfg.auto_approve = 1;
-  const char *env_confirm = getenv("CST_CONFIRM");
+  const char *env_confirm = hermit_getenv("CONFIRM");
   if (env_confirm && parse_confirm(env_confirm, &cfg) != 0) {
     fprintf(stderr, "bad CST_CONFIRM=%s (shell,write,net | none)\n",
             env_confirm);
@@ -379,7 +379,7 @@ int main(int argc, char **argv) {
   }
 
   int approval = -1;
-  const char *env_appr = getenv("CST_APPROVAL");
+  const char *env_appr = hermit_getenv("APPROVAL");
   if (env_appr && env_appr[0] && cst_approval_parse(env_appr, &approval) != 0) {
     fprintf(stderr, "bad CST_APPROVAL=%s (ask | auto | yolo)\n", env_appr);
     return 1;
@@ -405,14 +405,14 @@ int main(int argc, char **argv) {
   cst_webui_opts_t web;
   memset(&web, 0, sizeof(web));
   web.port = CST_WEBUI_DEFAULT_PORT; /* 0 would mean "pick a free one" */
-  const char *env = getenv("CST_WEB_PORT");
+  const char *env = hermit_getenv("WEB_PORT");
   if (env && env[0] && parse_port(env, &web.port) != 0) {
     fprintf(stderr, "CST_WEB_PORT=%s is not a port (0-65535)\n", env);
     return 1;
   }
-  web.host = getenv("CST_WEB_HOST");
-  web.token = getenv("CST_WEB_TOKEN");
-  web.root = getenv("CST_WEB_ROOT");
+  web.host = hermit_getenv("WEB_HOST");
+  web.token = hermit_getenv("WEB_TOKEN");
+  web.root = hermit_getenv("WEB_ROOT");
 
   static struct option opts[] = {
       {"workspace", required_argument, 0, 'w'},
@@ -693,13 +693,13 @@ int main(int argc, char **argv) {
     return rc;
   }
   if (do_realm_pw_init) {
-    const char *pw = getenv("CST_REALM_PASSWORD");
+    const char *pw = hermit_getenv("REALM_PASSWORD");
     int rc = cst_parliament_cli_realm_password_init(pw);
     cst_curl_cleanup();
     return rc;
   }
   if (do_login) {
-    const char *pw = getenv("CST_REALM_PASSWORD");
+    const char *pw = hermit_getenv("REALM_PASSWORD");
     char iidbuf[64];
     const char *iid = parliament_instance;
     if (!iid || !iid[0]) {
@@ -711,7 +711,7 @@ int main(int argc, char **argv) {
     return rc;
   }
   if (do_join) {
-    const char *pw = getenv("CST_REALM_PASSWORD");
+    const char *pw = hermit_getenv("REALM_PASSWORD");
     char iidbuf[64];
     const char *iid = parliament_instance;
     if (!iid || !iid[0]) {
@@ -734,7 +734,7 @@ int main(int argc, char **argv) {
     return rc;
   }
   if (do_service || do_service_fg) {
-    const char *pw = getenv("CST_REALM_PASSWORD");
+    const char *pw = hermit_getenv("REALM_PASSWORD");
     char iidbuf[64];
     const char *iid = parliament_instance;
     if (!iid || !iid[0]) {
@@ -754,13 +754,13 @@ int main(int argc, char **argv) {
   if (do_peer_listen) {
     const char *iid = parliament_instance ? parliament_instance : realm_enroll_id;
     if (!iid)
-      iid = getenv("CST_INSTANCE_ID");
+      iid = hermit_getenv("INSTANCE_ID");
     int rc = cst_parliament_cli_peer_listen(peer_listen_port, iid);
     cst_curl_cleanup();
     return rc;
   }
   if (do_peer_dial) {
-    const char *iid = parliament_instance ? parliament_instance : getenv("CST_INSTANCE_ID");
+    const char *iid = parliament_instance ? parliament_instance : hermit_getenv("INSTANCE_ID");
     char host[256];
     int port = 0;
     host[0] = 0;
@@ -780,7 +780,7 @@ int main(int argc, char **argv) {
     return rc;
   }
   if (do_discover) {
-    const char *iid = parliament_instance ? parliament_instance : getenv("CST_INSTANCE_ID");
+    const char *iid = parliament_instance ? parliament_instance : hermit_getenv("INSTANCE_ID");
     int rc = cst_parliament_cli_discover(iid, discover_peer_port, discover_wait_ms);
     cst_curl_cleanup();
     return rc;
@@ -795,7 +795,7 @@ int main(int argc, char **argv) {
         cst_realm_dir(rdir, sizeof(rdir)) == 0 &&
         cst_realm_is_password_mode(rdir) && !cst_parliament_session_ok(NULL, 0)) {
       char pwbuf[256];
-      const char *pw = getenv("CST_REALM_PASSWORD");
+      const char *pw = hermit_getenv("REALM_PASSWORD");
       if ((!pw || !pw[0]) && isatty(0) &&
           cst_prompt_secret("Realm password to open agent (hidden): ", pwbuf,
                             sizeof(pwbuf)) == 0)
@@ -861,20 +861,20 @@ int main(int argc, char **argv) {
   }
   snprintf(cfg.provider, sizeof(cfg.provider), "%s", prov->name);
   if (!cfg.effort[0]) {
-    const char *e = getenv("CST_EFFORT");
+    const char *e = hermit_getenv("EFFORT");
     if (!cst_effort_valid(e))
       e = saved.effort;
     snprintf(cfg.effort, sizeof(cfg.effort), "%s",
              cst_effort_valid(e) ? e : CST_DEFAULT_EFFORT);
   }
   if (!cfg.mode[0]) {
-    const char *m = getenv("CST_MODE");
+    const char *m = hermit_getenv("MODE");
     if (!cst_mode_valid(m))
       m = saved.mode;
     snprintf(cfg.mode, sizeof(cfg.mode), "%s", cst_mode_name(m));
   }
   if (!cfg.api_base[0]) {
-    const char *env_base = getenv("CST_API_BASE");
+    const char *env_base = hermit_getenv("API_BASE");
     if (!env_base || !env_base[0])
       env_base = getenv("OPENAI_BASE_URL");
     if (!env_base || !env_base[0])
@@ -883,7 +883,7 @@ int main(int argc, char **argv) {
              env_base && env_base[0] ? env_base : prov->api_base);
   }
   if (!cfg.model[0]) {
-    const char *env_model = getenv("CST_MODEL");
+    const char *env_model = hermit_getenv("MODEL");
     if (!env_model || !env_model[0])
       env_model = getenv("OPENAI_MODEL");
     if (!env_model || !env_model[0])
@@ -896,7 +896,7 @@ int main(int argc, char **argv) {
   if (!cfg.api_key[0] && !force_ask_key &&
       cst_creds_resolve(prov->name, cfg.api_key, sizeof(cfg.api_key), NULL) !=
           0) {
-    const char *k = getenv("CST_API_KEY");
+    const char *k = hermit_getenv("API_KEY");
     if (k && k[0])
       snprintf(cfg.api_key, sizeof(cfg.api_key), "%s", k);
   }
@@ -983,7 +983,7 @@ int main(int argc, char **argv) {
   if (!cfg.api_key[0] && (cfg.headless || web_mode)) {
     fprintf(stderr,
             "no API key for %s: start cst-agent once to enter it, or run "
-            "cst-agent --ask-key --provider %s\n",
+            "hermit --ask-key --provider %s\n",
             cfg.provider, cfg.provider);
     cst_curl_cleanup();
     return 1;

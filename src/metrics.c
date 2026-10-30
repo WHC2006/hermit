@@ -1,4 +1,5 @@
 #include "cst_metrics.h"
+#include "cst_hermit_glyph.h"
 
 #include "cJSON.h"
 #include "cst_agent.h"
@@ -15,13 +16,13 @@ struct cst_metrics {
 };
 
 cst_metrics_t *cst_metrics_open(const char *workspace, const char *session_path) {
-  const char *off = getenv("CST_METRICS");
+  const char *off = hermit_getenv("METRICS");
   if (off && strcmp(off, "0") == 0)
     return NULL;
   cst_metrics_t *m = calloc(1, sizeof(*m));
   if (!m)
     return NULL;
-  const char *override = getenv("CST_METRICS_PATH");
+  const char *override = hermit_getenv("METRICS_PATH");
   if (override && override[0]) {
     snprintf(m->path, sizeof(m->path), "%s", override);
   } else {

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "cst_hermit_glyph.h"
 
 #include <regex.h>
 
@@ -31,7 +32,7 @@
 #define GREP_LINE_MAX 300
 
 static int glob_max_hits(void) {
-  const char *e = getenv("CST_GLOB_MAX");
+  const char *e = hermit_getenv("GLOB_MAX");
   int n = e && e[0] ? atoi(e) : GLOB_MAX_DEFAULT;
   if (n < 50)
     n = 50;
@@ -40,7 +41,7 @@ static int glob_max_hits(void) {
   return n;
 }
 static int grep_max_matches(void) {
-  const char *e = getenv("CST_GREP_MAX");
+  const char *e = hermit_getenv("GREP_MAX");
   int n = e && e[0] ? atoi(e) : GREP_MAX_MATCHES_DEFAULT;
   if (n < 50)
     n = 50;

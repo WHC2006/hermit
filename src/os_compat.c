@@ -11,6 +11,7 @@
 #endif
 #include "os_compat.h"
 #include "os_internal.h"
+#include "cst_hermit_glyph.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -39,6 +40,19 @@
 #include <time.h>
 #include <unistd.h>
 #endif
+
+const char *hermit_getenv(const char *suffix) {
+  char hk[96], ck[96];
+  if (!suffix || !suffix[0])
+    return "";
+  snprintf(hk, sizeof(hk), "HERMIT_%s", suffix);
+  const char *e = getenv(hk);
+  if (e && e[0])
+    return e;
+  snprintf(ck, sizeof(ck), "CST_%s", suffix);
+  e = getenv(ck);
+  return e ? e : "";
+}
 
 void os_run_result_free(os_run_result_t *r) {
   if (!r)
@@ -421,7 +435,7 @@ void os_set_prog_path(const char *argv0) {
 int os_exe_dir(char *out, size_t out_sz) {
   if (!out || out_sz < 2)
     return -1;
-  const char *env = getenv("CST_EXE_DIR");
+  const char *env = hermit_getenv("EXE_DIR");
   if (env && env[0]) {
     snprintf(out, out_sz, "%s", env);
     return 0;
@@ -480,7 +494,7 @@ static int file_exists(const char *p) {
 int os_resolve_shell(char *out, size_t out_sz) {
   if (!out || out_sz < 2)
     return -1;
-  const char *env = getenv("CST_SHELL");
+  const char *env = hermit_getenv("SHELL");
   if (env && env[0]) {
     snprintf(out, out_sz, "%s", env);
     return 0;
@@ -608,7 +622,7 @@ int os_run_timeout_effective(void) {
   int t = run_timeout();
   if (t > 0)
     return t;
-  const char *e = getenv("CST_SHELL_TIMEOUT");
+  const char *e = hermit_getenv("SHELL_TIMEOUT");
   if (e && atoi(e) > 0)
     return atoi(e);
   return 0; /* no limit: a build, a test suite or a long clone must finish */

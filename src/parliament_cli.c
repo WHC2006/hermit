@@ -9,6 +9,7 @@
 #include "cst_peer.h"
 #include "cst_realm.h"
 #include "os_compat.h"
+#include "cst_hermit_glyph.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +33,7 @@ static void sleep_ms(int ms) {
 
 /* Prefer CST_REALM_PASSWORD; otherwise prompt on a TTY. */
 static int resolve_password(char *buf, size_t n, const char **out) {
-  const char *env = getenv("CST_REALM_PASSWORD");
+  const char *env = hermit_getenv("REALM_PASSWORD");
   if (env && env[0]) {
     *out = env;
     return 0;
@@ -239,7 +240,7 @@ static int load_realm_for_cli(cst_realm_keys_t *realm) {
   if (cst_realm_dir(dir, sizeof(dir)) != 0)
     return -1;
   if (cst_realm_is_password_mode(dir)) {
-    const char *pw = getenv("CST_REALM_PASSWORD");
+    const char *pw = hermit_getenv("REALM_PASSWORD");
     if (!pw || !pw[0])
       return -1;
     return cst_realm_unlock_password(dir, pw, realm);

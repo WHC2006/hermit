@@ -3,6 +3,7 @@
 #endif
 
 #include "cst_sandbox.h"
+#include "cst_hermit_glyph.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -1244,7 +1245,7 @@ int cst_sandbox_probe(void) {
   if (g_kind >= 0)
     return g_kind;
   int kind = CST_SANDBOX_NONE;
-  const char *e = getenv("CST_SANDBOX");
+  const char *e = hermit_getenv("SANDBOX");
   if (e && (strcmp(e, "0") == 0 || strcmp(e, "off") == 0 ||
             strcmp(e, "none") == 0)) {
     g_kind = kind;
