@@ -260,6 +260,15 @@ static cJSON *wui_state_new(wui_t *w) {
   cst_usage_t sess = {0}, turn = {0};
   cst_agent_usage(w->agent, &sess, &turn);
   cJSON_AddStringToObject(o, "protocol", "cst-webui/1");
+  {
+    static const char *const caps[] = {
+        "assistant_delta", "think_delta", "assistant_html", "status", "tool",
+        "tool_result",     "todo",        "permission",     "ask_user",
+        "state",           "turn_begin",  "turn_end",       "error"};
+    cJSON *cap = cJSON_AddArrayToObject(o, "capabilities");
+    for (size_t i = 0; cap && i < sizeof(caps) / sizeof(caps[0]); i++)
+      cJSON_AddItemToArray(cap, cJSON_CreateString(caps[i]));
+  }
   cJSON_AddStringToObject(o, "workspace", cfg->workspace_root);
   cJSON_AddStringToObject(o, "session", sid);
   cJSON_AddStringToObject(o, "provider", cfg->provider);
@@ -560,6 +569,44 @@ static int wui_md_emit(const char *html, size_t len, void *ud) {
 
 static void on_status(const char *msg, void *ud) {
   wui_emit_str((wui_t *)ud, "status", "message", msg);
+}
+
+static void on_turn_begin(const char *user_text, void *ud) {
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return;
+  cJSON_AddStringToObject(o, "text", user_text ? user_text : "");
+  wui_emit((wui_t *)ud, "turn_begin", o);
+}
+
+static void on_turn_end_hook(int rc, const char *err, void *ud) {
+  wui_t *w = ud;
+  /* Flush markdown outside the emit path used below. */
+  pthread_mutex_lock(&w->mu);
+  cst_web_md_t *md = w->md;
+  w->md = NULL;
+  w->busy = 0;
+  pthread_mutex_unlock(&w->mu);
+  if (md) {
+    cst_web_md_finish(md);
+    cst_web_md_free(md);
+  }
+  cJSON *o = cJSON_CreateObject();
+  if (o) {
+    cJSON_AddNumberToObject(o, "rc", rc);
+    cJSON_AddStringToObject(o, "error", err ? err : "");
+    wui_emit(w, "turn_end", o);
+  }
+  wui_emit_state(w);
+}
+
+static void on_error_hook(const char *kind, const char *message, void *ud) {
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return;
+  cJSON_AddStringToObject(o, "kind", kind ? kind : "");
+  cJSON_AddStringToObject(o, "message", message ? message : "");
+  wui_emit((wui_t *)ud, "error", o);
 }
 
 static void on_assistant_delta(const char *text, size_t len, void *ud) {
@@ -988,27 +1035,6 @@ typedef struct {
   char *prompt;
 } wui_turn_t;
 
-static void wui_end_turn(wui_t *w, int rc, const char *err) {
-  /* Flush the markdown *outside* the lock: flushing emits the last HTML
-   * chunks, and wui_emit takes w->mu itself. */
-  pthread_mutex_lock(&w->mu);
-  cst_web_md_t *md = w->md;
-  w->md = NULL;
-  w->busy = 0;
-  pthread_mutex_unlock(&w->mu);
-  if (md) {
-    cst_web_md_finish(md);
-    cst_web_md_free(md);
-  }
-  cJSON *o = cJSON_CreateObject();
-  if (o) {
-    cJSON_AddNumberToObject(o, "rc", rc);
-    cJSON_AddStringToObject(o, "error", err ? err : "");
-    wui_emit(w, "turn_end", o);
-  }
-  wui_emit_state(w);
-}
-
 static void *wui_turn_main(void *arg) {
   wui_turn_t *t = arg;
   wui_t *w = t->w;
@@ -1022,13 +1048,16 @@ static void *wui_turn_main(void *arg) {
   hooks.on_permission = on_permission;
   hooks.on_ask_user = on_ask_user;
   hooks.on_todo = on_todo;
+  hooks.on_turn_begin = on_turn_begin;
+  hooks.on_turn_end = on_turn_end_hook;
+  hooks.on_error = on_error_hook;
   hooks.userdata = w;
   char err[512];
   err[0] = 0;
   wui_reset_carry(w);
-  int rc = cst_agent_run_turn_ex(w->agent, t->prompt, &hooks, err, sizeof(err));
+  (void)cst_agent_run_turn_ex(w->agent, t->prompt, &hooks, err, sizeof(err));
   wui_reset_carry(w); /* a dangling partial character is dropped */
-  wui_end_turn(w, rc, err);
+  /* turn_end / error / busy cleared via hooks.on_turn_end */
   free(t->prompt);
   free(t);
   pthread_mutex_lock(&w->mu);
@@ -2632,7 +2661,9 @@ int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
   pthread_mutex_init(&w->mu, NULL);
   w->agent = agent;
   w->perm_timeout_s = opts->perm_timeout_s;
-  w->root = opts->root;
+  /* hermit_getenv returns "" when unset; only a non-empty path enables
+   * --web-dev / WEB_ROOT disk serving over the embedded health page. */
+  w->root = (opts->root && opts->root[0]) ? opts->root : NULL;
   {
     cst_settings_t st;
     cst_settings_load(&st);

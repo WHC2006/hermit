@@ -1,0 +1,400 @@
+/* Minimal Hermit glue — DSH modules own surfaces. Bypass old theme color card. */
+
+.app-frame-fill {
+  height: 100%;
+  min-height: 0;
+}
+
+.hermit-palette {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  max-height: 240px;
+  overflow: auto;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-elevation-panel);
+  border: 0;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
+}
+
+.hermit-palette button {
+  display: flex;
+  width: 100%;
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 12px;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.hermit-palette button.active,
+.hermit-palette button:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.hermit-palette .pal-cmd {
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.hermit-palette .pal-desc {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.hermit-chip-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+.hermit-chip-menu .menu-section {
+  padding: 6px 8px 4px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.hermit-chip-menu button {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: 2px;
+  padding: 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.hermit-chip-menu button.active,
+.hermit-chip-menu button:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.hermit-chip-menu .menu-desc {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 400;
+}
+
+.hermit-effort-row {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+}
+
+.hermit-effort-row button {
+  flex: 1;
+  align-items: center;
+  padding: 6px 4px;
+  font-size: 12px;
+}
+
+.hermit-attach-rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px;
+}
+
+.hermit-attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.hermit-attach-chip button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.hermit-toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.hermit-toolbar-btn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.hermit-toolbar-btn strong {
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.hermit-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-business-primary);
+  color: #fff;
+  cursor: pointer;
+}
+
+.hermit-send:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.hermit-send.stop {
+  width: auto;
+  padding: 0 12px;
+  gap: 6px;
+  border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.hermit-textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  font-size: inherit;
+  line-height: inherit;
+  caret-color: var(--dsw-alias-state-business-primary);
+  padding: 4px 8px 0 14px;
+  min-height: 52px;
+}
+
+.hermit-textarea:disabled {
+  color: var(--dsw-alias-label-tertiary);
+  cursor: not-allowed;
+}
+
+.hermit-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--dsw-radius-panel);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  border: 1px dashed var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+/* Settings overlay kept simple */
+.settings-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--dsw-alias-bg-mask-1);
+}
+
+.settings-card {
+  width: min(520px, calc(100% - 48px));
+  max-height: calc(100% - 48px);
+  overflow: auto;
+  padding: 20px;
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-specific-input-major);
+  box-shadow: var(--dsw-elevation-panel);
+  color: var(--dsw-alias-label-primary);
+}
+
+.settings-card h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.settings-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.settings-card input,
+.settings-card select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-sm);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+}
+
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.settings-actions button {
+  height: 32px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  font: inherit;
+}
+
+.settings-actions .primary {
+  background: var(--dsw-alias-state-business-primary);
+  color: #fff;
+}
+
+.hermit-user-bubble {
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.hermit-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--dsw-alias-state-business-primary);
+  animation: hermit-blink 1s step-end infinite;
+}
+
+@keyframes hermit-blink {
+  50% { opacity: 0; }
+}
+
+/* Soften leftover Hermit theme tokens if any sheet still references them */
+:root {
+  --hermit-accent: var(--dsw-alias-state-business-primary);
+}
+
+/* WebKitGTK paints native light buttons; kill UA chrome inside DSH shells. */
+.hermit-conversation-body button,
+aside button {
+  appearance: none;
+  -webkit-appearance: none;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+
+aside [class*="projectRow"],
+aside [class*="sessionRow"] {
+  background-color: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
+}
+
+/* Hero mark: DSH fish slot is currentColor silhouette; keep crab readable. */
+.hermit-hero-mark {
+  color: var(--dsw-alias-label-primary);
+  flex: none;
+}
+.hermit-hero-mark svg,
+.hermit-mark svg {
+  display: block;
+  overflow: visible;
+  animation: none !important;
+}
+.hermit-mark svg *,
+.hermit-hero-mark svg * {
+  animation: none !important;
+}
+
+/* Kill DSH hover swim / pending pulses that thrash WebKitGTK compositing. */
+@media (prefers-reduced-motion: no-preference) {
+  [class*="fishHitbox"]:hover [class*="fish"],
+  [class*="pending"],
+  [class*="sendingSpinner"] {
+    animation: none !important;
+  }
+}
+
+/* Session row quick actions: hover-only (override DSH coarse-pointer always-on). */
+.hermit-row-actions {
+  display: none !important;
+}
+@media (hover: hover) {
+  [class*="sessionRow"]:hover .hermit-row-actions {
+    display: inline-flex !important;
+  }
+}
+
+.hermit-row-actions button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+}
+
+/* Plan/Bash panels — DSH surface tokens */
+.plan-panel,
+.bash-panel {
+  margin: 16px auto;
+  width: min(100%, var(--dsh-chat-content-width));
+  padding: 16px;
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+}

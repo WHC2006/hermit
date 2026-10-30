@@ -1,7 +1,12 @@
 # 扩展：Skills、插件、MCP 与自定义子 agent
 
-所有扩展只在默认工具档（`--tools default`）下加载；`--tools minimal` 完全不受影响。
-下文的“配置目录”指 `~/.config/cst-agent/`（`$XDG_CONFIG_HOME/cst-agent/`；Windows 为 `%APPDATA%\cst-agent\`）。
+Hermit 的**可替换面**是本页这些扩展；**不是**内置 core 工具
+（`read_file` / `write_file` / `apply_patch` / `run_shell` / …）或权限/沙箱——那些是
+agent 契约与 `--tools minimal` 基线，不能当用户插件卸掉。
+
+所有扩展只在默认工具档（`--tools default`）下加载；`--tools minimal` 时
+`cst_extensions_load` 直接跳过。下文的“配置目录”优先 `~/.config/hermit/`，
+若无则回退 `~/.config/cst-agent/`（`$XDG_CONFIG_HOME/…`；Windows 为 `%APPDATA%\…`）。
 
 | 放在哪 | 什么 | 何时加载 |
 |---|---|---|

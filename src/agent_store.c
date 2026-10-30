@@ -481,9 +481,11 @@ int cst_agent_store_info(const char *workspace, const char *id,
         const cJSON *c = cJSON_GetObjectItemCaseSensitive(o, "content");
         const cJSON *k = cJSON_GetObjectItemCaseSensitive(
             cJSON_GetObjectItemCaseSensitive(o, "meta"), "kind");
-        const int note = cJSON_IsString(k) && strcmp(k->valuestring, "note") == 0;
-        if (cJSON_IsString(r) && strcmp(r->valuestring, "user") == 0 && !note &&
-            cJSON_IsString(c) && c->valuestring[0]) {
+        /* Skip engine-injected user rows (note, task_controls, job_results,
+         * completion_repair, …): the title falls back to the person's prompt. */
+        const int meta_kind = cJSON_IsString(k);
+        if (cJSON_IsString(r) && strcmp(r->valuestring, "user") == 0 &&
+            !meta_kind && cJSON_IsString(c) && c->valuestring[0]) {
           clip_line(info->first_user, sizeof(info->first_user), c->valuestring);
           want_first = 0;
         }

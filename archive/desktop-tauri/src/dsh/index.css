@@ -1,0 +1,9 @@
+/* Vendored DeepSeek Harness design tokens + surfaces (Phase 1).
+ * NOTE: do NOT import corner-shape.css — `*,*::before,*::after{corner-shape}`
+ * freezes WebKitGTK (Tauri) with continuous layout thrash. */
+@import "./styles/base.css";
+@import "./styles/design-platform.css";
+@import "./styles/scrollbar.css";
+@import "./styles/focus.css";
+@import "./styles/gradient-shadow-text.css";
+@import "./shell-vars.css";

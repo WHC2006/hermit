@@ -3519,6 +3519,8 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
 int cst_agent_run_turn_ex(cst_agent_t *a, const char *text,
                           const cst_agent_hooks_t *hooks, char *err, size_t n) {
   if (!a || !text) return -1;
+  if (hooks && hooks->on_turn_begin)
+    hooks->on_turn_begin(text, hooks->userdata);
   if (!a->cfg.depth) cst_runtime_begin(a->cfg.runtime, text);
   int rc;
   char *steering = NULL;
@@ -3538,6 +3540,12 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *text,
       cst_runtime_finish(a->cfg.runtime, rc ? "partial" : "completed", rc && err ? err : "", 0, ignored, sizeof(ignored));
     cJSON_Delete(j); free(state);
   }
+  if (rc != 0 && hooks && hooks->on_error && err && err[0]) {
+    const char *kind = a->cancel ? "cancel" : "turn";
+    hooks->on_error(kind, err, hooks->userdata);
+  }
+  if (hooks && hooks->on_turn_end)
+    hooks->on_turn_end(rc, (err && err[0]) ? err : NULL, hooks->userdata);
   return rc;
 }
 

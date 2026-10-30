@@ -80,12 +80,13 @@ static void usage(const char *argv0) {
           "      --peer-dial H:N   dial host:port and complete handshake\n"
           "      --discover-wait MS  advertise and list same-Realm peers\n"
           "  -H, --headless -p TEXT  run one prompt without the TUI\n"
-          "      --web             serve the UI over HTTP on 127.0.0.1:8787\n"
+          "      --web             serve HTTP/SSE engine API on 127.0.0.1:8787\n"
           "      --web-port N      port (default 8787, 0 = pick a free one)\n"
           "      --web-host ADDR   bind address (default 127.0.0.1; a\n"
           "                        non-loopback address requires a token)\n"
           "      --web-token T     require ?token=T / Authorization: Bearer T\n"
-          "      --web-dev DIR     serve the UI from DIR (development)\n"
+          "      --web-dev DIR     serve static files from DIR (health page or\n"
+          "                        archive/web-spa)\n"
           "      --web-open        open the browser at startup\n"
           "  -a, --ask-key         enter and save the provider's API key\n"
           "  -k, --api-key KEY     use KEY for this run only (not saved)\n"
@@ -400,7 +401,7 @@ int main(int argc, char **argv) {
   const char *peer_dial_spec = NULL, *parliament_instance = NULL;
   const char *new_project_id = NULL;
   int peer_listen_port = 0, discover_wait_ms = 3000, discover_peer_port = 9100;
-  /* WebUI (--web): a second front end on the same engine. */
+  /* --web: HTTP/SSE engine API (cst-webui/1) on the same process. */
   int web_mode = 0;
   cst_webui_opts_t web;
   memset(&web, 0, sizeof(web));
@@ -410,9 +411,14 @@ int main(int argc, char **argv) {
     fprintf(stderr, "CST_WEB_PORT=%s is not a port (0-65535)\n", env);
     return 1;
   }
-  web.host = hermit_getenv("WEB_HOST");
-  web.token = hermit_getenv("WEB_TOKEN");
-  web.root = hermit_getenv("WEB_ROOT");
+  {
+    const char *h = hermit_getenv("WEB_HOST");
+    const char *t = hermit_getenv("WEB_TOKEN");
+    const char *r = hermit_getenv("WEB_ROOT");
+    web.host = (h && h[0]) ? h : NULL;
+    web.token = (t && t[0]) ? t : NULL;
+    web.root = (r && r[0]) ? r : NULL;
+  }
 
   static struct option opts[] = {
       {"workspace", required_argument, 0, 'w'},

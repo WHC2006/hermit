@@ -4,8 +4,10 @@
 > 本仓库 `CST-agent` 仅作迁移兼容入口。换远程：`./scripts/migrate_remote_to_hermit.sh`  
 > 完整步骤：[MIGRATION.md](MIGRATION.md)。
 
-本地 coding agent（原 CST-Agent）：终端 TUI、可选 WebUI / 桌面 GUI，在工作区里读改文件、跑命令、管会话。
+本地 **极简 TUI** coding agent（原 CST-Agent）：在工作区里读改文件、跑命令、管会话。
 C11 实现，OpenAI 兼容网关（DeepSeek / Kimi / MiniMax / OpenAI 等）。
+
+本仓交付：`hermit` CLI/TUI、`libcstcore`、可替换 plugins/MCP/skills，以及 `hermit --web` 提供的 HTTP/SSE 引擎 API（`cst-webui/1`）。完整浏览器 SPA / 桌面 GUI 参考实现在 [`archive/`](archive/)（不编入默认产物）。
 
 **适合**：有监督的本地改动与仓库探索（权限确认、diff、`/undo`、沙箱）。  
 **慎用**：完全无人值守的长任务；headless 默认自动批准。
@@ -58,7 +60,7 @@ make hermit-font         # 烘焙 PNG 帧 + hermit-icons.ttf（Pillow + fonttool
 make install PREFIX=$HOME/.local   # 同时安装字体到 share/fonts/hermit 与 ~/.local/share/fonts
 ```
 
-桌面 GUI（Tauri 2 + React，DeepSeek Harness 风格布局）：见 [`apps/desktop`](apps/desktop/) 与 [docs/desktop.md](docs/desktop.md)。旧 Qt App（`app/`）已冻结。
+外置客户端契约：hooks（`cst_agent_hooks_t`）与 [`docs/webui.md`](docs/webui.md) / [`docs/webui-schema.md`](docs/webui-schema.md)。归档 GUI：[`archive/desktop-tauri`](archive/desktop-tauri/)、[`archive/qt-app`](archive/qt-app/)、[`archive/web-spa`](archive/web-spa/)。
 
 TUI 图标：`HERMIT_ICONS=auto|mini|font`（默认色块动画帧，状态与 `icons/agent-motion` HTML 套件一致；`font` 输出 PUA `U+E700+`，需终端加载已安装的 Hermit Icons）。环境变量 **`HERMIT_*` 优先，`CST_*` 仍接受**。
 
@@ -68,13 +70,14 @@ TUI 图标：`HERMIT_ICONS=auto|mini|font`（默认色块动画帧，状态与 `
 
 ```bash
 hermit                              # TUI
-hermit --web                        # http://127.0.0.1:8787/
+hermit --web                        # HTTP/SSE API + health page
+hermit --web --web-dev archive/web-spa   # archived full SPA
 hermit --headless --prompt '…'
 ```
 
 首页品牌 **HERMIT** + 寄居蟹色块动效；色板：brand `#277F94`、crab `#F68042`、eye `#9957AD`。
 
-更多：Provider / 工具 / 议会 / WebUI 见 [docs/](docs/)。
+更多：Provider / 工具 / 议会 / 引擎 API 见 [docs/](docs/)。
 
 ---
 

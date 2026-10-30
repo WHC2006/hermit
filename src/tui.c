@@ -6348,7 +6348,7 @@ static void cmd_quit(tui_t *t, char *arg, int *quit) {
   *quit = 1;
 }
 
-/* /web: the WebUI is a second front end for the same engine and is designed to
+/* /web: start the HTTP/SSE engine API in the background; designed to
  * run as its own process, so this starts one on the same workspace and leaves
  * the TUI holding the terminal. The child gets a fresh session: two writers on
  * one session file is the one thing that would corrupt it. */
@@ -6478,13 +6478,12 @@ static void cmd_web(tui_t *t, char *arg, int *quit) {
     cst_agent_store_set_current(ws, sid);
   char msg[4200];
   if (died)
-    snprintf(msg, sizeof(msg), "the WebUI did not start (port busy?): see %s",
+    snprintf(msg, sizeof(msg), "the API server did not start (port busy?): see %s",
              logf);
   else if (url[0])
-    snprintf(msg, sizeof(msg), "WebUI started in the background: %s (new session)",
-             url);
+    snprintf(msg, sizeof(msg), "HTTP/SSE API started: %s (new session)", url);
   else
-    snprintf(msg, sizeof(msg), "WebUI starting in the background "
+    snprintf(msg, sizeof(msg), "HTTP/SSE API starting "
                                "(http://127.0.0.1:%d/ unless CST_WEB_PORT says "
                                "otherwise)", CST_WEBUI_DEFAULT_PORT);
   push_system_line(t, msg);
@@ -6558,7 +6557,7 @@ static const slash_cmd_t SLASH[] = {
     {"task", "jobs", "[state|readonly|write|direct|auto|pause|resume]", "task controls and jobs", 1, cmd_task},
     {"skill", "", "<name> [task]", "run a task with a skill loaded", 0,
      cmd_skill},
-    {"web", "", "", "start the WebUI in the background (127.0.0.1:8787)", 1,
+    {"web", "", "", "start the HTTP/SSE API in the background (127.0.0.1:8787)", 1,
      cmd_web},
     {"quit", "q exit", "", "quit", 1, cmd_quit},
 };
