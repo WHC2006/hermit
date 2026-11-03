@@ -41,8 +41,9 @@ static void cst_curl_cleanup(void) {
 static void usage(const char *argv0) {
   fprintf(stderr,
           "Usage: %s [options]        (works in the current directory)\n"
-          "  -P, --provider NAME   minimax | deepseek | openai | teamorouter\n"
-          "                        (last used)\n"
+          "  -P, --provider NAME   minimax | deepseek | kimi | kimi-code |\n"
+          "                        openai | teamorouter | tokenhub (tencent)\n"
+          "                        (last used; tokenhub auto-fetches /models)\n"
           "  -m, --model NAME      model (last used for the provider)\n"
           "  -e, --effort LEVEL    low | medium | high | max (last used)\n"
           "  -M, --mode NAME       coding (default, code framed) | general\n"

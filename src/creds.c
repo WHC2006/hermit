@@ -149,12 +149,23 @@ int cst_creds_resolve(const char *provider, char *out, size_t out_sz,
     return 0;
   }
   const cst_provider_t *p = cst_provider_find(provider);
-  const char *env = p ? getenv(p->key_env) : NULL;
-  if (env && env[0]) {
-    snprintf(out, out_sz, "%s", env);
-    if (from)
-      *from = p->key_env;
-    return 0;
+  if (p && p->key_env && p->key_env[0]) {
+    char alt[96];
+    const char *env = NULL;
+    /* HERMIT_<KEY_ENV> then bare KEY_ENV then CST_<KEY_ENV>. */
+    if (snprintf(alt, sizeof(alt), "HERMIT_%s", p->key_env) < (int)sizeof(alt))
+      env = getenv(alt);
+    if ((!env || !env[0]))
+      env = getenv(p->key_env);
+    if ((!env || !env[0]) &&
+        snprintf(alt, sizeof(alt), "CST_%s", p->key_env) < (int)sizeof(alt))
+      env = getenv(alt);
+    if (env && env[0]) {
+      snprintf(out, out_sz, "%s", env);
+      if (from)
+        *from = p->key_env;
+      return 0;
+    }
   }
   out[0] = 0;
   return -1;

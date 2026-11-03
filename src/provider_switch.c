@@ -4,6 +4,60 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Prefer the preset default when it is live; else a TokenHub-friendly
+ * shortlist; else the first activated id. */
+static const char *pick_active_model(const char *prefer, char ids[][128],
+                                     int n) {
+  static const char *const fallbacks[] = {
+      "hy4-preview", "hy3",           "deepseek-v4-flash",
+      "deepseek-v4-pro", "deepseek-v3", "glm-5.3-flash",
+      "kimi-k3",     "minimax-m2.7",  NULL};
+  if (n <= 0)
+    return NULL;
+  if (prefer && prefer[0]) {
+    for (int i = 0; i < n; i++)
+      if (strcmp(ids[i], prefer) == 0)
+        return ids[i];
+  }
+  for (int f = 0; fallbacks[f]; f++) {
+    for (int i = 0; i < n; i++)
+      if (strcmp(ids[i], fallbacks[f]) == 0)
+        return ids[i];
+    /* TokenHub sometimes prefixes vendor paths: deepseek/deepseek-flash */
+    for (int i = 0; i < n; i++) {
+      const char *slash = strrchr(ids[i], '/');
+      if (slash && strcmp(slash + 1, fallbacks[f]) == 0)
+        return ids[i];
+    }
+  }
+  return ids[0];
+}
+
+static int id_in_list(char ids[][128], int n, const char *id) {
+  if (!id || !id[0])
+    return 0;
+  for (int i = 0; i < n; i++)
+    if (strcmp(ids[i], id) == 0)
+      return 1;
+  return 0;
+}
+
+/* After a live /models fetch: if cfg has no model, or it is not among the
+ * activated ids, pick one and remember it. */
+static void activate_model(cst_agent_config_t *cfg, const cst_provider_t *p,
+                           char ids[][128], int n) {
+  if (!cfg || n <= 0)
+    return;
+  if (id_in_list(ids, n, cfg->model))
+    return;
+  const char *prefer = (p && p->model[0]) ? p->model : NULL;
+  const char *pick = pick_active_model(prefer, ids, n);
+  if (!pick)
+    return;
+  snprintf(cfg->model, sizeof(cfg->model), "%s", pick);
+  cst_settings_remember(cfg);
+}
+
 int cst_ps_fetch(const char *provider, const char *api_base, const char *key,
                  char ids[][128], int max, char *err, size_t err_sz) {
   cst_model_meta_t *m = calloc((size_t)(max > 0 ? max : 1), sizeof(*m));
@@ -160,20 +214,20 @@ int cst_ps_switch_provider(cst_agent_config_t *cfg, const char *name,
   }
   cst_ps_apply_provider(cfg, p, k);
   memset(k, 0, sizeof(k));
-  if (!cfg->model[0] && ids) {
-    /* a router preset: the first model the API lists */
+  /* Always try to activate against a live (or cached) /models list so
+   * TokenHub and similar gateways only expose models the key can call. */
+  if (ids) {
     int fresh = 0;
     if (nids <= 0)
       nids = cst_ps_cached(p->name, ids, CST_PS_MAX_MODELS, &fresh);
-    if (nids <= 0) {
+    if (nids <= 0 || !fresh) {
       char e2[256];
-      nids = cst_ps_fetch(p->name, cfg->api_base, cfg->api_key, ids,
-                          CST_PS_MAX_MODELS, e2, sizeof(e2));
+      int r = cst_ps_fetch(p->name, cfg->api_base, cfg->api_key, ids,
+                           CST_PS_MAX_MODELS, e2, sizeof(e2));
+      if (r >= 0)
+        nids = r;
     }
-    if (nids > 0) {
-      snprintf(cfg->model, sizeof(cfg->model), "%s", ids[0]);
-      cst_settings_remember(cfg);
-    }
+    activate_model(cfg, p, ids, nids > 0 ? nids : 0);
   }
   free(ids);
   return flags;
@@ -185,9 +239,17 @@ int cst_ps_set_key(cst_agent_config_t *cfg, const char *key, char *err,
     snprintf(err, err_sz, "empty key");
     return CST_PS_NEED_KEY;
   }
-  int r = cst_ps_verify_save(cfg->provider, cfg->api_base, key, NULL, 0, NULL,
-                             err, err_sz);
-  if (r >= 0)
+  char(*ids)[128] = calloc(CST_PS_MAX_MODELS, sizeof(*ids));
+  int nids = -1;
+  int r = cst_ps_verify_save(cfg->provider, cfg->api_base, key, ids,
+                             ids ? CST_PS_MAX_MODELS : 0, &nids, err, err_sz);
+  if (r >= 0) {
     snprintf(cfg->api_key, sizeof(cfg->api_key), "%s", key);
+    if (ids && nids > 0) {
+      const cst_provider_t *p = cst_provider_find(cfg->provider);
+      activate_model(cfg, p, ids, nids);
+    }
+  }
+  free(ids);
   return r;
 }

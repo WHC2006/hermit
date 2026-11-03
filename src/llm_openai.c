@@ -9,6 +9,7 @@
 #include "os_compat.h"
 #include "cst_hermit_glyph.h"
 
+#include <ctype.h>
 #include <curl/curl.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -1336,9 +1337,40 @@ static void model_meta(const cJSON *it, cst_model_meta_t *m) {
   }
 }
 
+/* Skip vectors / speech / rerankers: the agent picker is for chat models.
+ * TokenHub and similar gateways mix them into GET /models. */
+static int model_id_is_chat(const char *id) {
+  char low[160];
+  size_t i = 0;
+  if (!id || !id[0])
+    return 0;
+  for (; id[i] && i + 1 < sizeof(low); i++)
+    low[i] = (char)tolower((unsigned char)id[i]);
+  low[i] = 0;
+  if (strstr(low, "embed") || strstr(low, "tts") || strstr(low, "asr") ||
+      strstr(low, "whisper") || strstr(low, "rerank") ||
+      strstr(low, "speech-to") || strstr(low, "text-to-speech") ||
+      strstr(low, "tenlai"))
+    return 0;
+  return 1;
+}
+
+/* TokenHub (and similar) mark availability with status; OpenAI omits it. */
+static int model_status_active(const cJSON *it) {
+  const cJSON *st = cJSON_GetObjectItemCaseSensitive(it, "status");
+  if (!cJSON_IsString(st) || !st->valuestring || !st->valuestring[0])
+    return 1;
+  return strcmp(st->valuestring, "online") == 0 ||
+         strcmp(st->valuestring, "pre-offline") == 0;
+}
+
 static int add_model(cst_model_meta_t *out, int n, int max_out,
                      const char *id, const cJSON *it) {
   if (!id || !id[0] || n >= max_out || strlen(id) >= sizeof(out->id))
+    return n;
+  if (!model_id_is_chat(id))
+    return n;
+  if (cJSON_IsObject(it) && !model_status_active(it))
     return n;
   for (int i = 0; i < n; i++)
     if (strcmp(out[i].id, id) == 0)
