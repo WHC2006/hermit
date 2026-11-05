@@ -278,6 +278,29 @@ typedef enum {
   BLK_FOOTER /* "▣ Build · model · 4.7s" after a turn */
 } block_kind_t;
 
+/* One wrapped display line: the text plus how the renderer draws it. */
+typedef struct {
+  char *text; /* owned line content (may include ANSI) */
+  int pair;   /* base color pair for whole line (0 = default) */
+  int bold;
+  int dim;
+  int indent; /* columns left blank before text */
+  int fill;   /* pair painted across the whole row (0 = none) */
+  int bar;    /* pair for a "┃" in column 0 (0 = none) */
+  int blk;    /* hist block index, -1 for live / none */
+  int cont;     /* soft-wrapped continuation of the previous row */
+  int cont_pad; /* leading columns of a continuation that only indent */
+} dline_t;
+
+typedef struct {
+  dline_t *lines;
+  int n;
+  int cap;
+  int borrowed; /* lines are owned by a block cache: free the array only */
+} dlines_t;
+
+static void dlines_free(dlines_t *dl);
+
 typedef struct {
   block_kind_t kind;
   char *title;
@@ -287,6 +310,14 @@ typedef struct {
   char meta[256];  /* phase / timing / detail */
   char tool_name[CTL_MAX_NAME];
   char tool_id[CTL_MAX_ID];
+  unsigned long rev; /* bumped whenever title/body/render change */
+  /* Wrapped lines for the width and detail level they were last laid out at,
+   * so a streaming frame only re-wraps the blocks that changed. */
+  int cache_w, cache_details, cache_expanded;
+  unsigned long cache_rev;
+  const char *cache_body, *cache_render, *cache_title;
+  char cache_meta[256];
+  dlines_t cache;
 } block_t;
 
 typedef struct {
@@ -353,6 +384,7 @@ typedef struct {
   struct timespec leader_at;
 
   int log_scroll;
+  dlines_t live_dl; /* wrapped lines of the streaming reply (see build_display) */
   char inbuf[INPUT_CAP];
   size_t in_len;
   size_t cur; /* cursor byte offset into inbuf */
@@ -656,6 +688,7 @@ static void block_clear(block_t *b) {
   free(b->title);
   free(b->body);
   free(b->render);
+  dlines_free(&b->cache);
   memset(b, 0, sizeof(*b));
 }
 
@@ -701,6 +734,7 @@ static block_t *blocks_push(blocks_t *bs) {
 static void block_set_title(block_t *b, const char *t) {
   free(b->title);
   b->title = xstrdup(t ? t : "");
+  b->rev++;
 }
 
 /* Visual column the body ends at, so an appended chunk keeps tab stops in
@@ -721,6 +755,7 @@ static void block_set_body(block_t *b, const char *s, size_t n) {
     flat = NULL;
   free(b->body);
   b->body = flat ? flat : (n ? xstrndup(s, n) : xstrdup(""));
+  b->rev++;
 }
 
 static void block_append_body(block_t *b, const char *s, size_t n) {
@@ -741,6 +776,7 @@ static void block_append_body(block_t *b, const char *s, size_t n) {
     memcpy(nb + old, src, add);
     nb[old + add] = 0;
     b->body = nb;
+    b->rev++;
   }
   free(flat);
 }
@@ -797,6 +833,7 @@ static int md_to_ansi_dyn(const char *md, size_t md_len, char **outp,
 static void block_render_assistant(block_t *b) {
   free(b->render);
   b->render = NULL;
+  b->rev++;
   if (!b->body || !b->body[0])
     return;
   char *ansi = NULL;
@@ -1587,48 +1624,40 @@ static int put_wc(WINDOW *win, int y, int col, wchar_t wc, int attrs) {
   return utf8_width(wc);
 }
 
-/* Flatten blocks into display lines (plain text with optional ANSI in body). */
-typedef struct {
-  char *text; /* owned line content (may include ANSI) */
-  int pair;   /* base color pair for whole line (0 = default) */
-  int bold;
-  int dim;
-  int indent; /* columns left blank before text */
-  int fill;   /* pair painted across the whole row (0 = none) */
-  int bar;    /* pair for a "┃" in column 0 (0 = none) */
-  int blk;    /* hist block index, -1 for live / none */
-  int cont;     /* soft-wrapped continuation of the previous row */
-  int cont_pad; /* leading columns of a continuation that only indent */
-} dline_t;
-
+/* Flatten blocks into display lines (plain text with optional ANSI in body).
+ * The dline_t/dlines_t types live up with block_t, which caches them. */
 static int g_dl_blk = -1; /* block being flattened, stamped into dline_t */
-
-typedef struct {
-  dline_t *lines;
-  int n;
-  int cap;
-} dlines_t;
 
 static void dlines_free(dlines_t *dl) {
   if (!dl)
     return;
-  for (int i = 0; i < dl->n; i++)
-    free(dl->lines[i].text);
+  if (!dl->borrowed)
+    for (int i = 0; i < dl->n; i++)
+      free(dl->lines[i].text);
   free(dl->lines);
   dl->lines = NULL;
   dl->n = dl->cap = 0;
+  dl->borrowed = 0;
+}
+
+static int dlines_reserve(dlines_t *dl, int extra) {
+  if (dl->n + extra <= dl->cap)
+    return 0;
+  int nc = dl->cap ? dl->cap : 256;
+  while (nc < dl->n + extra)
+    nc *= 2;
+  dline_t *ni = realloc(dl->lines, (size_t)nc * sizeof(dline_t));
+  if (!ni)
+    return -1;
+  dl->lines = ni;
+  dl->cap = nc;
+  return 0;
 }
 
 static int dlines_push(dlines_t *dl, const char *text, int pair, int bold,
                        int dim) {
-  if (dl->n >= dl->cap) {
-    int nc = dl->cap ? dl->cap * 2 : 256;
-    dline_t *ni = realloc(dl->lines, (size_t)nc * sizeof(dline_t));
-    if (!ni)
-      return -1;
-    dl->lines = ni;
-    dl->cap = nc;
-  }
+  if (dlines_reserve(dl, 1) != 0)
+    return -1;
   dline_t *L = &dl->lines[dl->n++];
   L->text = xstrdup(text ? text : "");
   L->pair = pair;
@@ -1641,6 +1670,13 @@ static int dlines_push(dlines_t *dl, const char *text, int pair, int bold,
   L->cont = 0;
   L->cont_pad = 0;
   return 0;
+}
+
+/* Shares a line built elsewhere (a block cache); the caller keeps ownership. */
+static void dlines_push_ref(dlines_t *dl, const dline_t *src) {
+  if (dlines_reserve(dl, 1) != 0)
+    return;
+  dl->lines[dl->n++] = *src;
 }
 
 /* Raised row: bar in column 0, the rest painted with `fill`. */
@@ -2153,15 +2189,48 @@ static void block_to_lines_indented(const block_t *b, int width,
       dl->lines[i].indent = LOG_INDENT;
 }
 
+/* A block's cache is still good when nothing that feeds block_to_lines has
+ * moved: same width and detail level, same fold state, same text. rev covers
+ * the setters; the pointers catch a direct field write. */
+static int block_cache_ok(const block_t *b, int width, int details_all) {
+  return b->cache_w == width && b->cache_details == details_all &&
+         b->cache_expanded == b->expanded && b->cache_rev == b->rev &&
+         b->cache_body == b->body && b->cache_render == b->render &&
+         b->cache_title == b->title && strcmp(b->cache_meta, b->meta) == 0;
+}
+
+static void block_cache_store(block_t *b, int width, int details_all) {
+  b->cache_w = width;
+  b->cache_details = details_all;
+  b->cache_expanded = b->expanded;
+  b->cache_rev = b->rev;
+  b->cache_body = b->body;
+  b->cache_render = b->render;
+  b->cache_title = b->title;
+  snprintf(b->cache_meta, sizeof(b->cache_meta), "%s", b->meta);
+}
+
+/* Flattens the transcript for the current width. Finished blocks keep their
+ * wrapped lines between frames — a streaming tick only re-wraps the live
+ * block — and `dl` borrows those lines instead of copying them. */
 static void build_display(tui_t *t, dlines_t *dl, int width) {
   dlines_free(dl);
   dl->lines = NULL;
   dl->n = dl->cap = 0;
+  dl->borrowed = 1;
   for (int i = 0; i < t->hist.n; i++) {
-    g_dl_blk = i;
-    block_to_lines_indented(&t->hist.items[i], width, t->details_all, dl);
+    block_t *b = &t->hist.items[i];
+    if (!block_cache_ok(b, width, t->details_all)) {
+      dlines_free(&b->cache);
+      g_dl_blk = i;
+      block_to_lines_indented(b, width, t->details_all, &b->cache);
+      g_dl_blk = -1;
+      block_cache_store(b, width, t->details_all);
+    }
+    for (int k = 0; k < b->cache.n; k++)
+      dlines_push_ref(dl, &b->cache.lines[k]);
   }
-  g_dl_blk = -1;
+  dlines_free(&t->live_dl);
   if (t->as_live) {
     block_t live = t->live;
     char *glitch = NULL;
@@ -2172,7 +2241,10 @@ static void build_display(tui_t *t, dlines_t *dl, int width) {
       if (glitch)
         live.render = glitch;
     }
-    block_to_lines_indented(&live, width, t->details_all, dl);
+    g_dl_blk = -1; /* the live block has no history index */
+    block_to_lines_indented(&live, width, t->details_all, &t->live_dl);
+    for (int k = 0; k < t->live_dl.n; k++)
+      dlines_push_ref(dl, &t->live_dl.lines[k]);
     free(glitch);
   }
 }
@@ -7844,6 +7916,7 @@ static void tui_free(tui_t *t) {
   free_windows(t);
   free(t->row_blk);
   blocks_free(&t->hist);
+  dlines_free(&t->live_dl);
   pthread_mutex_destroy(&t->mu);
 }
 
