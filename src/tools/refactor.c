@@ -6,11 +6,9 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <ctype.h>
-#include <fnmatch.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 #include "cst_agent.h"
 #include "cst_tools.h"
@@ -253,7 +251,9 @@ static int glob_list_has(const char *list, const char *rel) {
     char *end = p + strlen(p);
     while (end > p && end[-1] == ' ')
       *--end = 0;
-    if (*p && (fnmatch(p, rel, 0) == 0 || fnmatch(p, base, 0) == 0))
+    /* cst_fnmatch: portable fnmatch(3) (MinGW has no <fnmatch.h>); '*' also
+     * crosses '/' here, which is what the skip list wants. */
+    if (*p && (cst_fnmatch(p, rel, 0) == 0 || cst_fnmatch(p, base, 0) == 0))
       return 1;
     p = comma ? comma + 1 : NULL;
   }
@@ -380,12 +380,12 @@ static void walk(const cst_tool_ctx_t *ctx, const char *dir_rel,
     char child_full[3400];
     snprintf(child_full, sizeof(child_full), "%.1000s/%.1300s",
              ctx->workspace_root, child);
-    struct stat st;
-    if (lstat(child_full, &st) != 0)
+    os_stat_t st;
+    if (os_lstat(child_full, &st) != 0)
       continue;
-    if (S_ISLNK(st.st_mode))
+    if (st.is_link)
       continue; /* never follow links out of the tree */
-    if (S_ISDIR(st.st_mode)) {
+    if (st.is_dir) {
       if (name[0] == '.' || dir_skip(name))
         continue;
       if (glob_list_has(o->exclude, child))
@@ -393,7 +393,7 @@ static void walk(const cst_tool_ctx_t *ctx, const char *dir_rel,
       walk(ctx, child, o, rep, files, nfiles, total_hits, truncated, listing);
       continue;
     }
-    if (!S_ISREG(st.st_mode))
+    if (!st.is_reg)
       continue;
     scan_file(ctx, child, o, rep, files, nfiles, total_hits, truncated,
               listing);
@@ -416,10 +416,9 @@ static void scan_file(const cst_tool_ctx_t *ctx, const char *rel,
     return;
   }
   char full[2400];
-  snprintf(full, sizeof(full), "%.1000s/%.1300s", ctx->workspace_root, rel);
-  struct stat st;
-  if (stat(full, &st) != 0 || st.st_size <= 0 ||
-      st.st_size > MAX_SCAN_BYTES)
+    snprintf(full, sizeof(full), "%.1000s/%.1300s", ctx->workspace_root, rel);
+  os_stat_t st;
+  if (os_lstat(full, &st) != 0 || st.size <= 0 || st.size > MAX_SCAN_BYTES)
     return;
   size_t len = 0;
   char *text = tool_slurp(full, &len, MAX_SCAN_BYTES);
@@ -1004,18 +1003,18 @@ static void repath_walk(const cst_tool_ctx_t *ctx, const char *dir_rel,
     char child_full[3400];
     snprintf(child_full, sizeof(child_full), "%.1000s/%.1300s",
              ctx->workspace_root, child);
-    struct stat st;
-    if (lstat(child_full, &st) != 0)
+    os_stat_t st;
+    if (os_lstat(child_full, &st) != 0)
       continue;
-    if (S_ISLNK(st.st_mode))
+    if (st.is_link)
       continue;
-    if (S_ISDIR(st.st_mode)) {
+    if (st.is_dir) {
       if (name[0] == '.' || dir_skip(name))
         continue;
       repath_walk(ctx, child, old_rel, new_rel, nf, ne, report);
       continue;
     }
-    if (!S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > MAX_SCAN_BYTES)
+    if (!st.is_reg || st.size <= 0 || st.size > MAX_SCAN_BYTES)
       continue;
     repath_file(ctx, child, old_rel, new_rel, nf, ne, report);
   }
@@ -1159,18 +1158,18 @@ static void collect(const cst_tool_ctx_t *ctx, const char *dir_rel,
     else
       snprintf(child, sizeof(child), "%s", name);
     snprintf(cfull, sizeof(cfull), "%.1000s/%.1300s", ctx->workspace_root, child);
-    struct stat st;
-    if (lstat(cfull, &st) != 0)
+    os_stat_t st;
+    if (os_lstat(cfull, &st) != 0)
       continue;
-    if (S_ISLNK(st.st_mode))
+    if (st.is_link)
       continue;
-    if (S_ISDIR(st.st_mode)) {
+    if (st.is_dir) {
       if (name[0] == '.' || dir_skip(name))
         continue;
       collect(ctx, child, include, rels, n, max);
       continue;
     }
-    if (!S_ISREG(st.st_mode) || skip_ext(child))
+    if (!st.is_reg || skip_ext(child))
       continue;
     if (include && include[0] && !glob_list_has(include, child))
       continue;
@@ -1232,8 +1231,8 @@ static int run_check(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   if (root && root[0]) {
     char full[2400];
     snprintf(full, sizeof(full), "%.1000s/%.1300s", ctx->workspace_root, root);
-    struct stat st;
-    if (stat(full, &st) == 0 && S_ISREG(st.st_mode))
+    os_stat_t st;
+    if (os_lstat(full, &st) == 0 && st.is_reg)
       snprintf(one, sizeof(one), "%s", root);
   }
 

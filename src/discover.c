@@ -24,6 +24,7 @@ static pthread_mutex_t local_mu = PTHREAD_MUTEX_INITIALIZER;
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include "cst_net.h" /* os_net_init() (WSAStartup) */
 typedef SOCKET disc_sock_t;
 #define DISC_BAD INVALID_SOCKET
 static void disc_close(disc_sock_t s) { closesocket(s); }
