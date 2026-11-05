@@ -1911,6 +1911,23 @@ int cst_message_is_note(const cst_message_t *m) {
 }
 #define msg_is_note cst_message_is_note
 
+/* Local size estimate for the window: providers report usage, but not always
+ * and never before the first 400, and the usage-only trigger below then never
+ * fires. Chars/4 over the same frames the request will carry. */
+static long approx_tokens(cst_agent_t *a, int start, int n) {
+  long bytes = 0;
+  for (int i = start; i < n; i++) {
+    const cst_message_t *m = cst_session_get(a->session, i);
+    if (!m || m->role == CST_ROLE_SYSTEM)
+      continue;
+    if (m->content)
+      bytes += (long)strlen(m->content);
+    if (m->tool_calls_json)
+      bytes += (long)strlen(m->tool_calls_json);
+  }
+  return bytes / 4;
+}
+
 /* Where the request starts in the session. Normally the very first message,
  * so every request extends the previous one. CST_CTX_WINDOW=N keeps the
  * start fixed until more than N messages follow it, then jumps so N/2
@@ -1927,7 +1944,11 @@ static int window_start(cst_agent_t *a, int n) {
   if (win > 0 && count > win)
     keep = win / 2 > 0 ? win / 2 : 1;
   long ctx = cst_model_context_tokens(a->cfg.model);
-  if (ctx > 0 && a->last_prompt_tokens > ctx / 100 * 85 && count > 2) {
+  long used = a->last_prompt_tokens;
+  long local = approx_tokens(a, start, n);
+  if (local > used)
+    used = local; /* the estimate has to be able to trigger on its own */
+  if (ctx > 0 && used > ctx / 100 * 85 && count > 2) {
     int half = count / 2;
     keep = keep < 0 || half < keep ? half : keep;
     a->last_prompt_tokens = 0; /* once until the next usage report */
@@ -1941,6 +1962,16 @@ static int window_start(cst_agent_t *a, int n) {
         start = i;
         break;
       }
+    }
+    /* Land on a turn boundary: starting on a tool result loses its call, and
+     * starting on a note frame splits a user turn in half. */
+    while (start < n) {
+      const cst_message_t *m = cst_session_get(a->session, start);
+      if (!m || m->role == CST_ROLE_SYSTEM ||
+          (m->role == CST_ROLE_USER && m->tool_call_id[0]))
+        start++;
+      else
+        break;
     }
   }
   a->win_start = start;
