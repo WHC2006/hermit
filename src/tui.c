@@ -2522,7 +2522,7 @@ static void draw_status(tui_t *t) {
   }
   int lw = w - rw - 2;
   if (lw < 1)
-    return (void)wrefresh(t->status);
+    return (void)wnoutrefresh(t->status);
   if (t->busy) {
     char line[600];
     snprintf(line, sizeof(line), "\033[33m%s\033[39m %s", spinner_frame(t),
@@ -2533,7 +2533,7 @@ static void draw_status(tui_t *t) {
   } else {
     draw_ansi_at(t->status, 0, 0, lw, t->where, CP_MUTED, 0, 0);
   }
-  wrefresh(t->status);
+  wnoutrefresh(t->status);
 }
 
 /* Short mode row: Build/Plan · effort — model lives in the topbar. */
@@ -2687,7 +2687,7 @@ static void draw_input(tui_t *t) {
                            : "Ask anything… \"Fix a TODO in this repo\"");
     draw_ansi_at(w, pad, IN_COL, bw - IN_COL - 1, hint, CP_BOX_MUTED, 0, 0);
     wmove(w, pad, IN_COL);
-    wrefresh(w);
+    wnoutrefresh(w);
     return;
   }
   input_draw_t d = {w, top, h, HAS_COLOR() ? (int)COLOR_PAIR(CP_BOX) : 0, pad};
@@ -2695,7 +2695,7 @@ static void draw_input(tui_t *t) {
   if (cc >= bw)
     cc = bw - 1;
   wmove(w, pad + cr - top, cc);
-  wrefresh(w);
+  wnoutrefresh(w);
 }
 
 /* Popup of up to `room` rows at logw (y, x): growing upward from y when
@@ -2807,7 +2807,7 @@ static void draw_todo(tui_t *t) {
     p = nl ? nl + 1 : p + len;
   }
   (void)skipped;
-  wrefresh(t->todow);
+  wnoutrefresh(t->todow);
 }
 
 /* --- start screen ---------------------------------------------------------- */
@@ -3282,7 +3282,7 @@ static void draw_side(tui_t *t) {
     snprintf(line, sizeof(line), "Hermit %s", CST_VERSION);
     draw_ansi_at(s, h - 2, x, mw, line, CP_SIDE_MUTED, 0, 0);
   }
-  wrefresh(s);
+  wnoutrefresh(s);
 }
 
 /* Ordered selection [y1:x1, y2:x2] over display lines, snapped to words or
@@ -3348,10 +3348,10 @@ static void draw_log(tui_t *t) {
     return;
   if (t->home) {
     draw_home(t);
-    wrefresh(t->logw);
+    wnoutrefresh(t->logw);
     if (t->input) {
       touchwin(t->input);
-      wrefresh(t->input);
+      wnoutrefresh(t->input);
     }
     return;
   }
@@ -3405,7 +3405,7 @@ static void draw_log(tui_t *t) {
   }
   dlines_free(&dl);
   draw_completion(t, h - 1, 0, w < 90 ? w : 90, h - 1, 1);
-  wrefresh(t->logw);
+  wnoutrefresh(t->logw);
 }
 
 static int is_home(const tui_t *t) {
@@ -3494,7 +3494,37 @@ static void draw_topbar(tui_t *t) {
       mx = x + 2;
     draw_ansi_at(w, 0, mx, right - mx + 1, mid, CP_TOPBAR_MUTED, 0, 0);
   }
-  wrefresh(w);
+  wnoutrefresh(w);
+}
+
+/* Frame coalescing: the draw_* painters above only stage into the virtual
+ * screen (wnoutrefresh); doupdate() here pushes one combined frame to the
+ * terminal. Every draw_* name keeps its old "paint now" contract through the
+ * wrappers below, so existing call sites need no changes and no extra
+ * refreshes: one frame = one doupdate instead of one per window. */
+static void draw_topbar_f(tui_t *t) {
+  draw_topbar(t);
+  doupdate();
+}
+static void draw_log_f(tui_t *t) {
+  draw_log(t);
+  doupdate();
+}
+static void draw_todo_f(tui_t *t) {
+  draw_todo(t);
+  doupdate();
+}
+static void draw_side_f(tui_t *t) {
+  draw_side(t);
+  doupdate();
+}
+static void draw_status_f(tui_t *t) {
+  draw_status(t);
+  doupdate();
+}
+static void draw_input_f(tui_t *t) {
+  draw_input(t);
+  doupdate();
 }
 
 static void redraw_all(tui_t *t) {
@@ -3507,6 +3537,7 @@ static void redraw_all(tui_t *t) {
   draw_side(t);
   draw_status(t);
   draw_input(t);
+  doupdate();
 }
 
 /* --- session reload ------------------------------------------------------- */
@@ -3922,7 +3953,7 @@ static void layout_maybe_grow_input(tui_t *t) {
     wtimeout(t->input, 80);
     redraw_all(t);
   } else {
-    draw_input(t);
+    draw_input_f(t);
   }
 }
 
@@ -4849,7 +4880,7 @@ static int obtain_key(tui_t *t, const char *provider, char *out, size_t n,
     if (secret_input_run(t, title, hint, out, n) != 0)
       return -1;
     set_status(t, "checking the key…");
-    draw_status(t);
+    draw_status_f(t);
     static char ids[AM_MAX][128];
     char err[256];
     int r = -1;
@@ -5153,7 +5184,7 @@ static void cmd_model(tui_t *t, char *arg, int *quit) {
     int na = am_models(cfg->provider, names, AM_MAX);
     if (na < 0 && cfg->api_key[0]) {
       set_status(t, "fetching the model list…");
-      draw_status(t);
+      draw_status_f(t);
       char err[256];
       na = cst_ps_fetch(cfg->provider, cfg->api_base, cfg->api_key, names,
                         AM_MAX, err, sizeof(err));
@@ -6865,7 +6896,7 @@ static void toggle_think(tui_t *t) {
   if (b->expanded && (!b->title || !b->title[0]))
     block_set_title(b, "Thought");
   t->focus_think_idx = idx;
-  draw_log(t);
+  draw_log_f(t);
 }
 
 static void toggle_last_tool(tui_t *t) {
@@ -6885,7 +6916,7 @@ static void toggle_last_tool(tui_t *t) {
     return;
   b->expanded = !b->expanded;
   t->last_tool_idx = idx;
-  draw_log(t);
+  draw_log_f(t);
 }
 
 /* --- turn worker ---------------------------------------------------------- */
@@ -6949,7 +6980,7 @@ static void *turn_thread(void *arg) {
 static void request_cancel_ui(tui_t *t) {
   cst_agent_request_cancel(t->agent);
   set_status(t, "cancelling…");
-  draw_status(t);
+  draw_status_f(t);
 }
 
 static int begin_turn(tui_t *t, char *prompt) {
@@ -7080,7 +7111,7 @@ static int submit_input(tui_t *t, int busy) {
     push_system_line(t, "New instruction sent; conflicting queued actions stopped.");
     set_status(t, "applying new instruction");
     free(prompt);
-    draw_status(t);
+    draw_status_f(t);
     return 0;
   }
   return start_turn(t, prompt);
@@ -7157,7 +7188,7 @@ static int handle_click(tui_t *t, int y, int x, int busy) {
     if (row < 0)
       row = 0;
     t->cur = input_hit(t, row, x - t->in_x);
-    draw_input(t);
+    draw_input_f(t);
     return 0;
   }
   /* status row: "ctrl+p commands" */
@@ -7185,7 +7216,7 @@ static int handle_click(tui_t *t, int y, int x, int busy) {
     } else {
       return 0;
     }
-    draw_log(t);
+    draw_log_f(t);
   }
   return 0;
 }
@@ -7210,7 +7241,7 @@ static void sel_clear(tui_t *t) {
   int shown = t->sel_state == SEL_DRAG || t->sel_state == SEL_SHOWN;
   t->sel_state = SEL_NONE;
   if (shown)
-    draw_log(t);
+    draw_log_f(t);
 }
 
 static void sel_copy(tui_t *t) {
@@ -7242,7 +7273,7 @@ static void sel_copy(tui_t *t) {
     char msg[96];
     snprintf(msg, sizeof(msg), "Copied %zu characters (" COPY_VIA ")", chars);
     set_status(t, msg);
-    draw_status(t);
+    draw_status_f(t);
   }
   cst_selbuf_free(&b);
 }
@@ -7260,7 +7291,7 @@ static void sel_motion(tui_t *t, int y, int x) {
     if (t->log_scroll < 0)
       t->log_scroll = 0;
     if (t->log_scroll != before)
-      draw_log(t); /* updates log_start */
+      draw_log_f(t); /* updates log_start */
   }
   int li, col;
   if (!log_cell(t, y, x, 1, &li, &col))
@@ -7270,7 +7301,7 @@ static void sel_motion(tui_t *t, int y, int x) {
   t->sel_state = SEL_DRAG;
   t->sel_y = li;
   t->sel_x = col;
-  draw_log(t);
+  draw_log_f(t);
 }
 
 /* Wheel, clicks and drag selection; -2 means quit. */
@@ -7278,14 +7309,14 @@ static int on_mouse(tui_t *t, const MEVENT *ev, int busy) {
   mmask_t b = ev->bstate;
   if (b & BUTTON4_PRESSED) {
     t->log_scroll += SCROLL_SPEED;
-    draw_log(t);
+    draw_log_f(t);
     return 0;
   }
   if (b & BUTTON5_PRESSED) {
     t->log_scroll -= SCROLL_SPEED;
     if (t->log_scroll < 0)
       t->log_scroll = 0;
-    draw_log(t);
+    draw_log_f(t);
     return 0;
   }
   if (b & REPORT_MOUSE_POSITION) {
@@ -7313,7 +7344,7 @@ static int on_mouse(tui_t *t, const MEVENT *ev, int busy) {
     t->sel_press_x = ev->x;
     t->sel_state = t->sel_clicks > 1 ? SEL_DRAG : SEL_PRESS;
     if (t->sel_state == SEL_DRAG)
-      draw_log(t);
+      draw_log_f(t);
     return 0;
   }
   if (b & BUTTON1_RELEASED) {
@@ -7345,8 +7376,8 @@ static void toggle_plan(tui_t *t) {
   set_status(t, cfg->plan_mode ? "Plan mode: read-only tools, answers with a "
                                  "plan"
                                : "Build mode: all tools");
-  draw_status(t);
-  draw_input(t);
+  draw_status_f(t);
+  draw_input_f(t);
 }
 
 static int run_action(tui_t *t, int action, int busy);
@@ -7439,7 +7470,7 @@ static void scroll_log(tui_t *t, int delta) {
   t->log_scroll += delta;
   if (t->log_scroll < 0)
     t->log_scroll = 0;
-  draw_log(t);
+  draw_log_f(t);
 }
 
 static int run_action(tui_t *t, int action, int busy) {
@@ -7499,7 +7530,7 @@ static int run_action(tui_t *t, int action, int busy) {
     return 0;
   case CST_KA_BOTTOM:
     t->log_scroll = 0;
-    draw_log(t);
+    draw_log_f(t);
     return 0;
   default: {
     const cst_key_action_info_t *in = cst_key_action_info(action);
@@ -7527,7 +7558,7 @@ static void leader_hint(tui_t *t) {
     o += (size_t)w;
   }
   set_status(t, msg);
-  draw_status(t);
+  draw_status_f(t);
 }
 
 /* 1 = handled, 0 = not bound (fall through to editing keys), -2 = quit. */
@@ -7542,7 +7573,7 @@ static int key_dispatch(tui_t *t, int code, int busy) {
     t->leader_pending = 0;
     status_idle(t);
     if (code == 27) {
-      draw_status(t);
+      draw_status_f(t);
       return 1;
     }
     if (cst_keymap_lookup(&t->km, seq, 2, &action) == CST_KM_MATCH)
@@ -7552,7 +7583,7 @@ static int key_dispatch(tui_t *t, int code, int busy) {
              cst_key_name(seq[0], a, sizeof(a)),
              cst_key_name(code, b, sizeof(b)));
     set_status(t, msg);
-    draw_status(t);
+    draw_status_f(t);
     return 1;
   }
   /* Reserved: Enter, Ctrl+C, Ctrl+D, Esc; plain typing. */
@@ -7778,7 +7809,7 @@ static void run_perm_modal(tui_t *t) {
   curs_set(0);
   for (;;) {
     draw_perm_modal(t);
-    draw_status(t);
+    draw_status_f(t);
     wint_t wch = 0;
     int rc = tui_wget_wch(t->input, &wch);
     if (rc == ERR)
@@ -7924,8 +7955,8 @@ static void tui_free(tui_t *t) {
 static void after_edit(tui_t *t) {
   layout_maybe_grow_input(t);
   if (t->comp_n || t->comp_drawn) {
-    draw_log(t);
-    draw_input(t);
+    draw_log_f(t);
+    draw_input_f(t);
   }
 }
 
@@ -8075,7 +8106,7 @@ int cst_tui_run(cst_agent_t *agent) {
     if (g_am_changed) {
       g_am_changed = 0;
       am_check_model(&t);
-      draw_status(&t);
+      draw_status_f(&t);
     }
     tui_lock(&t);
     int dirty = t.dirty;
@@ -8125,12 +8156,12 @@ int cst_tui_run(cst_agent_t *agent) {
       redraw_all(&t);
     if (busy) {
       t.spin++;
-      draw_status(&t);
+      draw_status_f(&t);
       if (t.motion_on && t.as_live)
-        draw_log(&t); /* animate stream frontier glitch */
+        draw_log_f(&t); /* animate stream frontier glitch */
       if (t.motion_on && t.side)
-        draw_side(&t);
-      draw_input(&t); /* always last — park cursor in the composer */
+        draw_side_f(&t);
+      draw_input_f(&t); /* always last — park cursor in the composer */
     }
 
     if (turn_done) {
@@ -8163,8 +8194,8 @@ int cst_tui_run(cst_agent_t *agent) {
     if (rc == ERR) {
       if (!busy && t.motion_on && t.side && !t.home) {
         t.spin++;
-        draw_side(&t);
-        draw_input(&t); /* restore cursor after side refresh */
+        draw_side_f(&t);
+        draw_input_f(&t); /* restore cursor after side refresh */
       }
       continue;
     }
@@ -8179,7 +8210,7 @@ int cst_tui_run(cst_agent_t *agent) {
       paste_char(&t, wch);
       input_changed(&t);
       after_edit(&t);
-      draw_input(&t);
+      draw_input_f(&t);
       continue;
     }
 #endif
@@ -8210,14 +8241,14 @@ int cst_tui_run(cst_agent_t *agent) {
       if (kd == -2)
         goto out;
       if (kd == 1) {
-        draw_input(&t);
+        draw_input_f(&t);
         continue;
       }
       if (nrc == OK) {
         if (nx == L'b')
-          t.cur = word_left(&t, t.cur), draw_input(&t);
+          t.cur = word_left(&t, t.cur), draw_input_f(&t);
         else if (nx == L'f')
-          t.cur = word_right(&t, t.cur), draw_input(&t);
+          t.cur = word_right(&t, t.cur), draw_input_f(&t);
         else if (nx == 127 || nx == 8) {
           input_erase(&t, word_left(&t, t.cur), t.cur);
           layout_maybe_grow_input(&t);
@@ -8230,7 +8261,7 @@ int cst_tui_run(cst_agent_t *agent) {
         if (t.comp_n > 0) {
           t.comp_off = 1;
           t.comp_n = 0;
-          draw_log(&t);
+          draw_log_f(&t);
         } else if (busy) {
           request_cancel_ui(&t);
         } else if (t.in_len) {
@@ -8270,15 +8301,15 @@ int cst_tui_run(cst_agent_t *agent) {
           if (on_mouse(&t, &evs[i], busy) == -2)
             goto out;
         if (ne)
-          draw_input(&t); /* keep the terminal cursor in the box */
+          draw_input_f(&t); /* keep the terminal cursor in the box */
         continue;
       }
       int wdir;
       if (word_key((int)wch, &wdir)) {
         if (wdir < 0)
-          t.cur = word_left(&t, t.cur), draw_input(&t);
+          t.cur = word_left(&t, t.cur), draw_input_f(&t);
         else if (wdir > 0)
-          t.cur = word_right(&t, t.cur), draw_input(&t);
+          t.cur = word_right(&t, t.cur), draw_input_f(&t);
         else {
           input_erase(&t, t.cur, word_right(&t, t.cur));
           after_edit(&t);
@@ -8289,19 +8320,19 @@ int cst_tui_run(cst_agent_t *agent) {
       case KEY_HOME:
         if (t.in_len) {
           t.cur = line_start(&t, t.cur);
-          draw_input(&t);
+          draw_input_f(&t);
         } else {
           t.log_scroll = 1 << 28; /* clamped by draw_log */
-          draw_log(&t);
+          draw_log_f(&t);
         }
         continue;
       case KEY_END:
         if (t.in_len) {
           t.cur = line_end(&t, t.cur);
-          draw_input(&t);
+          draw_input_f(&t);
         } else {
           t.log_scroll = 0;
-          draw_log(&t);
+          draw_log_f(&t);
         }
         continue;
       case KEY_LEFT:
@@ -8319,12 +8350,12 @@ int cst_tui_run(cst_agent_t *agent) {
         int dir = wch == KEY_UP ? -1 : 1;
         if (t.comp_n > 0) {
           t.comp_sel = (t.comp_sel + dir + t.comp_n) % t.comp_n;
-          draw_log(&t);
-          draw_input(&t);
+          draw_log_f(&t);
+          draw_input_f(&t);
           continue;
         }
         if (input_line_move(&t, dir)) {
-          draw_input(&t);
+          draw_input_f(&t);
           continue;
         }
         if (dir < 0) {
@@ -8362,8 +8393,8 @@ int cst_tui_run(cst_agent_t *agent) {
       case KEY_BTAB:
         if (t.comp_n > 0) {
           t.comp_sel = (t.comp_sel + t.comp_n - 1) % t.comp_n;
-          draw_log(&t);
-          draw_input(&t);
+          draw_log_f(&t);
+          draw_input_f(&t);
         }
         continue;
       case KEY_ENTER:
@@ -8406,7 +8437,7 @@ int cst_tui_run(cst_agent_t *agent) {
       } else {
         clock_gettime(CLOCK_MONOTONIC, &t.ctrlc_at);
         set_status(&t, "press Ctrl+C again to quit");
-        draw_status(&t);
+        draw_status_f(&t);
       }
       continue;
     }
@@ -8421,19 +8452,19 @@ int cst_tui_run(cst_agent_t *agent) {
     switch (wch) {
     case 1: /* Ctrl+A */
       t.cur = line_start(&t, t.cur);
-      draw_input(&t);
+      draw_input_f(&t);
       continue;
     case 5: /* Ctrl+E */
       t.cur = line_end(&t, t.cur);
-      draw_input(&t);
+      draw_input_f(&t);
       continue;
     case 2: /* Ctrl+B */
       t.cur -= utf8_prev_len(t.inbuf, t.cur);
-      draw_input(&t);
+      draw_input_f(&t);
       continue;
     case 6: /* Ctrl+F */
       t.cur += next_len(&t, t.cur);
-      draw_input(&t);
+      draw_input_f(&t);
       continue;
     case 11: /* Ctrl+K */
       input_erase(&t, t.cur, line_end(&t, t.cur) == t.cur && t.cur < t.in_len
@@ -8458,8 +8489,8 @@ int cst_tui_run(cst_agent_t *agent) {
       } else if (wants_completion(&t)) {
         t.comp_off = 0;
         update_completion(&t);
-        draw_log(&t);
-        draw_input(&t);
+        draw_log_f(&t);
+        draw_input_f(&t);
       }
       continue;
     case 127:
