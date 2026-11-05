@@ -49,6 +49,45 @@ static void append(cst_session_t *s, cst_role_t role, const char *content,
   EXPECT(cst_session_append(s, &m) == 0, "append");
 }
 
+/* Engine notes ride in user-role messages; only typed prompts are not notes.
+ * Getting this wrong makes the TUI replay job batches as one huge user block
+ * on every restart (and lets rewind resend a note as the prompt). */
+static void check_note_kind(void) {
+  struct {
+    const char *meta;
+    const char *tid;
+    cst_role_t role;
+    int note;
+    const char *what;
+  } cases[] = {
+      {"{\"protocol\":\"native-eos\"}", NULL, CST_ROLE_USER, 0,
+       "typed prompt is not a note"},
+      {"{\"kind\":\"note\",\"state\":{\"mode\":\"coding\"}}", NULL,
+       CST_ROLE_USER, 1, "task state note"},
+      {"{\"kind\":\"job_completions\",\"protocol\":\"native-eos\"}", NULL,
+       CST_ROLE_USER, 1, "job completion note"},
+      {"{\"kind\": \"job_completions\", \"protocol\": \"native-eos\"}", NULL,
+       CST_ROLE_USER, 1, "spaced meta still a note"},
+      {"{\"kind\":\"task_controls\",\"protocol\":\"native-eos\"}", NULL,
+       CST_ROLE_USER, 1, "task controls note"},
+      {"{\"kind\":\"tool_result\",\"protocol\":\"ctl\"}", "c2", CST_ROLE_USER,
+       0, "result frame is not a note"},
+      {"{\"kind\":\"budget\",\"protocol\":\"native-eos\"}", NULL,
+       CST_ROLE_ASSISTANT, 0, "assistant meta is not a note"},
+      {NULL, NULL, CST_ROLE_USER, 0, "no meta is not a note"},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    cst_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.role = cases[i].role;
+    m.content = (char *)"x";
+    m.meta_json = (char *)cases[i].meta;
+    if (cases[i].tid)
+      snprintf(m.tool_call_id, sizeof(m.tool_call_id), "%s", cases[i].tid);
+    EXPECT(cst_message_is_note(&m) == cases[i].note, cases[i].what);
+  }
+}
+
 static void check_messages(cst_session_t *s) {
   EXPECT(cst_session_count(s) == 5, "5 messages");
   const cst_message_t *m = cst_session_get(s, 0);
@@ -88,6 +127,7 @@ int main(void) {
   EXPECT(s != NULL, "open new");
   if (!s)
     return 1;
+  check_note_kind();
   append(s, CST_ROLE_SYSTEM, "sys", NULL, NULL, NULL, NULL);
   append(s, CST_ROLE_USER, TRICKY, NULL, NULL, NULL, NULL);
   append(s, CST_ROLE_ASSISTANT, "", NULL, NULL, TC,

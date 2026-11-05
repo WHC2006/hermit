@@ -1832,9 +1832,22 @@ static char *render_calls_as_text(cst_protocol_t p, const char *content,
   return cst_buf_steal(&b);
 }
 
+/* Notes the engine wrote on the user's behalf — task state, approvals, task
+ * controls, job results — as opposed to text the person actually typed. They
+ * carry a meta kind; typed prompts carry only the protocol. Renderers fold
+ * them to one line, exports quote instead of using a "User" heading, and
+ * rewind skips them when looking for the prompt to resend. Tool results are
+ * user-role frames too but keep their own branch. */
 int cst_message_is_note(const cst_message_t *m) {
-  return m && m->role == CST_ROLE_USER && m->meta_json &&
-         strstr(m->meta_json, "\"kind\":\"note\"");
+  if (!m || m->role != CST_ROLE_USER || !m->meta_json || !m->meta_json[0])
+    return 0;
+  cJSON *o = cJSON_Parse(m->meta_json);
+  if (!o)
+    return 0;
+  const cJSON *kind = cJSON_GetObjectItemCaseSensitive(o, "kind");
+  int note = cJSON_IsString(kind) && strcmp(kind->valuestring, "tool_result") != 0;
+  cJSON_Delete(o);
+  return note;
 }
 #define msg_is_note cst_message_is_note
 
