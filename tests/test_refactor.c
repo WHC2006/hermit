@@ -221,6 +221,27 @@ int main(void) {
          "python plain import follows the move");
   cst_tool_result_free(&r);
 
+  /* 12. A file that was already broken is reported as pre-existing, not as
+   * damage the rename did. */
+  wfile("src/broken_ref.py", "def f(:\n    Kelp = 1\n");
+  wfile("src/uses_kelp.py", "Kelp = 2\n");
+  r = run(&ctx, mk("rename_symbol", "symbol", "Kelp", "new", "Kelp2", "apply",
+                   "true", NULL));
+  EXPECT(r.exit_code == 0, "pre-existing parse errors do not fail the rename");
+  EXPECT(r.out && strstr(r.out, "already failing"),
+         "pre-existing errors are called out");
+  EXPECT(r.out && !strstr(r.out, "NEW parse error"),
+         "the rename is not blamed for them");
+  cst_tool_result_free(&r);
+
+  /* 13. verify=false skips the before/after checks entirely. */
+  r = run(&ctx, mk("rename_symbol", "symbol", "Kelp2", "new", "Kelp3", "apply",
+                   "true", "verify", "false", NULL));
+  EXPECT(r.out && !strstr(r.out, "syntax:"), "verify=false skips the checks");
+  EXPECT(strstr(rfile("src/uses_kelp.py"), "Kelp3") != NULL,
+         "verify=false still writes");
+  cst_tool_result_free(&r);
+
   if (nfail) {
     fprintf(stderr, "test_refactor: %d failed\n", nfail);
     return 1;

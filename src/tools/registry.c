@@ -187,9 +187,12 @@ static const cst_tool_def_t TOOLS[] = {
     {"rename_symbol",
      "Rename a symbol across the workspace in one call: a dry run by default "
      "that lists every hit, then `apply=true` rewrites the files (each one "
-     "snapshotted, so /undo reverts the whole rename). Whole-word by default, "
-     "so `Class` never matches `ClassName`; `code_only=true` leaves strings "
-     "and comments alone. Prefer this over a dozen edit_file calls.",
+     "snapshotted, so /undo reverts the whole rename). With apply it also "
+     "parse-checks the rewritten files before and after and reports only the "
+     "failures the rename introduced, not the ones the tree already had. "
+     "Whole-word by default, so `Class` never matches `ClassName`; "
+     "`code_only=true` leaves strings and comments alone. Prefer this over a "
+     "dozen edit_file calls.",
      "Rename a symbol across the workspace (dry run unless apply is true).",
      {{"symbol", S, 1, "current name"},
       {"new", S, 1, "new name"},
@@ -199,7 +202,9 @@ static const cst_tool_def_t TOOLS[] = {
       {"apply", B, 0, "write the change (default false = dry run)"},
       {"word", B, 0, "whole-word match (default true)"},
       {"ignore_case", B, 0, "case-insensitive"},
-      {"code_only", B, 0, "leave hits in strings and comments alone"}},
+      {"code_only", B, 0, "leave hits in strings and comments alone"},
+      {"verify", B, 0,
+       "parse-check before/after, report only new errors (default true)"}},
      CST_TP_WRITE, 0, cst_tool_rename_symbol, cst_preview_rename_symbol,
      NO_DYN, NO_META},
     {"syntax_check",

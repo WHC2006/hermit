@@ -335,9 +335,13 @@ static void put_refactor(cst_buf_t *b, const cst_agent_config_t *cfg) {
                     "carry the old name too (rewrite with code_only=false, or "
                     "leave them and say why with code_only=true).\n");
   if (tool_on(cfg, "syntax_check"))
-    cst_buf_puts(b, "- After any bulk edit run syntax_check on the touched "
-                    "files, then the project's own build/tests via run_shell: a "
-                    "green parse is not a green build.\n");
+    cst_buf_puts(b, "- rename_symbol parse-checks the files it rewrites before "
+                    "and after, so its report separates the errors the rename "
+                    "introduced from the ones already there — read that line, "
+                    "not just the diff. For any other bulk edit run "
+                    "syntax_check on the touched files, then the project's own "
+                    "build/tests via run_shell: a green parse is not a green "
+                    "build.\n");
   if (tool_on(cfg, "find_refs"))
     cst_buf_puts(b, "- Prove it: find_refs on the old name again and expect "
                     "zero code hits. Generated, vendored or migrated code you "

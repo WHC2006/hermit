@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define CST_TOOL_MAX_PARAMS 9
+#define CST_TOOL_MAX_PARAMS 10
 #define CST_TOOL_MAX_TARGETS 16
 
 /* Up to max workspace-relative regular files (ignores .git, node_modules,

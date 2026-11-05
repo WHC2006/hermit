@@ -351,12 +351,12 @@ static int dir_skip(const char *name) {
 }
 
 static void scan_file(const cst_tool_ctx_t *ctx, const char *rel,
-                      const scan_opts_t *o, const char *rep, int apply,
+                      const scan_opts_t *o, const char *rep,
                       ref_file_t *files, int *nfiles, int *total_hits,
                       int *truncated, cst_buf_t *listing);
 
 static void walk(const cst_tool_ctx_t *ctx, const char *dir_rel,
-                 const scan_opts_t *o, const char *rep, int apply,
+                 const scan_opts_t *o, const char *rep,
                  ref_file_t *files, int *nfiles, int *total_hits,
                  int *truncated, cst_buf_t *listing) {
   char full[2400];
@@ -390,20 +390,19 @@ static void walk(const cst_tool_ctx_t *ctx, const char *dir_rel,
         continue;
       if (glob_list_has(o->exclude, child))
         continue;
-      walk(ctx, child, o, rep, apply, files, nfiles, total_hits, truncated,
-           listing);
+      walk(ctx, child, o, rep, files, nfiles, total_hits, truncated, listing);
       continue;
     }
     if (!S_ISREG(st.st_mode))
       continue;
-    scan_file(ctx, child, o, rep, apply, files, nfiles, total_hits, truncated,
+    scan_file(ctx, child, o, rep, files, nfiles, total_hits, truncated,
               listing);
   }
   os_dir_close(d);
 }
 
 static void scan_file(const cst_tool_ctx_t *ctx, const char *rel,
-                      const scan_opts_t *o, const char *rep, int apply,
+                      const scan_opts_t *o, const char *rep,
                       ref_file_t *files, int *nfiles, int *total_hits,
                       int *truncated, cst_buf_t *listing) {
   if (glob_list_has(o->exclude, rel))
@@ -483,14 +482,6 @@ static void scan_file(const cst_tool_ctx_t *ctx, const char *rel,
       break;
     }
   }
-  if (apply && f->rewritten) {
-    char sid[256], tag[64];
-    if (ctx->agent) {
-      cst_agent_undo_key(ctx->agent, sid, sizeof(sid), tag, sizeof(tag));
-      cst_undo_snapshot(ctx->workspace_root, sid, tag, rel);
-    }
-    tool_write_whole(full, f->rewritten, strlen(f->rewritten));
-  }
 }
 
 static int check_ident(const char *s) {
@@ -536,6 +527,11 @@ static int scan_plan(const ctl_tool_call_t *c, scan_opts_t *o,
   return 0;
 }
 
+/* Defined next to the checkers below; rename_symbol calls it twice per file
+ * to separate the errors it introduced from the ones already there. */
+static int check_one(const cst_tool_ctx_t *ctx, const char *rel, char *detail,
+                     size_t detail_sz);
+
 static int run_rename(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                       cst_tool_result_t *r, int apply_forced) {
   scan_opts_t o;
@@ -545,6 +541,7 @@ static int run_rename(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
     return tool_set_result(r, err, 1);
   int renaming = rep != NULL;
   int apply = apply_forced || tool_arg_bool(c, "apply", 0);
+  int verify = apply && tool_arg_bool(c, "verify", 1);
 
   ref_file_t files[MAX_SCAN_FILES];
   memset(files, 0, sizeof(files));
@@ -552,8 +549,7 @@ static int run_rename(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   cst_buf_t listing = {0};
   const char *root = tool_arg(c, "path");
   walk(ctx, root && strcmp(root, ".") ? root : "", &o, renaming ? rep : NULL,
-       apply, files,
-       &nfiles, &total, &truncated, &listing);
+       files, &nfiles, &total, &truncated, &listing);
   if (!total) {
     for (int i = 0; i < nfiles; i++)
       free(files[i].text), free(files[i].rewritten);
@@ -562,6 +558,33 @@ static int run_rename(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                             "no references to `%s` under `%s`%s", old,
                             root && root[0] ? root : ".",
                             o.word ? " as a whole word" : "");
+  }
+
+  /* Baseline before the rewrite, so the report can tell the parse errors this
+   * rename introduced from the ones the tree already had. */
+  int *was_bad = NULL;
+  if (verify) {
+    was_bad = calloc((size_t)nfiles, sizeof(int));
+    if (!was_bad)
+      verify = 0;
+    for (int i = 0; verify && i < nfiles; i++) {
+      char detail[2048];
+      was_bad[i] = check_one(ctx, files[i].rel, detail, sizeof(detail));
+    }
+  }
+  int wrote = 0;
+  for (int i = 0; apply && i < nfiles; i++) {
+    if (!files[i].rewritten)
+      continue;
+    char full[2400], sid[256], tag[64];
+    snprintf(full, sizeof(full), "%.1000s/%.1300s", ctx->workspace_root,
+             files[i].rel);
+    if (ctx->agent) {
+      cst_agent_undo_key(ctx->agent, sid, sizeof(sid), tag, sizeof(tag));
+      cst_undo_snapshot(ctx->workspace_root, sid, tag, files[i].rel);
+    }
+    tool_write_whole(full, files[i].rewritten, strlen(files[i].rewritten));
+    wrote++;
   }
 
   int defs = 0, strings = 0, comments = 0;
@@ -593,19 +616,48 @@ static int run_rename(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
     b.buf[b.len] = 0;
     cst_buf_puts(&b, "…(list truncated)\n");
   }
+  int rc = 0;
   if (!renaming)
     cst_buf_puts(&b, "— read the definition, then rename or edit with the "
                      "line numbers above\n");
   else if (!apply)
     cst_buf_puts(&b, "nothing was written — call again with apply=true to "
                      "perform the rename\n");
-  else
-    cst_buf_puts(&b, "wrote every file above (undo with /undo)\n");
+  else {
+    cst_buf_printf(&b, "wrote %d file%s (undo with /undo)\n", wrote,
+                   wrote == 1 ? "" : "s");
+    if (verify) {
+      int fresh = 0, pre = 0;
+      for (int i = 0; i < nfiles; i++) {
+        char detail[2048];
+        if (!check_one(ctx, files[i].rel, detail, sizeof(detail)))
+          continue;
+        if (was_bad && was_bad[i]) {
+          pre++;
+          continue;
+        }
+        fresh++;
+        if (fresh <= 5)
+          cst_buf_printf(&b, "NEW parse error in %s\n%.1200s\n", files[i].rel,
+                         detail);
+      }
+      cst_buf_printf(&b, "syntax: %d file%s checked, %d new failure%s", nfiles,
+                     nfiles == 1 ? "" : "s", fresh, fresh == 1 ? "" : "s");
+      if (pre)
+        cst_buf_printf(&b, ", %d already failing before the rename", pre);
+      cst_buf_puts(&b, "\n");
+      if (fresh) {
+        cst_buf_puts(&b, "the rename broke these files — fix them or /undo\n");
+        rc = 1;
+      }
+    }
+  }
 
+  free(was_bad);
   for (int i = 0; i < nfiles; i++)
     free(files[i].text), free(files[i].rewritten);
   cst_buf_free(&listing);
-  return tool_take_buf(r, &b, 0);
+  return tool_take_buf(r, &b, rc);
 }
 
 int cst_tool_find_refs(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
@@ -634,7 +686,7 @@ int cst_preview_rename_symbol(const cst_tool_ctx_t *ctx,
   int nfiles = 0, total = 0, truncated = 0;
   cst_buf_t listing = {0};
   const char *root = tool_arg(c, "path");
-  walk(ctx, root && strcmp(root, ".") ? root : "", &o, rep, 0, files, &nfiles,
+  walk(ctx, root && strcmp(root, ".") ? root : "", &o, rep, files, &nfiles,
        &total, &truncated, &listing);
 
   cst_buf_t b = {0};
@@ -1133,6 +1185,41 @@ static void collect(const cst_tool_ctx_t *ctx, const char *dir_rel,
   os_dir_close(d);
 }
 
+/* Check one file: compiler/AST front end when one is installed, else the
+ * bracket balance fallback. 1 = failed, with `detail` filled in. */
+static int check_one(const cst_tool_ctx_t *ctx, const char *rel, char *detail,
+                     size_t detail_sz) {
+  char full[2400];
+  snprintf(full, sizeof(full), "%.1000s/%.1300s", ctx->workspace_root, rel);
+  detail[0] = 0;
+  const char *const *argv = checker_for(rel);
+  if (!argv) {
+    size_t len = 0;
+    char *text = tool_slurp(full, &len, MAX_SCAN_BYTES);
+    int bad = text && balance(text, len, detail, detail_sz) ? 1 : 0;
+    free(text);
+    return bad;
+  }
+  const char *argvv[8];
+  int k = 0;
+  while (argv[k] && k < 6) {
+    argvv[k] = argv[k];
+    k++;
+  }
+  argvv[k++] = full;
+  argvv[k] = NULL;
+  os_run_result_t res;
+  memset(&res, 0, sizeof(res));
+  int bad = 0;
+  if (os_run_capture(ctx->workspace_root, argvv, 8192, &res) == 0 &&
+      res.exit_code != 0) {
+    bad = 1;
+    snprintf(detail, detail_sz, "%.1200s", res.out ? res.out : "(no output)");
+  }
+  os_run_result_free(&res);
+  return bad;
+}
+
 static int run_check(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                      cst_tool_result_t *r) {
   const char *root = tool_arg(c, "path");
@@ -1160,51 +1247,21 @@ static int run_check(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
 
   for (int i = 0; i < n && out.len < MAX_RESULT; i++) {
     const char *rel = rels[i];
-    char full[2400];
-    snprintf(full, sizeof(full), "%.1000s/%.1300s", ctx->workspace_root, rel);
-    const char *const *argv = checker_for(rel);
-    int bad = 0;
     char detail[2048];
-    detail[0] = 0;
     checked++;
-    if (argv) {
-      const char *argvv[8];
-      int k = 0;
-      while (argv[k] && k < 6) {
-        argvv[k] = argv[k];
-        k++;
-      }
-      argvv[k++] = full;
-      argvv[k] = NULL;
-      os_run_result_t res;
-      memset(&res, 0, sizeof(res));
-      if (os_run_capture(ctx->workspace_root, argvv, 8192, &res) == 0 &&
-          res.exit_code != 0) {
-        bad = 1;
-        snprintf(detail, sizeof(detail), "%s", res.out ? res.out : "(no output)");
-      }
-      os_run_result_free(&res);
-      if (!bad && one[0])
-        cst_buf_printf(&out, "%s: ok (%s)\n", rel, argv[0]);
-    } else {
-      size_t len = 0;
-      char *text = tool_slurp(full, &len, MAX_SCAN_BYTES);
-      char err[256];
-      if (text && balance(text, len, err, sizeof(err))) {
-        bad = 1;
-        snprintf(detail, sizeof(detail), "%s", err);
-      }
-      if (!bad && one[0])
-        cst_buf_printf(&out, "%s: ok (balance check, no checker installed)\n",
-                       rel);
-      free(text);
-    }
-    if (bad) {
+    if (check_one(ctx, rel, detail, sizeof(detail))) {
       failed++;
       cst_buf_printf(&out, "%s: FAIL\n", rel);
       cst_buf_append(&out, detail,
                      strlen(detail) > 1200 ? 1200 : strlen(detail));
       cst_buf_puts(&out, "\n");
+    } else if (one[0]) {
+      const char *const *argv = checker_for(rel);
+      if (argv)
+        cst_buf_printf(&out, "%s: ok (%s)\n", rel, argv[0]);
+      else
+        cst_buf_printf(&out,
+                       "%s: ok (balance check, no checker installed)\n", rel);
     }
   }
   if (!checked) {
