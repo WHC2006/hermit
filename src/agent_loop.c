@@ -3829,12 +3829,45 @@ static int compact_same_prefix(cst_agent_t *a, cst_buf_t *acc, char *lerr,
 }
 
 /* Fallback: a standalone request carrying a condensed transcript. */
-static int compact_blob(cst_agent_t *a, cst_buf_t *acc, char *lerr,
-                        size_t lerr_sz) {
+/* Sample the transcript for a summary request. The tail is what matters: the
+ * oldest turns have already been survived, while the work in progress — recent
+ * tool output and the current instruction — is what the summary must keep. The
+ * old version walked forwards from the first message and stopped at 120 KB, so
+ * on a long session the summary was built entirely from ancient history. Each
+ * frame is cut at 2000 bytes so a few huge tool results cannot crowd out
+ * everything else. */
+static void build_compact_blob(cst_agent_t *a, cst_buf_t *blob) {
   int n = cst_session_count(a->session);
-  cst_buf_t blob = {0};
-  cst_buf_puts(&blob, COMPACT_ASK "\n\n---\n");
-  for (int i = 0; i < n && blob.len < 120000; i++) {
+  const size_t budget = 120000, per_msg = 2000;
+  cst_buf_puts(blob, COMPACT_ASK "\n\n---\n");
+  size_t used = blob->len;
+  int lo = n;
+  for (int i = n - 1; i >= 0; i--) {
+    const cst_message_t *m = cst_session_get(a->session, i);
+    if (!m || m->role == CST_ROLE_SYSTEM)
+      continue;
+    size_t cl = m->content ? strlen(m->content) : 0;
+    if (cl > per_msg)
+      cl = cst_utf8_floor(m->content, per_msg);
+    if (lo < n && used + cl + 32 > budget)
+      break; /* keep at least the newest frame, however big it is */
+    used += cl + 32;
+    lo = i;
+  }
+  while (lo < n) { /* never open the sample with an orphan tool result */
+    const cst_message_t *m = cst_session_get(a->session, lo);
+    if (m && (m->role == CST_ROLE_TOOL ||
+              (m->role == CST_ROLE_USER && m->tool_call_id[0])))
+      lo++;
+    else
+      break;
+  }
+  if (lo > 0)
+    cst_buf_printf(blob,
+                   "\n[%d earlier message%s left out — summarise the recent "
+                   "work, then note what came before it]\n",
+                   lo, lo == 1 ? "" : "s");
+  for (int i = lo; i < n; i++) {
     const cst_message_t *m = cst_session_get(a->session, i);
     if (!m || m->role == CST_ROLE_SYSTEM)
       continue;
@@ -3844,11 +3877,27 @@ static int compact_blob(cst_agent_t *a, cst_buf_t *acc, char *lerr,
                                                        : "tool";
     const char *c = m->content ? m->content : "";
     size_t cl = strlen(c);
-    if (cl > 2000)
-      cl = cst_utf8_floor(c, 2000);
-    cst_buf_printf(&blob, "\n[%s]\n", role);
-    cst_buf_append(&blob, c, cl);
+    if (cl > per_msg)
+      cl = cst_utf8_floor(c, per_msg);
+    cst_buf_printf(blob, "\n[%s]\n", role);
+    cst_buf_append(blob, c, cl);
   }
+}
+
+/* The sampling compaction would send — exposed for tests, since the ordering
+ * bug it replaces was invisible from the outside. */
+char *cst_agent_compact_blob(cst_agent_t *a) {
+  if (!a || !a->session)
+    return NULL;
+  cst_buf_t b = {0};
+  build_compact_blob(a, &b);
+  return cst_buf_steal(&b);
+}
+
+static int compact_blob(cst_agent_t *a, cst_buf_t *acc, char *lerr,
+                        size_t lerr_sz) {
+  cst_buf_t blob = {0};
+  build_compact_blob(a, &blob);
 
   cst_message_t reqs[2];
   memset(reqs, 0, sizeof(reqs));

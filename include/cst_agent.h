@@ -399,6 +399,9 @@ cst_session_t *cst_agent_session(cst_agent_t *a);
 /* First session message the next request will carry (window trimming).
  * Never points at a tool result: its call would be gone. */
 int cst_agent_window_start(cst_agent_t *a);
+/* The transcript sampling compaction would send to the model (tail-first,
+ * 120 KB, 2 KB per frame). Malloc'd: the caller frees. For tests. */
+char *cst_agent_compact_blob(cst_agent_t *a);
 const cst_agent_config_t *cst_agent_config(const cst_agent_t *a);
 cst_agent_config_t *cst_agent_config_mut(cst_agent_t *a);
 void cst_agent_request_cancel(cst_agent_t *a);

@@ -176,6 +176,46 @@ static void append_msg(cst_session_t *s, cst_role_t role, const char *content,
   cst_session_append(s, &m);
 }
 
+/* Compaction must sample the tail: a summary built from the oldest 120 KB of a
+ * long session describes work that was already finished and never sees the
+ * current instruction. */
+static void test_compact_sampling(const char *root) {
+  char dir[1100];
+  snprintf(dir, sizeof(dir), "%s/sample", root);
+  os_mkdir_p(dir, 0755);
+  cst_agent_t *a = make_agent(root, dir, "glm-4.7");
+  if (!a)
+    return;
+  cst_session_t *s = cst_agent_session(a);
+  char *frame = malloc(3000 + 1);
+  if (!frame) {
+    cst_agent_destroy(a);
+    return;
+  }
+  memset(frame, 'm', 3000);
+  frame[3000] = 0;
+  memcpy(frame, "ANCIENT_MARKER", 14);
+  append_msg(s, CST_ROLE_USER, frame, NULL, NULL);
+  memset(frame, 'm', 14); /* the middles must not carry the same marker */
+  for (int i = 0; i < 70; i++) /* ~140 KB of middles: past the 120 KB budget */
+    append_msg(s, CST_ROLE_USER, frame, NULL, NULL);
+  append_msg(s, CST_ROLE_USER, "RECENT_MARKER: the live instruction", NULL,
+             NULL);
+
+  char *blob = cst_agent_compact_blob(a);
+  EXPECT(blob != NULL, "a compact blob is built");
+  EXPECT(blob && strstr(blob, "RECENT_MARKER") != NULL,
+         "the sample carries the most recent work");
+  EXPECT(blob && strstr(blob, "ANCIENT_MARKER") == NULL,
+         "the sample drops the oldest turns");
+  EXPECT(blob && strstr(blob, "earlier message") != NULL,
+         "the sample tells the model that older turns were left out");
+  EXPECT(blob && strlen(blob) < 130000, "the sample respects its budget");
+  free(blob);
+  free(frame);
+  cst_agent_destroy(a);
+}
+
 static void test_window_trim(const char *root) {
   char dir[1100];
   snprintf(dir, sizeof(dir), "%s/trim", root);
@@ -241,6 +281,7 @@ int main(void) {
   test_under_budget(root);
   test_cap(root);
   test_window_trim(root);
+  test_compact_sampling(root);
   test_rmrf(root);
   if (nfail) {
     fprintf(stderr, "test_ctx_budget: %d failed\n", nfail);
