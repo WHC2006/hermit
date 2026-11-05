@@ -3064,8 +3064,7 @@ static long ctx_budget(const cst_agent_t *a) {
   if (win <= 0)
     return 0;
   long b = win / 4 * 3;
-  long cap = a->cfg.depth ? 24000 : 48000;
-  if (a->cfg.tool_profile == CST_TOOLS_MINIMAL) cap = 262144;
+  long cap = 262144;
   return b > cap ? cap : b;
 }
 

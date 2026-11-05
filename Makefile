@@ -174,6 +174,7 @@ TESTS = \
 	tests/test_embed \
 	tests/test_undo \
 	tests/test_config \
+	tests/test_ctx_budget \
 	tests/test_models \
 	tests/test_model_registry \
 	tests/test_sandbox \
