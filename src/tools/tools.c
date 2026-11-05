@@ -950,41 +950,78 @@ int cst_tool_call_from_native(ctl_tool_call_t *out, const char *id,
   return 0;
 }
 
-/* Paths a write call may change, for /undo snapshots. */
-int cst_tool_targets(const ctl_tool_call_t *call, char paths[][1024],
-                     int max) {
+/* Paths a write call may change, for /undo snapshots. `complete` reports
+ * whether every path was recorded: when it is 0 the change cannot be fully
+ * undone, and the caller must say so instead of letting /undo silently
+ * restore a subset. */
+int cst_tool_targets_ex(const ctl_tool_call_t *call, char paths[][1024],
+                        int max, int *complete) {
   int n = 0;
+  if (complete)
+    *complete = 1;
   static const char *const keys[] = {"path", "from", "to"};
   if (strcmp(call->name, "apply_patch") != 0) {
-    for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]) && n < max; k++) {
+    for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
       const char *v = tool_arg(call, keys[k]);
-      if (v && v[0])
-        snprintf(paths[n++], 1024, "%s", v);
+      if (!v || !v[0])
+        continue;
+      if (n >= max) {
+        if (complete)
+          *complete = 0;
+        break;
+      }
+      if (snprintf(paths[n], 1024, "%s", v) >= 1024) {
+        if (complete)
+          *complete = 0;
+        continue;
+      }
+      n++;
     }
     return n;
   }
   const char *patch = tool_arg(call, "patch");
   if (!patch)
-    return 0;
+    return n;
   if (strncmp(patch, "*** Update File: ", 17) == 0) {
     const char *nl = strchr(patch, '\n');
     size_t len = nl ? (size_t)(nl - patch - 17) : strlen(patch + 17);
-    if (len >= 1024 || max < 1)
-      return 0;
+    if (len >= 1024 || max < 1) {
+      if (complete)
+        *complete = 0;
+      return n;
+    }
     memcpy(paths[0], patch + 17, len);
     paths[0][len] = 0;
     return 1;
   }
   patch_file_t files[PATCH_MAX_FILES];
   int nf = split_patch(patch, strlen(patch), files, PATCH_MAX_FILES);
-  for (int i = 0; i < nf && n < max; i++) {
-    if (strcmp(files[i].old_path, "/dev/null") != 0 &&
-        snprintf(paths[n], 1024, "%s", files[i].old_path) < 1024)
+  for (int i = 0; i < nf; i++) {
+    const char *cand[2];
+    int ncand = 0;
+    if (strcmp(files[i].old_path, "/dev/null") != 0)
+      cand[ncand++] = files[i].old_path;
+    if (strcmp(files[i].new_path, "/dev/null") != 0 &&
+        strcmp(files[i].new_path, files[i].old_path) != 0)
+      cand[ncand++] = files[i].new_path;
+    for (int j = 0; j < ncand; j++) {
+      if (n >= max) {
+        if (complete)
+          *complete = 0;
+        return n;
+      }
+      if (snprintf(paths[n], 1024, "%s", cand[j]) >= 1024) {
+        if (complete)
+          *complete = 0;
+        continue;
+      }
       n++;
-    if (n < max && strcmp(files[i].new_path, "/dev/null") != 0 &&
-        strcmp(files[i].new_path, files[i].old_path) != 0 &&
-        snprintf(paths[n], 1024, "%s", files[i].new_path) < 1024)
-      n++;
+    }
   }
   return n;
+}
+
+int cst_tool_targets(const ctl_tool_call_t *call, char paths[][1024],
+                     int max) {
+  return cst_tool_targets_ex(call, paths, max, NULL);
 }

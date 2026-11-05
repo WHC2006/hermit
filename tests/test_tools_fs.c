@@ -398,6 +398,55 @@ int main(void) {
          "web_fetch rejects file://");
   reset(&r);
 
+  /* a search that skipped files says so: skipped files are not proof of
+   * absence. */
+  {
+    char pbig[512];
+    snprintf(pbig, sizeof(pbig), "%s/big.txt", g_ws);
+    FILE *fp = fopen(pbig, "wb");
+    if (fp) {
+      for (int i = 0; i < 300000; i++)
+        fputs("padding padding padding padding\n", fp);
+      fclose(fp);
+    }
+    {
+      char pbin[512];
+      snprintf(pbin, sizeof(pbin), "%s/blob.bin", g_ws);
+      FILE *fb = fopen(pbin, "wb");
+      if (fb) {
+        fwrite("\0\0\0binary\n", 1, 11, fb);
+        fclose(fb);
+      }
+    }
+    wfile("hit.txt", "zzz_unique_marker here\n");
+    ctl_tool_call_t c = mk("grep", "pattern", "zzz_unique_marker", NULL);
+    EXPECT(run(&ctx, c, &r) == 0, "grep runs");
+    EXPECT(r.out && strstr(r.out, "hit.txt"), "grep finds the one real hit");
+    EXPECT(r.out && strstr(r.out, "partial search:"),
+           "grep admits the search was partial");
+    EXPECT(r.out && strstr(r.out, "over 2048 KiB skipped"),
+           "grep names the oversized file");
+    EXPECT(r.out && strstr(r.out, "binary file"), "grep names the binary file");
+    reset(&r);
+  }
+
+  /* a target that cannot be recorded for /undo is reported, not dropped. */
+  {
+    char longp[1100], paths[CST_TOOL_MAX_TARGETS][1024];
+    memset(longp, 'a', sizeof(longp) - 1);
+    longp[sizeof(longp) - 1] = 0;
+    ctl_tool_call_t c = mk("write_file", "path", longp, "content", "x", NULL);
+    int complete = 1;
+    EXPECT(cst_tool_targets_ex(&c, paths, CST_TOOL_MAX_TARGETS, &complete) == 0 &&
+               complete == 0,
+           "an unrecordable path is flagged as not undoable");
+    c = mk("write_file", "path", "ok.txt", "content", "x", NULL);
+    complete = 0;
+    EXPECT(cst_tool_targets_ex(&c, paths, CST_TOOL_MAX_TARGETS, &complete) == 1 &&
+               complete == 1,
+           "a normal path is complete");
+  }
+
   /* writes are atomic: the mode of an existing file survives the replace and
    * no staging file is left behind. */
   {

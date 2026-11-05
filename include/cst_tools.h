@@ -161,6 +161,10 @@ int cst_tool_preview(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *call,
 /* Workspace-relative files a write call may change (for /undo snapshots).
  * Returns the count written into paths. */
 int cst_tool_targets(const ctl_tool_call_t *call, char paths[][1024], int max);
+/* Same, but *complete is set to 0 when a path could not be recorded (too
+ * long, or more paths than `max`): such a change cannot be fully undone. */
+int cst_tool_targets_ex(const ctl_tool_call_t *call, char paths[][1024],
+                        int max, int *complete);
 
 /* Shell output cleaned for a model: ANSI escapes removed, `\r` progress
  * redraws folded to their final state, runs of identical lines collapsed,

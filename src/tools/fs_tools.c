@@ -1295,7 +1295,31 @@ typedef struct {
   int files;     /* text files searched */
   int hit_files; /* files with a match */
   int truncated; /* stopped counting */
+  int skipped_big, skipped_bin, stopped; /* why the search is partial */
 } grep_ud_t;
+
+/* A search that skipped files is not proof of absence: say what was left out,
+ * or the agent reads "no matches" as "does not exist". */
+static void grep_partial_note(const grep_ud_t *u, cst_buf_t *b) {
+  if (!u->skipped_big && !u->skipped_bin && !u->stopped)
+    return;
+  cst_buf_puts(b, "partial search: ");
+  int first = 1;
+  if (u->skipped_big) {
+    cst_buf_printf(b, "%d file%s over %d KiB skipped", u->skipped_big,
+                   u->skipped_big == 1 ? "" : "s", READ_FILE_MAX / 1024);
+    first = 0;
+  }
+  if (u->skipped_bin) {
+    cst_buf_printf(b, "%s%d binary file%s skipped", first ? "" : ", ",
+                   u->skipped_bin, u->skipped_bin == 1 ? "" : "s");
+    first = 0;
+  }
+  if (u->stopped)
+    cst_buf_printf(b, "%sstopped after %d files", first ? "" : ", ",
+                   u->files);
+  cst_buf_puts(b, " — narrow with path/glob\n");
+}
 
 static void put_line(cst_buf_t *b, long ln, char sep, const char *s,
                      size_t n) {
@@ -1331,6 +1355,7 @@ static void grep_file(grep_ud_t *u, const char *rel, const char *full) {
   if (!buf)
     return;
   if (tool_is_binary(buf, n)) {
+    u->skipped_bin++;
     free(buf);
     return;
   }
@@ -1415,8 +1440,12 @@ static int grep_cb(walker_t *w, const char *rel, const char *full,
                    const os_stat_t *st, int depth) {
   (void)depth;
   grep_ud_t *u = w->ud;
-  if (!st->is_reg || st->size > READ_FILE_MAX)
+  if (!st->is_reg)
     return 0;
+  if (st->size > READ_FILE_MAX) {
+    u->skipped_big++;
+    return 0;
+  }
   if (u->glob) {
     const char *name = strrchr(rel, '/');
     name = name ? name + 1 : rel;
@@ -1506,12 +1535,15 @@ int cst_tool_grep(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
     w.max_depth = 64;
     walk_dir(&w, rel, 0);
     free(w.ig.v);
+    if (u.files >= GREP_MAX_FILES)
+      u.stopped = 1;
   }
   regfree(&u.re);
   if (u.matches == 0) {
     cst_buf_free(&u.b);
     cst_buf_printf(&u.b, "(no matches in %d file%s)\n", u.files,
                    u.files == 1 ? "" : "s");
+    grep_partial_note(&u, &u.b);
     return tool_take_buf(r, &u.b, 0);
   }
   cst_buf_t out = {0};
@@ -1523,6 +1555,7 @@ int cst_tool_grep(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                          "tighter pattern)",
                    u.shown, u.matches, u.truncated ? "+" : "");
   cst_buf_puts(&out, "\n");
+  grep_partial_note(&u, &out);
   cst_buf_append(&out, u.b.buf, u.b.len);
   cst_buf_free(&u.b);
   return tool_take_buf(r, &out, 0);

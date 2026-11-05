@@ -1030,13 +1030,19 @@ static void emit_call_metrics(turn_t *t, const pcall_t *pc) {
   cst_metrics_emit(t->a->metrics, o);
 }
 
-static void undo_snapshot(cst_agent_t *a, const ctl_tool_call_t *c) {
+static void undo_snapshot(cst_agent_t *a, const ctl_tool_call_t *c,
+                          int *partial) {
   /* rename_symbol snapshots every file it rewrites (its `path` is a scope,
    * not a file); snapshotting a directory would make /undo try to delete it. */
   if (!strcmp(c->name, "rename_symbol"))
     return;
   char paths[CST_TOOL_MAX_TARGETS][1024];
-  int n = cst_tool_targets(c, paths, CST_TOOL_MAX_TARGETS);
+  int complete = 1;
+  int n = cst_tool_targets_ex(c, paths, CST_TOOL_MAX_TARGETS, &complete);
+  /* A path we cannot record is a change we cannot undo: say so on the result
+   * rather than letting /undo restore a silent subset. */
+  if (!complete)
+    *partial = 1;
   if (n <= 0)
     return;
   char sid[256];
@@ -1179,6 +1185,7 @@ typedef struct {
   unsigned long revision;
   int run;
   int mutating;
+  int undo_partial; /* some target could not be recorded for /undo */
   cst_tool_result_t tr;
 } exec_t;
 
@@ -1390,7 +1397,7 @@ static void exec_begin(turn_t *t, pcall_t *pc, exec_t *x) {
     }
     hook_tool(t, "run", c, NULL);
     if (def->perm == CST_TP_WRITE)
-      undo_snapshot(a, c);
+      undo_snapshot(a, c, &x->undo_partial);
     x->run = 1;
   }
 }
@@ -1427,6 +1434,16 @@ static void exec_end(turn_t *t, pcall_t *pc, exec_t *x) {
       }
     }
     set_output(pc, tr->out ? tr->out : "", tr->out_len, tr->exit_code);
+    if (x->undo_partial) {
+      cst_buf_t b = {0};
+      cst_buf_append(&b, pc->output, pc->output_len);
+      cst_buf_puts(&b, "\n[cst: this change could not be recorded for /undo — "
+                      "a path was too long to store, or the call touched more "
+                      "than 16 paths. /undo can restore only part of it; use "
+                      "git to check or revert.]");
+      set_output(pc, b.buf, b.len, pc->exit_code);
+      cst_buf_free(&b);
+    }
     if (tr->attach && tr->nattach > 0) {
       cst_attachments_free(pc->attach, pc->nattach);
       pc->attach = cst_attachments_dup(tr->attach, tr->nattach);
