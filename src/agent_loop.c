@@ -342,9 +342,13 @@ static void put_refactor(cst_buf_t *b, const cst_agent_config_t *cfg) {
     cst_buf_puts(b, "- Prove it: find_refs on the old name again and expect "
                     "zero code hits. Generated, vendored or migrated code you "
                     "skipped on purpose must be named in your summary.\n");
-  if (tool_on(cfg, "move_file") && tool_on(cfg, "find_refs"))
-    cst_buf_puts(b, "- move_file does not fix imports: after moving a file, "
-                    "find_refs the old path and repair the includes by hand.\n");
+  if (tool_on(cfg, "move_file"))
+    cst_buf_puts(b, "- Moving a file: move_file with fix_imports=true rewrites "
+                    "the includes/imports that named the old path (root-"
+                    "relative, importer-relative, extension-less and dotted "
+                    "module forms). Read the list it returns: generated code, "
+                    "aliased import maps and build files may still need a "
+                    "manual fix.\n");
 }
 
 static void put_tool_use(cst_buf_t *b, const cst_agent_config_t *cfg) {

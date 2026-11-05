@@ -782,6 +782,9 @@ int cst_preview_move_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   }
   cst_buf_t b = {0};
   cst_buf_printf(&b, "move %s → %s\n", tool_arg(c, "from"), tool_arg(c, "to"));
+  if (tool_arg_bool(c, "fix_imports", 0))
+    cst_buf_puts(&b, "then rewrite the includes/imports that named the old "
+                     "path\n");
   *out = cst_buf_steal(&b);
   return 0;
 }
@@ -793,8 +796,17 @@ int cst_tool_move_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
     return tool_set_result(r, err, 1);
   if (rename(src, dst) != 0)
     return tool_set_resultf(r, 1, "error: cannot move: %s", strerror(errno));
-  return tool_set_resultf(r, 0, "moved %.300s → %.300s", tool_arg(c, "from"),
-                          tool_arg(c, "to"));
+  cst_buf_t b = {0};
+  cst_buf_printf(&b, "moved %s → %s\n", tool_arg(c, "from"),
+                 tool_arg(c, "to"));
+  if (!tool_arg_bool(c, "fix_imports", 0)) {
+    cst_buf_puts(&b, "imports untouched: pass fix_imports=true to rewrite "
+                     "the ones that named the old path\n");
+  } else if (cst_refactor_repath(ctx, tool_arg(c, "from"), tool_arg(c, "to"),
+                                 &b) == 0) {
+    cst_buf_puts(&b, "no import pointed at the old path\n");
+  }
+  return tool_take_buf(r, &b, 0);
 }
 
 /* --- directory walking (list_dir / glob / grep) -------------------------- */

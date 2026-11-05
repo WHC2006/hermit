@@ -157,9 +157,17 @@ static const cst_tool_def_t TOOLS[] = {
      CST_TP_WRITE, 0, cst_tool_delete_file, cst_preview_delete_file, NO_DYN,
      "delete", NULL, NULL},
     {"move_file",
-     "Move or rename a file; fails if the destination exists.",
-     NULL,
-     {{"from", S, 1, "existing file"}, {"to", S, 1, "new path"}},
+     "Move or rename a file; fails if the destination exists. With "
+     "fix_imports=true it also rewrites the includes and imports that named "
+     "the old path (root-relative, importer-relative, extension-less and "
+     "dotted Python module forms), snapshotting each file for /undo. Read the "
+     "list it returns: generated or exotic import styles may need a manual "
+     "follow-up.",
+     "Move or rename a file, optionally repairing the imports that named it.",
+     {{"from", S, 1, "existing file"},
+      {"to", S, 1, "new path"},
+      {"fix_imports", B, 0,
+       "rewrite includes/imports that named the old path (default false)"}},
      CST_TP_WRITE, 0, cst_tool_move_file, cst_preview_move_file, NO_DYN, NO_META},
     {"find_refs",
      "Find every reference to a symbol (class, function, field, macro) across "

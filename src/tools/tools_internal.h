@@ -49,6 +49,10 @@ int cst_tool_rename_symbol(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                            cst_tool_result_t *r);
 int cst_preview_rename_symbol(const cst_tool_ctx_t *ctx,
                               const ctl_tool_call_t *c, char **out);
+/* move_file(fix_imports): rewrite the includes/imports that named the old
+ * path. Returns the number of files touched, appending the list to `report`. */
+int cst_refactor_repath(const cst_tool_ctx_t *ctx, const char *old_rel,
+                        const char *new_rel, cst_buf_t *report);
 int cst_tool_syntax_check(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                           cst_tool_result_t *r);
 int cst_tool_todo_write(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,

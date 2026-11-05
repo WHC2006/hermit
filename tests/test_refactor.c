@@ -162,6 +162,65 @@ int main(void) {
   free(pv);
   EXPECT(strcmp(pre, rfile("src/a.c")) == 0, "preview wrote nothing");
 
+  /* 8. move_file(fix_imports) repairs the includes that named the old path. */
+  snprintf(p, sizeof(p), "%s/src/lib", g_ws);
+  test_mkdir(p, 0755);
+  snprintf(p, sizeof(p), "%s/src/app", g_ws);
+  test_mkdir(p, 0755);
+  wfile("src/lib/util.h", "#ifndef UTIL_H\n#define UTIL_H\n#endif\n");
+  wfile("src/app/main.c",
+        "#include \"../lib/util.h\"\nint main(void) { return 0; }\n");
+  wfile("root.c", "#include \"src/lib/util.h\"\n");
+  r = run(&ctx, mk("move_file", "from", "src/lib/util.h", "to",
+                   "src/app/util.h", "fix_imports", "true", NULL));
+  EXPECT(r.exit_code == 0, "move with fix_imports succeeds");
+  EXPECT(r.out && strstr(r.out, "src/app/main.c"), "report names the fix");
+  const char *m8 = rfile("src/app/main.c");
+  EXPECT(strstr(m8, "#include \"util.h\"") != NULL,
+         "importer-relative include follows the move");
+  const char *r8 = rfile("root.c");
+  EXPECT(strstr(r8, "#include \"src/app/util.h\"") != NULL,
+         "root-relative include follows the move");
+  cst_tool_result_free(&r);
+
+  /* 9. Without the flag the includes are left exactly as they were. */
+  wfile("src/lib/old.h", "#define OLD 1\n");
+  wfile("src/app/keep.c", "#include \"../lib/old.h\"\n");
+  r = run(&ctx, mk("move_file", "from", "src/lib/old.h", "to",
+                   "src/app/old.h", NULL));
+  const char *r9 = rfile("src/app/keep.c");
+  EXPECT(strstr(r9, "../lib/old.h") != NULL,
+         "default: imports are not touched");
+  EXPECT(r.out && strstr(r.out, "fix_imports=true"),
+         "default: the result points at the flag");
+  cst_tool_result_free(&r);
+
+  /* 10. JS: extension-less relative imports follow the move too. */
+  snprintf(p, sizeof(p), "%s/src/web", g_ws);
+  test_mkdir(p, 0755);
+  wfile("src/lib/api.js", "export const api = 1;\n");
+  wfile("src/web/view.js", "import { api } from '../lib/api';\n");
+  r = run(&ctx, mk("move_file", "from", "src/lib/api.js", "to",
+                   "src/app/api.js", "fix_imports", "true", NULL));
+  const char *r10 = rfile("src/web/view.js");
+  EXPECT(strstr(r10, "from '../app/api'") != NULL,
+         "extension-less JS import follows the move");
+  cst_tool_result_free(&r);
+
+  /* 11. Python: dotted module paths in from/import lines. */
+  snprintf(p, sizeof(p), "%s/pkg", g_ws);
+  test_mkdir(p, 0755);
+  wfile("pkg/a.py", "X = 1\n");
+  wfile("main.py", "from pkg.a import X\nimport pkg.a\n");
+  r = run(&ctx, mk("move_file", "from", "pkg/a.py", "to", "pkg/sub/a.py",
+                   "fix_imports", "true", NULL));
+  const char *r11 = rfile("main.py");
+  EXPECT(strstr(r11, "from pkg.sub.a import X") != NULL,
+         "python from-import follows the move");
+  EXPECT(strstr(r11, "import pkg.sub.a") != NULL,
+         "python plain import follows the move");
+  cst_tool_result_free(&r);
+
   if (nfail) {
     fprintf(stderr, "test_refactor: %d failed\n", nfail);
     return 1;

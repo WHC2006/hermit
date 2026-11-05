@@ -665,6 +665,330 @@ int cst_preview_rename_symbol(const cst_tool_ctx_t *ctx,
   return 0;
 }
 
+/* --- move_file: repair the imports that pointed at the old path ----------
+ * A moved file leaves every include of it pointing at nothing. The repair is
+ * a literal-path rewrite, so each file gets the needle/replacement pairs that
+ * are true from *its* directory: root-relative, importer-relative, with and
+ * without the extension, and the dotted module a Python file would import. */
+
+typedef struct {
+  char from[512];
+  char to[512];
+} pair_t;
+
+#define PAIR_MAX 12
+
+static int path_char(int ch) {
+  return isalnum((unsigned char)ch) || ch == '_' || ch == '-' || ch == '.' ||
+         ch == '/' || ch == '\\';
+}
+
+static int split_comp(char *s, char **v, int max) {
+  int n = 0;
+  char *p = s;
+  while (*p && n < max) {
+    while (*p == '/')
+      p++;
+    if (!*p)
+      break;
+    v[n++] = p;
+    while (*p && *p != '/')
+      p++;
+    if (*p)
+      *p++ = 0;
+  }
+  return n;
+}
+
+/* Path that reaches `target` from directory `from_dir`; both workspace
+ * relative. No "./" prefix — the caller picks the style. */
+static void rel_between(const char *from_dir, const char *target, char *out,
+                        size_t sz) {
+  char a[1024], b[1024];
+  char *av[64], *bv[64];
+  snprintf(a, sizeof(a), "%.1000s", from_dir);
+  snprintf(b, sizeof(b), "%.1000s", target);
+  int na = split_comp(a, av, 64), nb = split_comp(b, bv, 64);
+  int common = 0;
+  while (common < na && common < nb && !strcmp(av[common], bv[common]))
+    common++;
+  cst_buf_t o = {0};
+  for (int i = common; i < na; i++)
+    cst_buf_puts(&o, "../");
+  for (int i = common; i < nb; i++) {
+    if (i > common)
+      cst_buf_puts(&o, "/");
+    cst_buf_puts(&o, bv[i]);
+  }
+  snprintf(out, sz, "%.500s", o.buf ? o.buf : "");
+  cst_buf_free(&o);
+}
+
+static void strip_ext(const char *in, char *out, size_t sz) {
+  snprintf(out, sz, "%.500s", in);
+  char *slash = strrchr(out, '/');
+  char *dot = strrchr(out, '.');
+  if (dot && (!slash || dot > slash) && strlen(dot) <= 8)
+    *dot = 0;
+}
+
+static void to_dotted(const char *in, char *out, size_t sz) {
+  char tmp[512];
+  strip_ext(in, tmp, sizeof(tmp));
+  snprintf(out, sz, "%.500s", tmp);
+  for (char *p = out; *p; p++)
+    if (*p == '/')
+      *p = '.';
+}
+
+static void pair_add(pair_t *ps, int *n, const char *from, const char *to) {
+  if (!from[0] || !to[0] || !strcmp(from, to) || strlen(from) < 2 ||
+      *n >= PAIR_MAX)
+    return;
+  for (int i = 0; i < *n; i++)
+    if (!strcmp(ps[i].from, from))
+      return;
+  snprintf(ps[*n].from, sizeof(ps[*n].from), "%.500s", from);
+  snprintf(ps[*n].to, sizeof(ps[*n].to), "%.500s", to);
+  (*n)++;
+}
+
+static int build_pairs(const char *dir, const char *old_rel,
+                       const char *new_rel, pair_t *ps) {
+  int n = 0;
+  char or_[512], nr[512], orel[512], nrel[512], tmp[512], tmp2[512];
+  pair_add(ps, &n, old_rel, new_rel); /* root relative */
+  strip_ext(old_rel, tmp, sizeof(tmp));
+  strip_ext(new_rel, tmp2, sizeof(tmp2));
+  pair_add(ps, &n, tmp, tmp2);
+  rel_between(dir, old_rel, orel, sizeof(orel)); /* importer relative */
+  rel_between(dir, new_rel, nrel, sizeof(nrel));
+  pair_add(ps, &n, orel, nrel);
+  if (orel[0] && orel[0] != '.') {
+    snprintf(or_, sizeof(or_), "./%.500s", orel);
+    snprintf(nr, sizeof(nr), "./%.500s", nrel);
+    pair_add(ps, &n, or_, nr); /* JS/TS style */
+    strip_ext(or_, tmp, sizeof(tmp));
+    strip_ext(nr, tmp2, sizeof(tmp2));
+    pair_add(ps, &n, tmp, tmp2);
+  }
+  strip_ext(orel, tmp, sizeof(tmp));
+  strip_ext(nrel, tmp2, sizeof(tmp2));
+  pair_add(ps, &n, tmp, tmp2);
+  to_dotted(old_rel, tmp, sizeof(tmp)); /* `from pkg.a import x` */
+  to_dotted(new_rel, tmp2, sizeof(tmp2));
+  pair_add(ps, &n, tmp, tmp2);
+  return n;
+}
+
+static int starts_kw(const char *line, size_t len, const char *kw) {
+  size_t i = 0, kl = strlen(kw);
+  while (i < len && (line[i] == ' ' || line[i] == '\t'))
+    i++;
+  return i + kl <= len && !strncmp(line + i, kw, kl);
+}
+
+/* The needle has to stand alone: `./b` must not match `./build`. */
+static int clean_bounds(const char *line, size_t len, size_t pos, size_t fl) {
+  if (pos > 0 && path_char(line[pos - 1]))
+    return 0;
+  if (pos + fl < len && path_char(line[pos + fl]))
+    return 0;
+  return 1;
+}
+
+static long earliest(const char *line, size_t len, size_t from,
+                     const pair_t *ps, int npairs, int *which) {
+  long best = -1;
+  for (int k = 0; k < npairs; k++) {
+    size_t fl = strlen(ps[k].from);
+    if (!fl)
+      continue;
+    const char *hit = strstr(line + from, ps[k].from);
+    if (!hit)
+      continue;
+    long at = (long)(hit - line);
+    if (at + (long)fl > (long)len)
+      continue;
+    if (best < 0 || at < best ||
+        (at == best && fl > strlen(ps[*which].from))) {
+      best = at;
+      *which = k;
+    }
+  }
+  return best;
+}
+
+static char *repath_text(const char *src, size_t n, lang_t lang,
+                         const pair_t *ps, int npairs, int *edits,
+                         cst_buf_t *listing) {
+  cst_buf_t b = {0};
+  unsigned char mask[4096];
+  int state = 0;
+  size_t line_start = 0, i = 0;
+  int lineno = 0;
+  while (i <= n) {
+    size_t line_end = i;
+    while (line_end < n && src[line_end] != '\n')
+      line_end++;
+    lineno++;
+    const char *line = src + line_start;
+    size_t len = line_end - line_start;
+    size_t use = len > sizeof(mask) ? sizeof(mask) : len;
+    mask_line(line, use, lang, &state, mask);
+    int py = lang == LANG_PY && (starts_kw(line, len, "from ") ||
+                                 starts_kw(line, len, "import "));
+    int inc = lang == LANG_C && starts_kw(line, len, "#include");
+    size_t done = 0;
+    while (done < len) {
+      int which = 0;
+      long at = earliest(line, len, done, ps, npairs, &which);
+      if (at < 0)
+        break;
+      size_t pos = (size_t)at, fl = strlen(ps[which].from);
+      int zone = pos < use ? mask[pos] : 0;
+      int ok = 0;
+      if (zone == 1 && clean_bounds(line, len, pos, fl))
+        ok = 1; /* a quoted path: #include "x", from './x', require 'x' */
+      else if (zone == 0 && py && clean_bounds(line, len, pos, fl))
+        ok = 1; /* python module path in `from a.b import c` */
+      else if (zone == 0 && inc && pos > 0 && line[pos - 1] == '<' &&
+               pos + fl < len && line[pos + fl] == '>')
+        ok = 1; /* #include <x> */
+      cst_buf_append(&b, line + done, pos - done);
+      if (ok) {
+        cst_buf_append(&b, ps[which].to, strlen(ps[which].to));
+        (*edits)++;
+        if (listing->len < MAX_RESULT)
+          cst_buf_printf(listing, "  %d| %.*s\n", lineno,
+                         (int)(len > 160 ? 160 : len), line);
+      } else {
+        cst_buf_append(&b, ps[which].from, fl);
+      }
+      done = pos + fl;
+    }
+    cst_buf_append(&b, line + done, len - done);
+    if (line_end < n) {
+      cst_buf_append(&b, "\n", 1);
+      i = line_end + 1;
+      line_start = i;
+    } else {
+      break;
+    }
+  }
+  if (!*edits) {
+    cst_buf_free(&b);
+    return NULL;
+  }
+  return cst_buf_steal(&b);
+}
+
+static void repath_file(const cst_tool_ctx_t *ctx, const char *rel,
+                        const char *old_rel, const char *new_rel, int *nf,
+                        int *ne, cst_buf_t *report) {
+  if (skip_ext(rel))
+    return;
+  char full[2400];
+  snprintf(full, sizeof(full), "%.1000s/%.1300s", ctx->workspace_root, rel);
+  size_t len = 0;
+  char *text = tool_slurp(full, &len, MAX_SCAN_BYTES);
+  if (!text)
+    return;
+  if (tool_is_binary(text, len)) {
+    free(text);
+    return;
+  }
+  char dir[1200];
+  snprintf(dir, sizeof(dir), "%.1100s", rel);
+  char *slash = strrchr(dir, '/');
+  if (slash)
+    *slash = 0;
+  else
+    dir[0] = 0;
+  pair_t ps[PAIR_MAX];
+  int np = build_pairs(dir, old_rel, new_rel, ps);
+  int edits = 0;
+  cst_buf_t listing = {0};
+  char *out = repath_text(text, len, lang_of(rel), ps, np, &edits, &listing);
+  if (out) {
+    char sid[256], tag[64];
+    if (ctx->agent) {
+      cst_agent_undo_key(ctx->agent, sid, sizeof(sid), tag, sizeof(tag));
+      cst_undo_snapshot(ctx->workspace_root, sid, tag, rel);
+    }
+    tool_write_whole(full, out, strlen(out));
+    cst_buf_printf(report, "%s (%d)\n", rel, edits);
+    cst_buf_append(report, listing.buf, listing.len);
+    (*nf)++;
+    *ne += edits;
+  }
+  cst_buf_free(&listing);
+  free(out);
+  free(text);
+}
+
+static void repath_walk(const cst_tool_ctx_t *ctx, const char *dir_rel,
+                        const char *old_rel, const char *new_rel, int *nf,
+                        int *ne, cst_buf_t *report) {
+  char full[2400];
+  if (dir_rel[0])
+    snprintf(full, sizeof(full), "%.1000s/%.1300s", ctx->workspace_root,
+             dir_rel);
+  else
+    snprintf(full, sizeof(full), "%s", ctx->workspace_root);
+  os_dir_t *d = os_dir_open(full);
+  if (!d)
+    return;
+  const os_dirent_t *de;
+  while ((de = os_dir_next(d)) != NULL) {
+    const char *name = de->name;
+    if (!strcmp(name, ".") || !strcmp(name, ".."))
+      continue;
+    char child[1400];
+    if (dir_rel[0])
+      snprintf(child, sizeof(child), "%.1199s/%.190s", dir_rel, name);
+    else
+      snprintf(child, sizeof(child), "%s", name);
+    char child_full[3400];
+    snprintf(child_full, sizeof(child_full), "%.1000s/%.1300s",
+             ctx->workspace_root, child);
+    struct stat st;
+    if (lstat(child_full, &st) != 0)
+      continue;
+    if (S_ISLNK(st.st_mode))
+      continue;
+    if (S_ISDIR(st.st_mode)) {
+      if (name[0] == '.' || dir_skip(name))
+        continue;
+      repath_walk(ctx, child, old_rel, new_rel, nf, ne, report);
+      continue;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > MAX_SCAN_BYTES)
+      continue;
+    repath_file(ctx, child, old_rel, new_rel, nf, ne, report);
+  }
+  os_dir_close(d);
+}
+
+/* Called by move_file after a successful rename: rewrite every import that
+ * still names the old location. Returns the number of files touched. */
+int cst_refactor_repath(const cst_tool_ctx_t *ctx, const char *old_rel,
+                        const char *new_rel, cst_buf_t *report) {
+  char o[1024], nw[1024];
+  snprintf(o, sizeof(o), "%.1000s", old_rel);
+  snprintf(nw, sizeof(nw), "%.1000s", new_rel);
+  while (!strncmp(o, "./", 2))
+    memmove(o, o + 2, strlen(o + 2) + 1);
+  while (!strncmp(nw, "./", 2))
+    memmove(nw, nw + 2, strlen(nw + 2) + 1);
+  int nf = 0, ne = 0;
+  repath_walk(ctx, "", o, nw, &nf, &ne, report);
+  if (nf)
+    cst_buf_printf(report, "rewrote %d path%s in %d file%s toward %s\n", ne,
+                   ne == 1 ? "" : "s", nf, nf == 1 ? "" : "s", nw);
+  return nf;
+}
+
 /* --- syntax check ------------------------------------------------------- */
 
 typedef struct {
