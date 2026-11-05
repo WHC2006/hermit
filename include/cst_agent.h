@@ -396,6 +396,9 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *user_text,
                           const cst_agent_hooks_t *hooks, char *err,
                           size_t err_sz);
 cst_session_t *cst_agent_session(cst_agent_t *a);
+/* First session message the next request will carry (window trimming).
+ * Never points at a tool result: its call would be gone. */
+int cst_agent_window_start(cst_agent_t *a);
 const cst_agent_config_t *cst_agent_config(const cst_agent_t *a);
 cst_agent_config_t *cst_agent_config_mut(cst_agent_t *a);
 void cst_agent_request_cancel(cst_agent_t *a);

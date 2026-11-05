@@ -1968,6 +1968,7 @@ static int window_start(cst_agent_t *a, int n) {
     while (start < n) {
       const cst_message_t *m = cst_session_get(a->session, start);
       if (!m || m->role == CST_ROLE_SYSTEM ||
+          m->role == CST_ROLE_TOOL ||
           (m->role == CST_ROLE_USER && m->tool_call_id[0]))
         start++;
       else
@@ -1976,6 +1977,15 @@ static int window_start(cst_agent_t *a, int n) {
   }
   a->win_start = start;
   return start;
+}
+
+/* The first session message the next request will carry. Exposed so a test can
+ * pin the two rules that are easy to break: the local estimate must be able to
+ * trigger a trim on its own, and the trim must not start on a tool result. */
+int cst_agent_window_start(cst_agent_t *a) {
+  if (!a || !a->session)
+    return 0;
+  return window_start(a, cst_session_count(a->session));
 }
 
 static int build_request_msgs(cst_agent_t *a, cst_protocol_t proto,

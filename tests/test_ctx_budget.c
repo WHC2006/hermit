@@ -161,6 +161,75 @@ static void test_cap(const char *root) {
   cst_agent_destroy(a);
 }
 
+/* The window trim has two rules a test can pin without a network:
+ *  (a) a local size estimate must trigger it even when no usage was reported;
+ *  (b) the start must never be a tool result — its call would be gone. */
+static void append_msg(cst_session_t *s, cst_role_t role, const char *content,
+                       const char *tool_calls, const char *tool_call_id) {
+  cst_message_t m;
+  memset(&m, 0, sizeof(m));
+  m.role = role;
+  m.content = (char *)content;
+  m.tool_calls_json = (char *)tool_calls;
+  if (tool_call_id)
+    snprintf(m.tool_call_id, sizeof(m.tool_call_id), "%s", tool_call_id);
+  cst_session_append(s, &m);
+}
+
+static void test_window_trim(const char *root) {
+  char dir[1100];
+  snprintf(dir, sizeof(dir), "%s/trim", root);
+  os_mkdir_p(dir, 0755);
+  setenv("CST_CTX_WINDOW", "4", 1);
+  cst_agent_t *a = make_agent(root, dir, "glm-4.7");
+  if (!a)
+    return;
+  cst_session_t *s = cst_agent_session(a);
+
+  /* A cut that lands exactly on a tool result: it must slide forward.
+   * CTX_WINDOW=4 keeps 2 of these 5 messages, i.e. the tool result and the
+   * user turn after it, so the naive cut starts on the orphan. */
+  append_msg(s, CST_ROLE_USER, "the task", NULL, NULL);
+  append_msg(s, CST_ROLE_ASSISTANT, "", "[{\"id\":\"c1\"}]", NULL);
+  append_msg(s, CST_ROLE_ASSISTANT, "working on it", NULL, NULL);
+  append_msg(s, CST_ROLE_TOOL, "[tool c1 exit=0]\nok", NULL, "c1");
+  append_msg(s, CST_ROLE_USER, "carry on", NULL, NULL);
+  int ws = cst_agent_window_start(a);
+  EXPECT(ws > 0, "CTX_WINDOW trimmed the window");
+  const cst_message_t *m = cst_session_get(s, ws);
+  EXPECT(m && m->role != CST_ROLE_SYSTEM, "window does not start at system");
+  EXPECT(m && !(m->role == CST_ROLE_USER && m->tool_call_id[0]),
+         "window never starts on a tool result");
+  EXPECT(m && m->content && strcmp(m->content, "carry on") == 0,
+         "window starts on the surviving user turn");
+  cst_agent_destroy(a);
+  unsetenv("CST_CTX_WINDOW");
+
+  /* No usage report at all: the local estimate alone must trim. */
+  snprintf(dir, sizeof(dir), "%s/trim2", root);
+  os_mkdir_p(dir, 0755);
+  a = make_agent(root, dir, "glm-4.7");
+  if (!a)
+    return;
+  s = cst_agent_session(a);
+  size_t chunk = 170 * 1024; /* 3 x 170 KiB -> ~127K tokens > 85% of 128K */
+  for (int i = 0; i < 3; i++) {
+    char *big = malloc(chunk + 1);
+    if (!big)
+      break;
+    memset(big, 'x', chunk);
+    big[chunk] = 0;
+    append_msg(s, CST_ROLE_USER, big, NULL, NULL);
+  }
+
+  int ws2 = cst_agent_window_start(a);
+  EXPECT(ws2 > 0, "the local estimate trims on its own");
+  const cst_message_t *m2 = cst_session_get(s, ws2);
+  EXPECT(m2 && !(m2->role == CST_ROLE_USER && m2->tool_call_id[0]),
+         "estimate-driven trim also starts on a boundary");
+  cst_agent_destroy(a);
+}
+
 int main(void) {
   char root[1024];
   if (test_tmpdir(root, sizeof(root), "cst-ctx-budget") != 0) {
@@ -171,6 +240,7 @@ int main(void) {
   setenv("XDG_CONFIG_HOME", root, 1); /* no real models.json or caches */
   test_under_budget(root);
   test_cap(root);
+  test_window_trim(root);
   test_rmrf(root);
   if (nfail) {
     fprintf(stderr, "test_ctx_budget: %d failed\n", nfail);
