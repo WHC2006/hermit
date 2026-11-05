@@ -168,7 +168,22 @@ int main(void) {
   keep[1] = *cst_session_get(s, 1);
   EXPECT(cst_session_rewrite(s, keep, 2) == 0, "rewrite");
   EXPECT(cst_session_count(s) == 2, "rewrite count");
-  EXPECT(cst_session_clear(s, 1) == 0 && cst_session_count(s) == 1,
+  /* The rewrite now renames a temp file into place and reopens for append; an
+   * "r+b" reopen would leave the position at 0 and the next append would
+   * overwrite the head of the transcript. */
+  cst_message_t extra;
+  memset(&extra, 0, sizeof(extra));
+  extra.role = CST_ROLE_USER;
+  extra.content = (char *)"after rewrite";
+  EXPECT(cst_session_append(s, &extra) == 0, "append after rewrite");
+  cst_session_close(s);
+  s = cst_session_open(path);
+  EXPECT(s && cst_session_count(s) == 3, "rewrite + append = 3 lines on disk");
+  const cst_message_t *after = s ? cst_session_get(s, 2) : NULL;
+  EXPECT(after && after->content &&
+             strcmp(after->content, "after rewrite") == 0,
+         "the append landed at the end, not over the head");
+  EXPECT(s && cst_session_clear(s, 1) == 0 && cst_session_count(s) == 1,
          "clear keeps system");
   cst_session_close(s);
 

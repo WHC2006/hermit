@@ -353,11 +353,44 @@ int cst_session_rewrite(cst_session_t *s, const cst_message_t *msgs, int n) {
     copy[i].nattach = copy[i].attach ? msgs[i].nattach : 0;
   }
   pthread_mutex_lock(&s->mu);
-  free_all(s);
-  int rc = reopen_truncate(s);
-  for (int i = 0; rc == 0 && i < n; i++) {
-    if (session_push_mem(s, &copy[i]) != 0 || write_line(s->fp, &copy[i]) != 0)
+  /* Build the new transcript beside the old one and rename it into place.
+   * Truncating first (the old behaviour) means a disk-full or a crash between
+   * truncate and the last line loses the whole conversation, and compaction is
+   * exactly when a session is at its largest. */
+  char tmp[sizeof(s->path) + 8];
+  snprintf(tmp, sizeof(tmp), "%s.tmp", s->path);
+  FILE *nf = fopen(tmp, "w+b");
+  int rc = nf ? 0 : -1;
+  for (int i = 0; rc == 0 && i < n; i++)
+    if (write_line(nf, &copy[i]) != 0)
       rc = -1;
+  if (nf && fflush(nf) != 0)
+    rc = -1;
+  if (nf && fclose(nf) != 0)
+    rc = -1;
+  if (rc == 0) {
+    if (s->fp) {
+      fclose(s->fp);
+      s->fp = NULL;
+    }
+    if (rename(tmp, s->path) == 0) {
+      /* Appends only: "r+b" would leave the position at 0 and the next
+       * append would write over the transcript. */
+      s->fp = fopen(s->path, "a+b");
+    } else {
+      rc = -1;
+      s->fp = fopen(s->path, "a+b"); /* the old file is still the truth */
+    }
+  }
+  if (rc != 0) {
+    remove(tmp);
+  } else {
+    free_all(s);
+    for (int i = 0; i < n; i++)
+      if (session_push_mem(s, &copy[i]) != 0) {
+        rc = -1;
+        break;
+      }
   }
   pthread_mutex_unlock(&s->mu);
   for (int i = 0; i < n; i++) {
