@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermit 全项目不足盘点 2026-11</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0 auto; max-width: 46rem; padding: 2rem 1rem 4rem;
+    font: 16px/1.65 system-ui, -apple-system, "Segoe UI", Roboto,
+    "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+  h1, h2, h3 { line-height: 1.25; margin: 1.6em 0 .5em; }
+  h1 { font-size: 1.9rem; } h2 { font-size: 1.4rem; } h3 { font-size: 1.15rem; }
+  pre { overflow-x: auto; padding: .75rem 1rem; border-radius: 8px;
+    background: rgba(127, 127, 127, .12); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .92em; }
+  pre code { font-size: .88em; }
+  table { border-collapse: collapse; width: 100%; margin: 1em 0; }
+  th, td { border: 1px solid rgba(127, 127, 127, .35); padding: .35rem .6rem;
+    text-align: left; vertical-align: top; }
+  blockquote { margin: 1em 0; padding: .1em 1em; border-left: 3px solid rgba(127, 127, 127, .4); }
+  img { max-width: 100%; height: auto; }
+  hr { border: 0; border-top: 1px solid rgba(127, 127, 127, .35); }
+</style>
+</head>
+<body>
+<h1>Hermit 全项目不足盘点（2026-11-05）</h1>
+<p>范围：<code>src/</code>（50k 行 C）、<code>include/</code>、<code>web/</code>、<code>tests/</code>。方法：静态阅读 + 针对最高危结论逐条回读源码复核；
+子代理给出但我复核后不成立/更轻的条目单独标出。所有 <code>file:line</code> 都是当前 <code>main</code>（<code>867866f</code>）。</p>
+<p>优先级定义：
+<strong>P0</strong> = 会静默丢数据或让 agent 基于错误前提行动；<strong>P1</strong> = 长会话里必然踩到，用户能感知；
+<strong>P2</strong> = 体验/维护性缺陷；<strong>P3</strong> = 打磨项。</p>
+<hr />
+<h2>A. 数据安全：写盘不是原子的，批量写会半途而废（P0）</h2>
+<table>
+<thead>
+<tr><th>#</th><th>位置</th><th>问题</th><th>建议</th></tr>
+</thead>
+<tbody>
+<tr><td>A1 ✅</td><td><code>src/tools/tools.c:147</code> <code>tool_write_whole</code></td><td><code>fopen(...,"wb")</code> 就地截断，随后 <code>fwrite</code>/<code>fclose</code> 失败时原文件已被清空，调用方只报 "cannot write"。断电、磁盘满、写只读挂载都会命中。</td><td>写 <code>path.tmp</code> → <code>fsync</code> → <code>rename()</code>；失败时原文件完好，并报出真实原因。</td></tr>
+<tr><td>A2 ✅</td><td><code>src/tools/tools.c:789-810</code> <code>apply_patch</code> 阶段 2</td><td>多文件 patch 逐个 <code>tool_write_whole</code>，第一个失败就 <code>break</code> 并 <code>cst_buf_free(&out)</code>，于是"已写成功的文件"这份记录也被丢掉，工具只回一句 <code>error: cannot write X</code>——工具描述却承诺 "all hunks apply or nothing changes"。</td><td>失败时保留已写列表并在错误里列出；或先全部写 tmp、最后一个 <code>rename</code> 批量提交。</td></tr>
+<tr><td>A3</td><td><code>src/tools/tools.c:866</code> <code>cst_tool_targets</code></td><td><code>/undo</code> 的快照路径来自参数/补丁文本；路径 ≥1024 字节、patch 文件数 &gt;<code>CST_TOOL_MAX_TARGETS</code>、或 <code>*** Update File:</code> 超长时<strong>静默 <code>return 0</code></strong>，<code>agent_loop.c:1035</code> 见 <code>n 直接跳过快照，于是写盘发生但无法撤销。</td><td>目标收集失败应视为写操作的硬错误（拒绝执行或降级为需确认），并在结果里说明。</td></tr>
+<tr><td>A4</td><td><code>src/tools/fs_tools.c:727</code> <code>delete_file</code></td><td>用 <code>tool_slurp(...,READ_FILE_MAX)</code> 读旧内容，&gt;2 MiB 时返回 NULL、<code>n</code> 保持 0，于是报 "deleted X (0 bytes)"、无 diff；叠加 A3 连快照也没有。</td><td>先 <code>stat</code> 取真实大小；无法快照的大文件拒绝删除或要求显式确认。</td></tr>
+</tbody>
+</table>
+<h2>B. 上下文与长会话（P0/P1）</h2>
+<table>
+<thead>
+<tr><th>#</th><th>位置</th><th>问题</th><th>建议</th></tr>
+</thead>
+<tbody>
+<tr><td>B1</td><td><code>src/agent_loop.c:1916</code> <code>window_start</code></td><td>唯一按体量收缩的开关是 <code>a->last_prompt_tokens > ctx*85%</code>，而这个值<strong>只来自成功响应的 usage 回报</strong>（<code>3291</code>/<code>3340</code>）。provider 不返 usage，或请求直接 400，窗口就永不收缩，prompt 一路涨到每次都 400。</td><td>用本地估算（<code>estimate_tokens</code> 已在别处用）兜底，触发条件取 <code>max(本地估算, last_prompt_tokens)</code>。</td></tr>
+<tr><td>B2</td><td><code>src/agent_loop.c:1929-1936</code></td><td>收缩是"从末尾往前走、保留一半条数"，因此可能砍掉<strong>第一条用户消息（任务本身）</strong>，也可能把 assistant 的 <code>tool_calls_json</code> 和它的结果拆开——<code>1963</code> 的 <code>leading</code> 修复只补 tool 帧，管不了反向的孤儿调用。</td><td>永久保留第 1 条（或收缩时重新注入任务摘要），并把 <code>start</code> 对齐到回合边界。</td></tr>
+<tr><td>B3</td><td><code>src/agent_loop.c:3770</code> <code>compact_blob</code></td><td>兜底压缩从 <code>i=0</code> 开始、<code>blob.len 就停、每条截 2000 字节，长会话下摘要<strong>只由最早的对话构成</strong>，最近的工具输出和当前指令根本不进摘要。</td><td>从尾部反向采样或头尾各取；最近的 N 条原样保留。</td></tr>
+<tr><td>B4</td><td><code>src/agent_loop.c:3726</code> <code>compact_same_prefix</code></td><td>走"缓存前缀续写"路线时是把整个超限会话再发一次，没有体积上限；一旦溢出，失败也只变成 <code>compact llm: ...</code>，而 <code>maybe_auto_compact</code>（<code>3128</code>）<strong>忽略返回值</strong>，回合照旧在超限 prompt 上继续。</td><td>估算 &gt;70% 窗口时直接走 <code>compact_blob</code>；压缩失败必须冒泡到 status/on<em>error。</em></td></tr>
+<tr><td>B5</td><td><code>src/agent_loop.c:3837</code> <code>cst_agent_compact</code></td><td>压缩是破坏性的：<code>cst_session_rewrite(keep,2)</code> 用 system+摘要替换整个会话，旧消息不可恢复。</td><td>压缩前把原会话追加写进归档（或一条 <code>kind=archive</code> 的 note），至少让 <code>/undo</code>-类操作能翻回去。</td></tr>
+</tbody>
+</table>
+<h2>C. 工具层：静默截断 = agent 得出错误结论（P0/P1）</h2>
+<table>
+<thead>
+<tr><th>#</th><th>位置</th><th>问题</th><th>建议</th></tr>
+</thead>
+<tbody>
+<tr><td>C1</td><td><code>src/tools/fs_tools.c:1330,1429</code> <code>grep</code></td><td>&gt;2 MiB 的文件、二进制文件被跳过且<strong>不计数</strong>；走查在 20000 文件处停止也不说。摘要只写 "match in N files"，于是 agent 把"没匹配"当成"不存在"。</td><td>摘要里报告 skipped-large / skipped-binary / walk-stopped-early。</td></tr>
+<tr><td>C2</td><td><code>src/tools/fs_tools.c:106,236</code> <code>read_file</code></td><td>命中 <code>RANGE_OUT_MAX</code>（256 KiB）时只输出常规的 "N more lines; continue with offset=…"，和用户传 <code>limit</code> 停下的表现一样，模型分不清自己的 limit 被忽略。</td><td>显式一行 "(range cut at 256 KiB)"。</td></tr>
+<tr><td>C3</td><td><code>src/tools/tools.c:158</code> <code>tool_is_binary</code></td><td>只看前 8 KiB 有无 NUL；前 8 KiB 干净、后面有 NUL 的文件会被 <code>grep</code>/<code>read_file</code>/diff 当文本处理，产出带裸 NUL 的结果和错乱 diff。</td><td>统一一个二进制判定策略并在各入口一致使用。</td></tr>
+<tr><td>C4</td><td><code>src/tools/tools.c:63-87</code> 参数解析</td><td><code>strtol</code> 接受前缀（<code>"12abc"</code>→12）、布尔只认首字母（<code>"trueish"</code>→true，其余静默退回默认值）、超过 <code>CTL_MAX_ARGS</code> 的参数在 <code>cst_tool_call_from_native:845</code> 里被<strong>直接丢掉</strong>。</td><td>解析失败应报错而不是猜；丢参数要让调用失败。</td></tr>
+<tr><td>C5</td><td><code>src/tools/tools.c:305</code> <code>write_file</code></td><td>覆盖前用 <code>tool_slurp(full,&olen,0)</code>（无上限）把旧文件整读进内存只为生成 diff，多 GB 文件直接吃满内存。</td><td>旧文件读取按 <code>READ_FILE_MAX</code> 截断，并说明"未显示 diff：原文件 N 字节"。</td></tr>
+<tr><td>C6</td><td><code>src/tools/fs_tools.c:673</code> <code>reject_symlink</code></td><td>只 <code>lstat</code> 叶子节点；工作区内<strong>父目录</strong>是符号链接时检测不到，而且只有 <code>delete_file</code>/<code>move_file</code> 调用它，<code>write_file</code>/<code>edit_file</code>/<code>apply_patch</code> 会顺着链接写。（<code>cst_sandbox_resolve</code> 仍保证不越出 workspace，所以是"指向别处"而非逃逸。）</td><td>逐级 <code>lstat</code>，并把守卫推进所有写工具。</td></tr>
+<tr><td>C7</td><td><code>src/tools/fs_tools.c:762</code> <code>plan_move</code></td><td>预览路径 <code>mkdirs==0</code> 时，目标被 sandbox 拒绝也照样 <code>return 0</code>，于是预览说 "move a → ../../etc/x"，真跑却拒绝——预览与执行结论不一致。</td><td>预览走与执行相同的 resolve 逻辑（模拟建目录）。</td></tr>
+<tr><td>C8</td><td><code>src/tools/registry.c:135</code> vs <code>fs_tools.c:34</code></td><td>描述与常量漂移：glob 写 "max 200"，真实默认 <code>GLOB_MAX_DEFAULT 500</code>（可环境变量调到 5000）；<code>edit_file</code> 描述不提 8 MiB 上限；<code>grep</code> 描述不提每文件 20 条、2 MiB 跳过。</td><td>描述里的数字直接引用常量，或测试断言两者一致。</td></tr>
+</tbody>
+</table>
+<h2>D. UI（P1/P2）</h2>
+<table>
+<thead>
+<tr><th>#</th><th>位置</th><th>问题</th><th>建议</th></tr>
+</thead>
+<tbody>
+<tr><td>D1</td><td><code>src/tui.c:1710</code></td><td><code>MAX_RENDER_LINES</code>（65536）到顶后剩余内容<strong>直接不画</strong>，没有 "…truncated" 提示——长工具输出看起来像原文就那么长。</td><td>到顶时追加一行省略说明并记录丢弃字节数。</td></tr>
+<tr><td>D2</td><td><code>src/tui.c:1733</code></td><td>折行只在列预算处断开，从不回退到空格：窄面板里单词被劈开，URL/路径从中间切断。CJK 也没有禁则处理。</td><td>断点回退到最近空格；CJK 行首禁标点、行尾禁开括号。</td></tr>
+<tr><td>D3</td><td><code>src/tui.c:1740-1767</code></td><td>每行在 <code>char line[4096]</code> 里拼装；超长（宽终端 + 大量 SGR）时丢掉这一片文本但仍推进 <code>i</code>，等于<strong>静默扔字</strong>。</td><td>用按 <code>width</code> 计算的容量或可增长缓冲；没真正拷贝就不要推进 <code>i</code>。</td></tr>
+<tr><td>D4</td><td><code>src/textsel.c:35</code> <code>wide_cell</code></td><td>只有 CJK 区段，没有 emoji 区段；glibc 下 <code>wcwidth</code> 对 emoji 返回 1，而终端画 2 列 → 列宽计算、选择映射、折行全部偏。</td><td>补 <code>0x1F300-0x1FAFF</code>、<code>0x2600-0x27BF</code> 等；ZWJ 序列折叠为一格。</td></tr>
+<tr><td>D5</td><td><code>src/tui.c:3342</code> <code>draw_log</code></td><td>每帧 <code>werase</code> + 全窗 <code>wrefresh</code>，包括 80 ms 的 spinner tick；而且整段历史每帧重新 flatten（<code>dlines_push_ref</code> 复制所有行）。</td><td><code>wnoutrefresh</code> + 单次 <code>doupdate</code>，只重画内容变化的行；flatten 结果常驻、只拼接变化的尾部。</td></tr>
+<tr><td>D6</td><td><code>src/tui.c:3389</code></td><td>用户消息底色的每一格都单独 <code>put_wc</code>（每格一次 <code>setcchar</code>），O(宽×高)。</td><td>用 <code>wbkgdset</code>/<code>wchgat</code>/<code>mvwhline</code>。</td></tr>
+<tr><td>D7</td><td><code>src/webui.c:833</code></td><td>静态文件路径 <code>snprintf</code> 拼接后只查长度，靠 <code>http_srv.c:271</code> 的 <code>strstr("..")</code> 兜底；目录内符号链接可指向 root 之外。</td><td><code>realpath()</code> 拼接结果并校验前缀。</td></tr>
+<tr><td>D8</td><td><code>src/http_srv.c:271</code></td><td>先 <code>url_decode</code> 再 <code>strstr("..")</code>（这点是安全的，<code>%2e%2e</code> 能被拦），但会<strong>误杀</strong>合法路径（文件名含 <code>..</code>），且没有 <code>realpath</code> 包含性校验。</td><td>按段归一化后比较段，别用子串。</td></tr>
+</tbody>
+</table>
+<h2>E. 工程质量（P2）</h2>
+<table>
+<thead>
+<tr><th>#</th><th>问题</th><th>建议</th></tr>
+</thead>
+<tbody>
+<tr><td>E1</td><td>没有 CI：48 个测试全靠手动 <code>make check</code>，<code>make install</code>/推送也是手动。</td><td>加一条最小 CI（编译 + <code>make check</code>），或至少 pre-push 钩子跑 <code>make check</code>。</td></tr>
+<tr><td>E2</td><td>内存安全没有自动化：本沙箱 ASan 起不来（<code>heap size ... exceeds max user virtual address</code>），全靠读码 + pty 实跑。</td><td>在真机/容器里加一次 ASan+UBSan 的 <code>make check</code> 轮次。</td></tr>
+<tr><td>E3</td><td>CMake 侧改动从未真正构建（环境无 <code>cmake</code>），只能靠肉眼对齐 Makefile。</td><td>装 cmake 后把 <code>CMakeLists</code> 纳入检查流程，或删掉重复构建入口。</td></tr>
+<tr><td>E4</td><td>TUI 没有渲染层测试：<code>test_textsel</code> 只测宽度/选择，画出来的东西没人断言。</td><td>用 pty + 固定尺寸做截图式断言（本会话已验证这条路可行）。</td></tr>
+<tr><td>E5</td><td>文档/常量漂移（见 C8）。</td><td>测试里断言描述与常量一致。</td></tr>
+<tr><td>E6</td><td><code>src/tui.c</code> 8500 行单文件、<code>src/agent_loop.c</code> 3900 行，函数级别分工可以，文件级别难维护。</td><td>至少把 TUI 的渲染/输入/历史/布局拆文件。</td></tr>
+</tbody>
+</table>
+<h2>F. 复核后需要修正的子代理结论（诚实标注）</h2>
+<ul>
+<li>"http<em>srv 不解码 <code>%2e%2e</code>" —— <strong>不成立</strong>：<code>url_decode</code> 在 <code>strstr("..")</code> 之前（<code>http_srv.c:267-271</code>）。真实问题是误杀合法名 + 缺 <code>realpath</code> 校验。</em></li>
+<li>"预览与执行路径不一致" 成立，但影响仅限预览文案（真跑仍被拒绝），不是逃逸。</li>
+<li>子代理对 <code>llm_openai.c</code>、<code>session.c</code>、<code>agent_store.c</code>、<code>subagent.c</code> 因预算耗尽<strong>未读</strong>：流式错误/重试、<code>cst_session_rewrite</code> 是否原子（决定 B5 能不能救）、worker 生命周期仍是空白，需要下一轮补。</li>
+</ul>
+<hr />
+<h2>建议的动手顺序</h2>
+<ol>
+<li><strong>A1 + A2</strong>（临时文件 + rename 提交）——一次改动同时修掉"写坏即丢"和"批量半应用"。</li>
+<li><strong>A3 + C1</strong>（快照失败即硬错误、grep 报告跳过量）——让 agent 的结论不再建立在静默缺失上。</li>
+<li><strong>B1 + B2</strong>（本地估算兜底 + 保住第一条消息、对齐回合边界）——长会话不再 400，也不会丢掉任务。</li>
+<li><strong>B3 + B4 + B5</strong>（压缩从尾部采样、失败冒泡、旧会话归档）——压缩可解释、可恢复。</li>
+<li><strong>D1 + D2 + D4</strong>（截断提示、词边界、emoji 宽度）——用户最容易直接看到的三个。</li>
+</ol>
+</body>
+</html>

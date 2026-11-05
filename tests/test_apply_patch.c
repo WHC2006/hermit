@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "os_compat.h"
 #include "cst_test_util.h"
 
 static int nfail;
@@ -171,6 +172,27 @@ static void test_tool_multi_file(void) {
   cst_tool_result_free(&r);
   s = get("a.c");
   EXPECT(s && strcmp(s, "int a = 10;\n") == 0, "all-or-nothing across files");
+
+  /* a failure while *staging* must leave every target untouched and say so:
+   * a directory sitting where a.c's staging file would go makes the write
+   * fail after the plan succeeded. */
+  {
+    char blocked[512];
+    snprintf(blocked, sizeof(blocked), "%s/a.c.cst-tmp-%d", g_ws, os_getpid());
+    test_mkdir(blocked, 0755);
+    ec = run_patch("--- a/a.c\n+++ b/a.c\n@@ -1 +1 @@\n-int a = 10;\n"
+                   "+int a = 77;\n--- a/b.c\n+++ b/b.c\n@@ -1 +1 @@\n"
+                   "-int b = 20;\n+int b = 88;\n",
+                   &r);
+    EXPECT(ec != 0, "staging failure fails the patch");
+    s = get("a.c");
+    EXPECT(s && strcmp(s, "int a = 10;\n") == 0, "staging failure leaves a.c");
+    s = get("b.c");
+    EXPECT(s && strcmp(s, "int b = 20;\n") == 0,
+           "staging failure leaves b.c too");
+    cst_tool_result_free(&r);
+    test_rmrf(blocked);
+  }
 
   /* escaping the workspace is refused */
   ec = run_patch("--- /dev/null\n+++ b/../escape.c\n@@ -0,0 +1 @@\n+x\n", &r);

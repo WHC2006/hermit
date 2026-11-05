@@ -398,6 +398,30 @@ int main(void) {
          "web_fetch rejects file://");
   reset(&r);
 
+  /* writes are atomic: the mode of an existing file survives the replace and
+   * no staging file is left behind. */
+  {
+    char full[512], stage[512];
+    snprintf(full, sizeof(full), "%s/script.sh", g_ws);
+    FILE *fp = fopen(full, "wb");
+    if (fp) {
+      fputs("#!/bin/sh\necho old\n", fp);
+      fclose(fp);
+    }
+    chmod(full, 0755);
+    ctl_tool_call_t c = mk("write_file", "path", "script.sh", "content",
+                           "#!/bin/sh\necho new\n", NULL);
+    EXPECT(run(&ctx, c, &r) == 0, "write_file succeeds");
+    reset(&r);
+    struct stat st;
+    EXPECT(stat(full, &st) == 0 && (st.st_mode & 0777) == 0755,
+           "write keeps the file mode");
+    EXPECT(strstr(rfile("script.sh"), "echo new") != NULL, "content replaced");
+    snprintf(stage, sizeof(stage), "%s/script.sh.cst-tmp-%d", g_ws,
+             os_getpid());
+    EXPECT(access(stage, F_OK) != 0, "no staging file left behind");
+  }
+
   /* undo targets */
   {
     char paths[CST_TOOL_MAX_TARGETS][1024];

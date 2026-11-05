@@ -7,6 +7,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include "cJSON.h"
 #include "cst_agent.h"
@@ -144,15 +148,60 @@ char *tool_slurp(const char *full, size_t *out_len, size_t max) {
   return buf;
 }
 
-int tool_write_whole(const char *full, const char *data, size_t n) {
-  FILE *fp = fopen(full, "wb");
-  if (!fp)
-    return -1;
-  if (n && fwrite(data, 1, n, fp) != n) {
-    fclose(fp);
+/* Writes go to a sibling temp file that is fsynced and only then renamed over
+ * the target. A failure at any step leaves the original intact — the old code
+ * truncated in place, so a full disk or a short write destroyed the file and
+ * all the caller learned was "cannot write". Staging is also what lets
+ * apply_patch prepare every file before touching any of them. */
+static int stage_write(const char *full, const char *data, size_t n, char *tmp,
+                       size_t tmpsz) {
+  tmp[0] = 0;
+  snprintf(tmp, tmpsz, "%.2000s.cst-tmp-%d", full, os_getpid());
+#ifndef _WIN32
+  struct stat old;
+  int have_old = stat(full, &old) == 0; /* keep the mode: rename would not */
+#endif
+  FILE *fp = fopen(tmp, "wb");
+  if (!fp) {
+    tmp[0] = 0;
     return -1;
   }
-  return fclose(fp) == 0 ? 0 : -1;
+  if (n && fwrite(data, 1, n, fp) != n) {
+    fclose(fp);
+    remove(tmp);
+    tmp[0] = 0;
+    return -1;
+  }
+  int bad = fflush(fp) != 0;
+#ifndef _WIN32
+  if (!bad && fsync(fileno(fp)) != 0)
+    bad = 1;
+  if (have_old)
+    chmod(tmp, old.st_mode & 07777);
+#endif
+  if (fclose(fp) != 0)
+    bad = 1;
+  if (bad) {
+    remove(tmp);
+    tmp[0] = 0;
+    return -1;
+  }
+  return 0;
+}
+
+static int stage_commit(const char *tmp, const char *full) {
+  if (os_rename_replace(tmp, full) != 0) {
+    remove(tmp);
+    return -1;
+  }
+  return 0;
+}
+
+int tool_write_whole(const char *full, const char *data, size_t n) {
+  char tmp[2400];
+  if (stage_write(full, data, n, tmp, sizeof(tmp)) != 0)
+    return -1;
+  return stage_commit(tmp, full);
 }
 
 int tool_is_binary(const char *s, size_t n) {
@@ -784,37 +833,75 @@ int cst_tool_apply_patch(const char *workspace_root, const ctl_tool_call_t *call
   err[0] = 0;
   int rc = plan_patch(workspace_root, patch, pl, 0, err, sizeof(err));
 
-  /* Phase 2: write everything. */
+  /* Phase 2: stage every write first, then commit. Staging is what makes a
+   * multi-file patch all-or-nothing in the common failure (disk full, bad
+   * path, permission): if any file cannot be prepared, none are touched. */
   cst_buf_t out = {0};
-  if (rc == 0) {
-    for (int i = 0; i < pl->nf; i++) {
-      const char *target = plan_target(pl, i);
-      if (pl->del[i]) {
-        if (remove(pl->full[i]) != 0) {
-          snprintf(err, sizeof(err), "error: cannot delete %.200s", target);
-          rc = -1;
-          break;
-        }
-        cst_buf_printf(&out, "deleted %s\n", target);
-        continue;
-      }
-      if (tool_write_whole(pl->full[i], pl->newc[i], pl->nlen[i]) != 0) {
-        snprintf(err, sizeof(err), "error: cannot write %.200s", target);
-        rc = -1;
-        break;
-      }
-      cst_buf_printf(&out, "applied patch → %s (%d hunk%s)\n", target,
-                     pl->nh[i], pl->nh[i] == 1 ? "" : "s");
-      tool_append_diff(&out, target, pl->oldc[i], pl->olen[i], pl->newc[i],
-                       pl->nlen[i]);
+  char(*tmp)[2400] = NULL;
+  if (rc == 0 && pl->nf > 0) {
+    tmp = calloc((size_t)pl->nf, sizeof(*tmp));
+    if (!tmp) {
+      snprintf(err, sizeof(err), "error: oom");
+      rc = -1;
     }
+  }
+  for (int i = 0; rc == 0 && i < pl->nf; i++) {
+    if (pl->del[i])
+      continue; /* removals run once every write is in place */
+    if (stage_write(pl->full[i], pl->newc[i], pl->nlen[i], tmp[i],
+                    sizeof(tmp[i])) != 0) {
+      snprintf(err, sizeof(err), "error: cannot write %.200s: %s",
+               plan_target(pl, i), strerror(errno));
+      rc = -1;
+    }
+  }
+  if (rc != 0 && tmp) { /* drop the staged copies; nothing changed */
+    for (int i = 0; i < pl->nf; i++)
+      if (tmp[i][0])
+        remove(tmp[i]);
+  }
+  for (int i = 0; rc == 0 && i < pl->nf; i++) {
+    const char *target = plan_target(pl, i);
+    if (pl->del[i])
+      continue;
+    if (stage_commit(tmp[i], pl->full[i]) != 0) {
+      snprintf(err, sizeof(err), "error: cannot commit %.200s: %s", target,
+               strerror(errno));
+      rc = -1;
+      break;
+    }
+    cst_buf_printf(&out, "applied patch → %s (%d hunk%s)\n", target, pl->nh[i],
+                   pl->nh[i] == 1 ? "" : "s");
+    tool_append_diff(&out, target, pl->oldc[i], pl->olen[i], pl->newc[i],
+                     pl->nlen[i]);
+  }
+  for (int i = 0; rc == 0 && i < pl->nf; i++) {
+    if (!pl->del[i])
+      continue;
+    if (remove(pl->full[i]) != 0) {
+      snprintf(err, sizeof(err), "error: cannot delete %.200s: %s",
+               plan_target(pl, i), strerror(errno));
+      rc = -1;
+      break;
+    }
+    cst_buf_printf(&out, "deleted %s\n", plan_target(pl, i));
+  }
+  free(tmp);
+  if (rc != 0) {
+    /* Say what did land: an error must never hide a half-applied patch. */
+    cst_buf_t e = {0};
+    cst_buf_printf(&e, "%s\n", err);
+    if (out.len) {
+      cst_buf_puts(&e, "already applied:\n");
+      cst_buf_append(&e, out.buf, out.len);
+    }
+    cst_buf_free(&out);
+    plan_free(pl);
+    free(pl);
+    return tool_take_buf(r, &e, 1);
   }
   plan_free(pl);
   free(pl);
-  if (rc != 0) {
-    cst_buf_free(&out);
-    return tool_set_result(r, err, 1);
-  }
   return tool_take_buf(r, &out, 0);
 }
 
