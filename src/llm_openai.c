@@ -35,6 +35,14 @@ static int is_kimi_api(const char *base) {
          api_host_has(base, "api.kimi.com");
 }
 
+/* TokenHub (Tencent MaaS gateway) rejects reasoning_effort medium/high with
+ * an opaque HTTP 400 ("rejected by an internal MaaS component") while low
+ * works; its default (no field) also lets some models think unbounded until
+ * the stream dies. Downgrade to the only level the gateway accepts. */
+static int is_tokenhub_api(const char *base) {
+  return api_host_has(base, "tokenhub.tencentmaas.com");
+}
+
 static int is_kimi_k2(const char *model) {
   return model && strncmp(model, "kimi-k2", 7) == 0;
 }
@@ -475,8 +483,14 @@ char *cst_llm_build_body(const cst_llm_request_t *req) {
   cJSON_AddStringToObject(root, "model", req->model);
   const int kimi = is_kimi_api(req->api_base);
   const int kimi_k2 = kimi && is_kimi_k2(req->model);
-  if (req->reasoning_effort && req->reasoning_effort[0] && !kimi_k2)
-    cJSON_AddStringToObject(root, "reasoning_effort", req->reasoning_effort);
+  if (req->reasoning_effort && req->reasoning_effort[0] && !kimi_k2) {
+    if (is_tokenhub_api(req->api_base)) {
+      /* medium/high hit an immediate 400 (see is_tokenhub_api); low works. */
+      cJSON_AddStringToObject(root, "reasoning_effort", "low");
+    } else {
+      cJSON_AddStringToObject(root, "reasoning_effort", req->reasoning_effort);
+    }
+  }
   if (kimi_k2) {
     /* K2.6/K2.7 do not understand K3's top-level reasoning_effort. They
      * expose thinking as an object and require preserved reasoning to be
@@ -690,6 +704,7 @@ typedef struct {
   int in_reason;
   int emitted_any;
   int stopped;
+  int done; /* [DONE] or finish_reason seen: the stream closed cleanly */
   double t0;
   CURL *curl;
   int http_checked;
@@ -801,6 +816,7 @@ static void handle_tool_delta(sse_t *s, const cJSON *tc) {
 
 static void handle_payload(sse_t *s, const char *payload) {
   if (strncmp(payload, "[DONE]", 6) == 0) {
+    s->done = 1;
     if (s->in_reason) {
       emit_text(s, "</think>", 8);
       s->in_reason = 0;
@@ -897,6 +913,7 @@ static void handle_payload(sse_t *s, const char *payload) {
     }
     const cJSON *fr = cJSON_GetObjectItemCaseSensitive(ch, "finish_reason");
     if (cJSON_IsString(fr) && fr->valuestring[0]) {
+      s->done = 1;
       if (s->st)
         snprintf(s->st->finish_reason, sizeof(s->st->finish_reason), "%s",
                  fr->valuestring);
@@ -989,6 +1006,7 @@ static void sse_reset(sse_t *s) {
   s->last_index = -1;
   s->in_reason = 0;
   s->emitted_any = 0;
+  s->done = 0;
   s->stopped = 0;
   s->http_checked = 0;
   s->error_body = 0;
@@ -1185,8 +1203,11 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &s);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
+    /* Stall guard: some gateways (TokenHub) let a reasoning stream slow to a
+     * crawl or die mid-run without closing the connection. 1 byte per 60s is
+     * far below any live token stream yet bounds a dead one to a minute. */
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 300L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xferinfo_cb);
@@ -1217,6 +1238,24 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
       sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
       continue;
     }
+    /* Truncated stream: the gateway (TokenHub does this on long reasoning
+     * runs) closed the connection mid-run -- bytes arrived, no [DONE] and no
+     * finish_reason, so the turn would silently hang forever. Treat a clean
+     * transport end without a completion marker like a network error and
+     * retry. Nothing is emitted on the dead attempt: the caller sees the
+     * retry, not a half answer, because emitted deltas from the aborted run
+     * have already flowed to the UI -- only attempt 0 can hit this branch
+     * cleanly, so surface what happened through the status hook. */
+    if (rc == CURLE_OK && http < 400 && !s.done && !s.stopped &&
+        attempt < LLM_MAX_RETRIES && !flag_set(req->cancel_flag)) {
+      st->retries++;
+      st->error[0] = 0;
+      snprintf(st->error, sizeof(st->error),
+               "stream cut off before completion (attempt %d/%d)", attempt + 1,
+               LLM_MAX_RETRIES + 1);
+      sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
+      continue;
+    }
     if (rc != CURLE_OK) {
       snprintf(err, err_sz, "curl: %s", curl_easy_strerror(rc));
       ret = -1;
@@ -1238,6 +1277,12 @@ finish:
       s.in_reason = 0;
     }
     slots_emit_all(&s, -1);
+    if (ret == 0 && !s.done && !s.stopped &&
+        strncmp(st->error, "stream cut off", 14) == 0) {
+      /* every retry truncated: fail loudly instead of a silent half answer */
+      snprintf(err, err_sz, "api: %s", st->error);
+      ret = -1;
+    }
     if (st->error[0] && !s.emitted_any) {
       snprintf(err, err_sz, "api: %s", st->error);
       ret = -1;
