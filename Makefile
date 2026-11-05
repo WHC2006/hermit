@@ -124,6 +124,7 @@ CORE_SRC = \
 	src/tools/agent_tools.c \
 	src/tools/web.c \
 	src/tools/session_tools.c \
+	src/tools/refactor.c \
 	src/tools/diff.c \
 	src/undo.c \
 	src/permissions.c \
@@ -169,6 +170,7 @@ TESTS = \
 	tests/test_diff \
 	tests/test_tools_fs \
 	tests/test_tools_ext \
+	tests/test_refactor \
 	tests/test_registry \
 	tests/test_tool_meta \
 	tests/test_embed \

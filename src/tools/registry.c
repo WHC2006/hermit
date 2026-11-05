@@ -161,6 +161,50 @@ static const cst_tool_def_t TOOLS[] = {
      NULL,
      {{"from", S, 1, "existing file"}, {"to", S, 1, "new path"}},
      CST_TP_WRITE, 0, cst_tool_move_file, cst_preview_move_file, NO_DYN, NO_META},
+    {"find_refs",
+     "Find every reference to a symbol (class, function, field, macro) across "
+     "the workspace, grouped by file with `N|` lines and a definition/use "
+     "split; hits inside strings and comments are counted separately. Use it "
+     "before renaming or moving anything, and after the change to prove no "
+     "stale name is left.",
+     NULL,
+     {{"symbol", S, 1, "identifier to find"},
+      {"path", S, 0, "subdirectory to scan (default: workspace root)"},
+      {"include", S, 0, "comma list of globs, e.g. src/*.c,*.h"},
+      {"exclude", S, 0, "comma list of globs to skip"},
+      {"word", B, 0, "whole-word match (default true)"},
+      {"ignore_case", B, 0, "case-insensitive"},
+      {"code_only", B, 0, "ignore hits inside strings and comments"}},
+     CST_TP_READ, 0, cst_tool_find_refs, NULL, NO_DYN, NO_META},
+    {"rename_symbol",
+     "Rename a symbol across the workspace in one call: a dry run by default "
+     "that lists every hit, then `apply=true` rewrites the files (each one "
+     "snapshotted, so /undo reverts the whole rename). Whole-word by default, "
+     "so `Class` never matches `ClassName`; `code_only=true` leaves strings "
+     "and comments alone. Prefer this over a dozen edit_file calls.",
+     "Rename a symbol across the workspace (dry run unless apply is true).",
+     {{"symbol", S, 1, "current name"},
+      {"new", S, 1, "new name"},
+      {"path", S, 0, "subdirectory to scan"},
+      {"include", S, 0, "comma list of globs to rewrite"},
+      {"exclude", S, 0, "comma list of globs to skip"},
+      {"apply", B, 0, "write the change (default false = dry run)"},
+      {"word", B, 0, "whole-word match (default true)"},
+      {"ignore_case", B, 0, "case-insensitive"},
+      {"code_only", B, 0, "leave hits in strings and comments alone"}},
+     CST_TP_WRITE, 0, cst_tool_rename_symbol, cst_preview_rename_symbol,
+     NO_DYN, NO_META},
+    {"syntax_check",
+     "Parse-check files with the language's own front end — cc "
+     "-fsyntax-only, python ast.parse, node --check, gofmt -e, rustc "
+     "--emit=metadata, javac, ruby -c, bash -n, php -l, json.load — and fall "
+     "back to a bracket/quote balance check when nothing is installed. Run it "
+     "after a bulk edit instead of trusting the text you just wrote.",
+     "Parse-check source files after a bulk edit (compiler/AST level when the "
+     "toolchain is present).",
+     {{"path", S, 0, "file or directory (default: workspace root)"},
+      {"include", S, 0, "comma list of globs"}},
+     CST_TP_READ, 0, cst_tool_syntax_check, NULL, NO_DYN, NO_META},
     {"todo_write",
      "Replace your task list for work with 3+ steps; keep exactly one item "
      "in progress. One item per line: `[ ] todo`, `[~] in progress`, `[x] "

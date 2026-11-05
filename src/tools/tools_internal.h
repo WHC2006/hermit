@@ -42,6 +42,15 @@ int cst_tool_delete_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                          cst_tool_result_t *r);
 int cst_tool_move_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                        cst_tool_result_t *r);
+/* Whole-project refactoring: symbol references, bulk rename, parse check. */
+int cst_tool_find_refs(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                       cst_tool_result_t *r);
+int cst_tool_rename_symbol(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                           cst_tool_result_t *r);
+int cst_preview_rename_symbol(const cst_tool_ctx_t *ctx,
+                              const ctl_tool_call_t *c, char **out);
+int cst_tool_syntax_check(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                          cst_tool_result_t *r);
 int cst_tool_todo_write(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                         cst_tool_result_t *r);
 int cst_tool_parliament_note(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,

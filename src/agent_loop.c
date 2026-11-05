@@ -317,6 +317,36 @@ static const char DEF_INTRO_GENERAL[] =
     "tools over describing the next step; do not stop at a plan unless asked. "
     "Skip filler like \"I'll start by looking\" — call a tool immediately.\n\n";
 
+/* Refactor loop: find the blast radius, change it in one call, prove it. */
+static void put_refactor(cst_buf_t *b, const cst_agent_config_t *cfg) {
+  if (!tool_on(cfg, "find_refs") && !tool_on(cfg, "rename_symbol") &&
+      !tool_on(cfg, "syntax_check"))
+    return;
+  cst_buf_puts(b, "\nRefactoring:\n");
+  if (tool_on(cfg, "find_refs") && tool_on(cfg, "rename_symbol"))
+    cst_buf_puts(b, "- Renaming or moving a symbol: find_refs for the blast "
+                    "radius, then rename_symbol with apply=true — its dry run "
+                    "is the reference list, and it beats a dozen edit_file "
+                    "calls. Rename one symbol per step.\n");
+  if (tool_on(cfg, "find_refs"))
+    cst_buf_puts(b, "- Read the definition before you touch a shared name, and "
+                    "decide deliberately about hits inside strings: config "
+                    "keys, JSON fields, DB columns, CLI flags and log formats "
+                    "carry the old name too (rewrite with code_only=false, or "
+                    "leave them and say why with code_only=true).\n");
+  if (tool_on(cfg, "syntax_check"))
+    cst_buf_puts(b, "- After any bulk edit run syntax_check on the touched "
+                    "files, then the project's own build/tests via run_shell: a "
+                    "green parse is not a green build.\n");
+  if (tool_on(cfg, "find_refs"))
+    cst_buf_puts(b, "- Prove it: find_refs on the old name again and expect "
+                    "zero code hits. Generated, vendored or migrated code you "
+                    "skipped on purpose must be named in your summary.\n");
+  if (tool_on(cfg, "move_file") && tool_on(cfg, "find_refs"))
+    cst_buf_puts(b, "- move_file does not fix imports: after moving a file, "
+                    "find_refs the old path and repair the includes by hand.\n");
+}
+
 static void put_tool_use(cst_buf_t *b, const cst_agent_config_t *cfg) {
   cst_buf_puts(b, "\nTool use:\n");
   if (tool_on(cfg, "run_shell") &&
@@ -530,6 +560,7 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
       free(tools);
     }
     put_workflow(&b, cfg);
+    put_refactor(&b, cfg);
     put_tool_use(&b, cfg);
     put_safety(&b, cfg);
   }
@@ -992,6 +1023,10 @@ static void emit_call_metrics(turn_t *t, const pcall_t *pc) {
 }
 
 static void undo_snapshot(cst_agent_t *a, const ctl_tool_call_t *c) {
+  /* rename_symbol snapshots every file it rewrites (its `path` is a scope,
+   * not a file); snapshotting a directory would make /undo try to delete it. */
+  if (!strcmp(c->name, "rename_symbol"))
+    return;
   char paths[CST_TOOL_MAX_TARGETS][1024];
   int n = cst_tool_targets(c, paths, CST_TOOL_MAX_TARGETS);
   if (n <= 0)
