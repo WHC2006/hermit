@@ -703,21 +703,46 @@ static void block_set_title(block_t *b, const char *t) {
   b->title = xstrdup(t ? t : "");
 }
 
+/* Visual column the body ends at, so an appended chunk keeps tab stops in
+ * step with what is already on screen. */
+static int tail_col(const char *s) {
+  if (!s)
+    return 0;
+  const char *nl = strrchr(s, '\n');
+  const char *t = nl ? nl + 1 : s;
+  return utf8_cols(t, strlen(t));
+}
+
+/* Bodies carry tabs and CRs from tool output; flatten them once here so
+ * wrapping, drawing and mouse selection all agree on the columns. */
 static void block_set_body(block_t *b, const char *s, size_t n) {
+  char *flat = NULL;
+  if (n && cst_tabs_to_spaces_from(s, n, 0, &flat) != 0)
+    flat = NULL;
   free(b->body);
-  b->body = n ? xstrndup(s, n) : xstrdup("");
+  b->body = flat ? flat : (n ? xstrndup(s, n) : xstrdup(""));
 }
 
 static void block_append_body(block_t *b, const char *s, size_t n) {
   if (!s || !n)
     return;
+  char *flat = NULL;
+  if (cst_tabs_to_spaces_from(s, n, tail_col(b->body), &flat) != 0)
+    flat = NULL;
+  const char *src = flat ? flat : s;
+  size_t add = flat ? strlen(flat) : n;
   size_t old = b->body ? strlen(b->body) : 0;
-  char *nb = realloc(b->body, old + n + 1);
-  if (!nb)
-    return;
-  memcpy(nb + old, s, n);
-  nb[old + n] = 0;
-  b->body = nb;
+  char *nb = add ? realloc(b->body, old + add + 1) : b->body;
+  if (add) {
+    if (!nb) {
+      free(flat);
+      return;
+    }
+    memcpy(nb + old, src, add);
+    nb[old + add] = 0;
+    b->body = nb;
+  }
+  free(flat);
 }
 
 /* Markdown → ANSI via Sashidown. */
@@ -1540,11 +1565,23 @@ static int put_wc(WINDOW *win, int y, int col, wchar_t wc, int attrs) {
   short pair = (short)PAIR_NUMBER(attrs);
   attr_t a = (attr_t)(attrs & ~(attr_t)A_COLOR);
   if (setcchar(&cc, wstr, a, pair, NULL) == ERR) {
-    if (wc < 128)
+    if (wc < 128) {
       mvwaddch(win, y, col, (chtype)wc | (chtype)attrs);
-    else
-      mvwaddstr(win, y, col, "?");
-    return 1;
+    } else {
+      /* ncurses refuses wide characters outside a UTF-8 locale. The terminal
+       * is usually UTF-8 anyway, so write the bytes instead of "?": the text
+       * stays readable and the column math still matches the width table. */
+      char mb[4];
+      int k = os_utf8_encode((unsigned long)wc, mb);
+      if (k > 0) {
+        wattron(win, (attr_t)attrs);
+        mvwaddnstr(win, y, col, mb, k);
+        wattroff(win, (attr_t)attrs);
+      } else {
+        mvwaddstr(win, y, col, "?");
+      }
+    }
+    return utf8_width(wc);
   }
   mvwadd_wch(win, y, col, &cc);
   return utf8_width(wc);
@@ -2167,7 +2204,9 @@ static int draw_ansi_at(WINDOW *win, int y, int x0, int maxw, const char *s,
     size_t eaten;
     utf8_decode(s + i, n - i, &wc, &eaten);
     wc = ascii_glyph(wc);
-    int cw = utf8_width(wc);
+    /* A tab is one column to wcwidth() but advances to the next tab stop in
+     * the terminal, so draw the spaces ourselves. */
+    int cw = wc == L'\t' ? 8 - (col % 8) : utf8_width(wc);
     if (col + cw > maxw)
       break;
     int attrs = sty.attrs;
@@ -2175,7 +2214,12 @@ static int draw_ansi_at(WINDOW *win, int y, int x0, int maxw, const char *s,
       attrs |= COLOR_PAIR(sty.pair);
     else if (base_pair && HAS_COLOR())
       attrs |= COLOR_PAIR(base_pair);
-    put_wc(win, y, x0 + col, wc, attrs);
+    if (wc == L'\t') {
+      for (int k = 0; k < cw; k++)
+        put_wc(win, y, x0 + col + k, L' ', attrs);
+    } else {
+      put_wc(win, y, x0 + col, wc, attrs);
+    }
     col += cw;
     i += eaten;
   }

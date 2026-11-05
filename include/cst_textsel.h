@@ -14,6 +14,14 @@ int cst_utf8_width(wchar_t wc);
 /* Length of the escape sequence at s (CSI or two-byte ESC), 0 if none. */
 size_t cst_ansi_skip(const char *s, size_t n);
 
+/* Rewrites '\t' as spaces up to the next 8-column stop, starting at column
+ * `col` (an appending stream continues the last line), and drops '\r'. Tabs
+ * are one column wide to wcwidth() but the terminal jumps to a tab stop, so
+ * anything measured after one drifts right and overruns its panel.
+ * On success *out holds a malloc'd NUL-terminated copy (NULL when there is
+ * nothing to copy); the caller owns it. Returns 0 or -1. */
+int cst_tabs_to_spaces_from(const char *s, size_t n, int col, char **out);
+
 typedef struct {
   char *s; /* NUL-terminated once anything was appended */
   size_t n, cap;

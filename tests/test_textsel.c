@@ -62,6 +62,33 @@ static void test_words(void) {
   CHECK(c1 == 3 && c2 == 6);
 }
 
+static void test_tabs(void) {
+  char *p = NULL;
+  /* "a" is at column 0, so the tab lands on column 8: 7 spaces. */
+  CHECK(cst_tabs_to_spaces_from("a\tb", 3, 0, &p) == 0);
+  CHECK(p && strcmp(p, "a       b") == 0);
+  free(p);
+  p = NULL;
+  /* Starting mid-line: column 3 means the tab only advances 5 columns. */
+  CHECK(cst_tabs_to_spaces_from("\tx", 2, 3, &p) == 0);
+  CHECK(p && strcmp(p, "     x") == 0);
+  free(p);
+  p = NULL;
+  /* A newline resets the column, CR is dropped, escapes are not columns. */
+  CHECK(cst_tabs_to_spaces_from("ab\r\n\tx", 6, 5, &p) == 0);
+  CHECK(p && strcmp(p, "ab\n        x") == 0);
+  free(p);
+  p = NULL;
+  CHECK(cst_tabs_to_spaces_from("\033[31m\tx", 7, 0, &p) == 0);
+  CHECK(p && strcmp(p, "\033[31m        x") == 0);
+  free(p);
+  p = NULL;
+  CHECK(cst_tabs_to_spaces_from("", 0, 0, &p) == 0 && p == NULL);
+  CHECK(cst_tabs_to_spaces_from("plain", 5, 0, &p) == 0);
+  CHECK(p && strcmp(p, "plain") == 0);
+  free(p);
+}
+
 static void test_wide(void) {
   /* 中文 occupies columns 0-1 and 2-3 */
   const char *s = "中文 ok";
@@ -98,15 +125,37 @@ static void test_join(void) {
   CHECK(b.s == NULL && b.n == 0);
 }
 
+/* Outside a UTF-8 locale libc answers -1 for every non-ASCII character; the
+ * East-Asian table has to take over, or 中 is measured one column wide and the
+ * line overruns the panel. */
+static void test_c_locale_width(void) {
+  char saved[64];
+  const char *cur = setlocale(LC_CTYPE, NULL);
+  snprintf(saved, sizeof(saved), "%s", cur ? cur : "");
+  if (!setlocale(LC_CTYPE, "C")) {
+    printf("test_textsel: no C locale, width fallback skipped\n");
+    return;
+  }
+  CHECK(cst_wcwidth(L'\u4E2D') == 2);  /* 中 */
+  CHECK(cst_wcwidth(L'\uAC00') == 2);  /* 가 */
+  CHECK(cst_wcwidth(L'\u2503') == 1);  /* ┃ stays narrow */
+  CHECK(cst_wcwidth(L'A') == 1);
+  CHECK(cst_utf8_width(L'\u4E2D') == 2);
+  if (saved[0])
+    setlocale(LC_CTYPE, saved);
+}
+
 int main(void) {
   test_ascii();
   test_ansi();
   test_words();
+  test_tabs();
   if (setlocale(LC_CTYPE, "C.UTF-8") || setlocale(LC_CTYPE, "en_US.UTF-8"))
     test_wide();
   else
     printf("test_textsel: no UTF-8 locale, wide-character checks skipped\n");
   test_join();
+  test_c_locale_width();
   printf("test_textsel: ok\n");
   return 0;
 }

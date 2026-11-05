@@ -29,24 +29,30 @@ int cst_utf8_decode(const char *s, size_t avail, wchar_t *wc, size_t *eaten) {
   return 0;
 }
 
+/* East-Asian wide / fullwidth blocks. Also the fallback when libc cannot
+ * answer: outside a UTF-8 locale wcwidth() returns -1 for every non-ASCII
+ * character, and calling 中 one column wide lets the line overrun its panel. */
+static int wide_cell(unsigned long c) {
+  return c >= 0x1100 &&
+         (c <= 0x115f || c == 0x2329 || c == 0x232a ||
+          (c >= 0x2e80 && c <= 0xa4cf && c != 0x303f) ||
+          (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
+          (c >= 0xfe10 && c <= 0xfe19) || (c >= 0xfe30 && c <= 0xfe6f) ||
+          (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) ||
+          (c >= 0x20000 && c <= 0x2fffd) || (c >= 0x30000 && c <= 0x3fffd));
+}
+
 int cst_wcwidth(wchar_t wc) {
-#ifdef _WIN32
   unsigned long c = (unsigned long)wc;
   if (c == 0)
     return 0;
   if (c < 32 || (c >= 0x7f && c < 0xa0))
     return -1;
-  if (c >= 0x1100 &&
-      (c <= 0x115f || c == 0x2329 || c == 0x232a ||
-       (c >= 0x2e80 && c <= 0xa4cf && c != 0x303f) ||
-       (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
-       (c >= 0xfe10 && c <= 0xfe19) || (c >= 0xfe30 && c <= 0xfe6f) ||
-       (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) ||
-       (c >= 0x20000 && c <= 0x2fffd) || (c >= 0x30000 && c <= 0x3fffd)))
-    return 2;
-  return 1;
+#ifdef _WIN32
+  return wide_cell(c) ? 2 : 1;
 #else
-  return wcwidth(wc);
+  int w = wcwidth(wc);
+  return w >= 0 ? w : (wide_cell(c) ? 2 : 1);
 #endif
 }
 
@@ -55,6 +61,80 @@ int cst_utf8_width(wchar_t wc) {
   if (w < 0)
     return 1;
   return w;
+}
+
+/* Appends to a buffer, doubling capacity. */
+static int tb_grow(char **b, size_t *cap, size_t need) {
+  if (need + 1 <= *cap)
+    return 1;
+  size_t nc = *cap ? *cap : 32;
+  while (nc < need + 1)
+    nc *= 2;
+  char *nb = realloc(*b, nc);
+  if (!nb)
+    return 0;
+  *b = nb;
+  *cap = nc;
+  return 1;
+}
+
+int cst_tabs_to_spaces_from(const char *s, size_t n, int col, char **out) {
+  if (!out)
+    return -1;
+  *out = NULL;
+  if (!s || !n)
+    return 0;
+  size_t cap = n + 8, o = 0;
+  char *b = malloc(cap);
+  if (!b)
+    return -1;
+  int c = col > 0 ? col : 0;
+  for (size_t i = 0; i < n;) {
+    unsigned char ch = (unsigned char)s[i];
+    if (ch == '\r') {
+      i++;
+      continue;
+    }
+    if (ch == '\t') {
+      int adv = 8 - (c % 8);
+      if (!tb_grow(&b, &cap, o + (size_t)adv)) {
+        free(b);
+        return -1;
+      }
+      memset(b + o, ' ', (size_t)adv);
+      o += (size_t)adv;
+      c += adv;
+      i++;
+      continue;
+    }
+    size_t copy = 1;
+    if (ch == 0x1b) {
+      size_t esc = cst_ansi_skip(s + i, n - i);
+      if (esc)
+        copy = esc; /* copied verbatim; escapes occupy no column */
+      else
+        c++;
+    } else {
+      wchar_t wc;
+      size_t eaten = 1;
+      if (cst_utf8_decode(s + i, n - i, &wc, &eaten) == 0 && eaten) {
+        copy = eaten;
+        c = wc == L'\n' ? 0 : c + cst_utf8_width(wc);
+      } else {
+        c++; /* invalid byte: copied as-is, one column */
+      }
+    }
+    if (!tb_grow(&b, &cap, o + copy)) {
+      free(b);
+      return -1;
+    }
+    memcpy(b + o, s + i, copy);
+    o += copy;
+    i += copy;
+  }
+  b[o] = 0;
+  *out = b;
+  return 0;
 }
 
 size_t cst_ansi_skip(const char *s, size_t n) {
