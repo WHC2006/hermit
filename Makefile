@@ -130,6 +130,7 @@ CORE_SRC = \
 	src/permissions.c \
 	src/settings.c \
 	src/llm_openai.c \
+	src/llm_retry.c \
 	src/agent_loop.c \
 	src/agent_store.c \
 	src/json_baseline.c \
@@ -158,6 +159,7 @@ TESTS = \
 	tests/test_replay_real \
 	tests/test_mm_tool \
 	tests/test_llm_body \
+	tests/test_llm_retry \
 	tests/test_prefix_stable \
 	tests/test_sse_decode \
 	tests/test_apply_patch \

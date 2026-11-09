@@ -144,6 +144,7 @@ set(CST_CORE_SOURCES
   src/permissions.c
   src/settings.c
   src/llm_openai.c
+  src/llm_retry.c
   src/agent_loop.c
   src/agent_store.c
   src/json_baseline.c
@@ -388,7 +389,7 @@ foreach(t ${_CST_SMALL_TESTS})
 endforeach()
 
 # Tests that link the whole core (no TUI).
-set(_CST_CORE_TESTS test_llm_body test_prefix_stable test_sse_decode
+set(_CST_CORE_TESTS test_llm_body test_llm_retry test_prefix_stable test_sse_decode
     test_apply_patch test_session_roundtrip test_store test_attach
     test_artifacts
     test_shell test_diff test_tools_fs test_tools_ext test_refactor

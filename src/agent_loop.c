@@ -860,6 +860,26 @@ static void hook_status(const turn_t *t, const char *msg) {
     t->hooks->on_status(msg, t->hooks->userdata);
 }
 
+/* Provider pacing, surfaced the same way a step is: without this the UI just
+ * goes quiet for a minute with no explanation. */
+static void on_llm_wait(const char *reason, long wait_ms, void *ud) {
+  turn_t *t = ud;
+  char msg[160];
+  if (reason && strcmp(reason, "429") == 0)
+    snprintf(msg, sizeof(msg),
+             "rate limited by the provider — waiting %.0fs before retrying",
+             wait_ms / 1000.0);
+  else if (reason && strcmp(reason, "adaptive") == 0)
+    snprintf(msg, sizeof(msg),
+             "pacing below the limit the provider taught us — waiting %.0fs",
+             wait_ms / 1000.0);
+  else
+    snprintf(msg, sizeof(msg),
+             "pacing below the per-minute token limit — waiting %.0fs",
+             wait_ms / 1000.0);
+  hook_status(t, msg);
+}
+
 static double ms2(double v) {
   return v < 0 ? v : (double)(long long)(v * 100.0 + 0.5) / 100.0;
 }
@@ -3322,6 +3342,8 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
     req.on_delta = on_delta;
     req.userdata = &t;
     req.stop_flag = &t.stop;
+    req.on_wait = on_llm_wait;
+    req.on_wait_ud = &t;
     req.stats = &st;
     if (cst_protocol_is_native(proto)) {
       req.on_native_tool = on_native_tool;

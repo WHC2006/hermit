@@ -8,6 +8,7 @@
 #include "cst_util.h"
 #include "os_compat.h"
 #include "cst_hermit_glyph.h"
+#include "cst_llm_retry.h"
 
 #include <ctype.h>
 #include <curl/curl.h>
@@ -711,7 +712,81 @@ typedef struct {
   int error_body;
   cst_buf_t errbody;
   FILE *rec;
+  long retry_after_ms; /* Retry-After of the last 429, 0 if none */
+  long last_tokens;    /* usage of the last finished attempt (TPM pacing) */
 } sse_t;
+
+/* --- rate-limit telemetry ------------------------------------------------ */
+
+/* The sliding window is process-wide: workers, sub-agents and the main turn
+ * all spend the same key's per-minute budget, so counting per call would just
+ * let three of them trip the limit together. */
+static cst_tpm_t g_tpm;
+static int g_tpm_ready;
+/* Pacing the provider taught us with its own 429s; inert until one arrives. */
+static cst_adapt_t g_adapt;
+
+static void tpm_touch(void) {
+  if (!g_tpm_ready) {
+    cst_tpm_init(&g_tpm, cst_tpm_budget_from_env());
+    cst_adapt_init(&g_adapt);
+    g_tpm_ready = 1;
+  }
+}
+
+/* Defined further down; the pacing helpers need them earlier. */
+static int flag_set(volatile int *f);
+static void sleep_ms_cancellable(int ms, volatile int *cancel);
+
+/* Wait out a rate limit without ever ignoring cancel: the loop checks the
+ * flag between slices so Esc stops the wait immediately. */
+static void rate_limit_sleep(long ms, const cst_llm_request_t *req,
+                            const char *reason) {
+  if (ms <= 0)
+    return;
+  if (req->on_wait)
+    req->on_wait(reason, ms, req->on_wait_ud);
+  while (ms > 0 && !flag_set(req->cancel_flag) &&
+         !flag_set(req->stop_flag)) {
+    long slice = ms > 250 ? 250 : ms;
+    sleep_ms_cancellable((int)slice, req->cancel_flag);
+    ms -= slice;
+  }
+}
+
+/* Room for `want` tokens under the budget the user set (HERMIT_TPM) or, once
+ * the gateway has refused us, under the ceiling it taught us. Never paces
+ * before a 429: an unrefused limit is unknown, not zero. */
+static void pace_before_request(long want, const cst_llm_request_t *req) {
+  tpm_touch();
+  double now = os_now_ms();
+  long tpm_wait =
+      g_tpm.budget > 0 ? cst_tpm_wait_ms(&g_tpm, want, now) : 0;
+  long adapt_wait = cst_adapt_wait_ms(&g_adapt, want, now);
+  if (adapt_wait > tpm_wait)
+    rate_limit_sleep(adapt_wait, req, "adaptive");
+  else if (tpm_wait > 0)
+    rate_limit_sleep(tpm_wait, req, "tpm");
+}
+
+/* Header capture: `Retry-After` on a 429, and nothing else. */
+static size_t header_cb(char *buf, size_t size, size_t nmemb, void *ud) {
+  sse_t *s = ud;
+  size_t n = size * nmemb;
+  if (n > 14 && strncasecmp(buf, "Retry-After:", 12) == 0) {
+    char v[128];
+    size_t k = 12;
+    while (k < n && (buf[k] == ' ' || buf[k] == '\t'))
+      k++;
+    size_t e = k;
+    while (e < n && buf[e] != '\r' && buf[e] != '\n' && e - k < sizeof(v) - 1)
+      e++;
+    memcpy(v, buf + k, e - k);
+    v[e - k] = 0;
+    s->retry_after_ms = cst_retry_after_ms(v);
+  }
+  return n;
+}
 
 static void emit_text(sse_t *s, const char *t, size_t n) {
   if (n && s->req->on_delta) {
@@ -879,6 +954,10 @@ static void handle_payload(sse_t *s, const char *payload) {
                s->st->cache_write_tokens;
       s->st->cache_miss_tokens = m > 0 ? m : 0;
     }
+    /* Remembered for the TPM window: the next request has to fit beside it. */
+    s->last_tokens = s->st->prompt_tokens + s->st->completion_tokens;
+    if (s->last_tokens <= 0)
+      s->last_tokens = s->st->prompt_tokens;
   }
   const cJSON *choices = cJSON_GetObjectItemCaseSensitive(root, "choices");
   const cJSON *ch = cJSON_IsArray(choices) ? cJSON_GetArrayItem(choices, 0)
@@ -1010,6 +1089,8 @@ static void sse_reset(sse_t *s) {
   s->stopped = 0;
   s->http_checked = 0;
   s->error_body = 0;
+  s->retry_after_ms = 0;
+  s->last_tokens = 0;
 }
 
 /* --- record / replay ----------------------------------------------------- */
@@ -1177,9 +1258,21 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
     hdrs = curl_slist_append(hdrs, auth);
   }
 
+  /* Budget for the request we are about to send, before it is sent: the
+   * provider's per-minute cap counts prompt + completion, so pacing has to
+   * happen on the way in, not after a rejection. */
+  const int retry_429_max = cst_retry_429_default();
+  const long body_tokens = body ? (long)(strlen(body) / 4) : 0;
+  int n429 = 0;
   for (int attempt = 0;; attempt++) {
     if (req->request_gate && !req->request_gate(req->request_gate_ud)) {
       snprintf(err, err_sz, "budget: worker request budget exhausted");
+      ret = -1;
+      break;
+    }
+    pace_before_request(body_tokens, req);
+    if (flag_set(req->cancel_flag)) {
+      snprintf(err, err_sz, "cancelled");
       ret = -1;
       break;
     }
@@ -1202,6 +1295,8 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &s);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &s);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
     /* Stall guard: some gateways (TokenHub) let a reasoning stream slow to a
      * crawl or die mid-run without closing the connection. 1 byte per 60s is
@@ -1219,6 +1314,23 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
     st->http_status = http;
     curl_easy_cleanup(curl);
     s.curl = NULL;
+    /* Count what this attempt spent, whatever its outcome: the TPM window is
+     * about tokens on the wire, and a rejected request still spent them. */
+    {
+      long spent = st->prompt_tokens + st->completion_tokens;
+      if (spent <= 0 && s.last_tokens > 0)
+        spent = s.last_tokens;
+      double now = os_now_ms();
+      if (spent > 0)
+        cst_tpm_record(&g_tpm, spent, now);
+      /* The adaptive window holds refused traffic and answered traffic
+       * separately: folding a 429 in as if it had been accepted would teach
+       * a ceiling the gateway never granted. */
+      if (http == 429)
+        cst_adapt_on_429(&g_adapt, now);
+      else if (http >= 200 && http < 300)
+        cst_adapt_request(&g_adapt, spent, now);
+    }
     if (s.rec) {
       fclose(s.rec);
       s.rec = NULL;
@@ -1232,6 +1344,39 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
       snprintf(err, err_sz, "cancelled");
       ret = -1;
       break;
+    }
+    /* 429 is its own case: the request was refused for spending the
+     * per-minute token budget, not because anything broke. Retrying it after
+     * one second (the old behaviour) spends the same budget again and fails
+     * the turn, so wait out Retry-After -- or a long exponential backoff when
+     * the gateway sends none -- with a budget of its own. */
+    if (http == 429 && !s.emitted_any && n429 < retry_429_max &&
+        !flag_set(req->cancel_flag)) {
+      /* The ceiling was already learned from the accepted traffic above;
+       * wait for room inside it -- a retry into the same saturated minute is
+       * refused again and only spends the budget a second time. */
+      long wait = cst_retry_backoff_ms(n429, s.retry_after_ms,
+                                       (unsigned)(os_now_ms()) % 1000u);
+      long pace = cst_adapt_wait_ms(&g_adapt, body_tokens, os_now_ms());
+      if (pace > wait)
+        wait = pace;
+      n429++;
+      st->retries++;
+      {
+        long lrpm = 0, ltpm = 0;
+        cst_adapt_limits(&g_adapt, &lrpm, &ltpm);
+        char learned[64] = "";
+        if (lrpm > 0 || ltpm > 0)
+          snprintf(learned, sizeof(learned), ", learned %ld rpm/%ldK tpm",
+                   lrpm, ltpm / 1000);
+        snprintf(st->error, sizeof(st->error),
+                 "rate limited (429)%s — waiting %.1fs before retry %d/%d",
+                 learned, wait / 1000.0, n429, retry_429_max);
+      }
+      rate_limit_sleep(wait, req, "429");
+      if (flag_set(req->cancel_flag) || flag_set(req->stop_flag))
+        break;
+      continue;
     }
     if (!s.emitted_any && attempt < LLM_MAX_RETRIES && retryable(rc, http)) {
       st->retries++;
@@ -1262,6 +1407,18 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
     } else if (http >= 400) {
       format_http_error(&s, http, err, err_sz);
       ret = -1;
+      /* A 429 that outlived every retry is not a generic HTTP failure: say
+       * what it was, how long we waited, and what to change. */
+      if (http == 429 && n429 > 0) {
+        char detail[256];
+        snprintf(detail, sizeof(detail), "%s", err);
+        snprintf(err, err_sz,
+                 "%s — still rate limited after %d retries (~%lds). Lower "
+                 "HERMIT_TPM to pace below the provider limit, or raise the "
+                 "provider quota. Shortening the session (/compact) also cuts "
+                 "the tokens each step spends.",
+                 detail, n429, (long)cst_retry_429_total_s(n429));
+      }
     }
     break;
   }

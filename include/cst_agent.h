@@ -319,6 +319,11 @@ typedef struct {
   const char *session_path; /* where stored images live; NULL = none */
   volatile int *cancel_flag; /* non-zero → abort (error "cancelled") */
   volatile int *stop_flag;   /* non-zero → stop reading, not an error */
+  /* Fired before the client waits out a rate limit or a paced request, so a
+   * front end can say why nothing is streaming. reason is "429" (the provider
+   * rejected the call) or "tpm" (the local per-minute budget is spent). */
+  void (*on_wait)(const char *reason, long wait_ms, void *ud);
+  void *on_wait_ud;
   cst_llm_stats_t *stats;    /* optional */
 } cst_llm_request_t;
 
