@@ -63,7 +63,7 @@ make install PREFIX=$HOME/.local   # 同上，显式指定前缀（等价于 ins
 
 外置客户端契约：hooks（`cst_agent_hooks_t`）与 [`docs/webui.md`](docs/webui.md) / [`docs/webui-schema.md`](docs/webui-schema.md)。归档 GUI：[`archive/desktop-tauri`](archive/desktop-tauri/)、[`archive/qt-app`](archive/qt-app/)、[`archive/web-spa`](archive/web-spa/)。
 
-TUI 走 OpenCode 风文本界面：首页 3 行大字标 `HERMIT`（`HERMIT_LOGO=text` 退回单行字标），会话页顶栏 + 消息流 + 侧栏 + 底部输入框。环境变量 **`HERMIT_*` 优先，`CST_*` 仍接受**。
+TUI 走 OpenCode 风文本界面：首页 `HERMIT` 单行字标（`HERMIT_LOGO=block` 切 3 行大字标），会话页顶栏 + 消息流 + 侧栏 + 底部输入框，侧栏与主面板用两块背景色直接相邻。环境变量 **`HERMIT_*` 优先，`CST_*` 仍接受**。
 
 ---
 
@@ -76,7 +76,7 @@ hermit --web --web-dev archive/web-spa   # archived full SPA
 hermit --headless --prompt '…'
 ```
 
-首页品牌 **HERMIT** 大字标 + 居中输入框；色板：brand `#277F94`、crab `#F68042`、eye `#9957AD`。
+首页品牌 **HERMIT** 单行字标 + 居中输入框；色板：brand `#277F94`、crab `#F68042`、eye `#9957AD`。
 
 更多：Provider / 工具 / 议会 / 引擎 API 见 [docs/](docs/)。
 

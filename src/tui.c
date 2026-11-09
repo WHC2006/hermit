@@ -2847,12 +2847,11 @@ static void draw_home(tui_t *t) {
   int brand_y = box_top - 2;
   if (brand_y < 0)
     brand_y = 0;
-  /* OpenCode-style block wordmark by default; HERMIT_LOGO=text opts out. */
-  int want_block = 1;
+  /* Single-line wordmark by default; HERMIT_LOGO=block draws the tall art. */
+  int want_block = 0;
   {
     const char *lb = hermit_getenv("LOGO");
-    if (lb[0] && !strcmp(lb, "text"))
-      want_block = 0;
+    want_block = lb[0] && !strcmp(lb, "block");
   }
   if (want_block && !(g_ascii || !g_utf8 || g_logo_text) &&
       box_top - LOGO_H - 2 >= 0 && w >= LOGO_W) {
@@ -2873,7 +2872,8 @@ static void draw_home(tui_t *t) {
       x = 0;
     if (brand_y >= 1)
       brand_y -= 1;
-    draw_ansi_at(t->logw, brand_y, x, mw, mark, CP_ACCENT, 1, 0);
+    draw_ansi_at(t->logw, brand_y, x, 3, "HER", CP_ACCENT, 1, 0);
+    draw_ansi_at(t->logw, brand_y, x + 3, mw - 3, "MIT", CP_BRIGHT, 1, 0);
   }
   int ty = brand_y + 1;
   if (ty < box_top) {
@@ -2979,10 +2979,8 @@ static void draw_side(tui_t *t) {
   werase(s);
   int h, w;
   getmaxyx(s, h, w);
-  const char *rail = g_ascii ? "|" : "┃";
-  for (int ry = 0; ry < h; ry++)
-    draw_ansi_at(s, ry, 0, 1, rail, CP_SIDE_PRIMARY, 0, 0);
-  int x = 2, mw = w - 3, y = 1;
+  /* No rail: the panel and the sidebar are two adjacent colour blocks. */
+  int x = 1, mw = w - 2, y = 1;
   if (mw < 8)
     mw = w > 2 ? w - 2 : 1;
   char line[512];
