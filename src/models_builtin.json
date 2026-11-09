@@ -48,6 +48,7 @@
       "api_base": "https://tokenhub.tencentmaas.com/v1",
       "key_env": "TOKENHUB_API_KEY",
       "default_model": "hy3",
+      "effort": "passthrough",
       "models": [
         "hy4-preview",
         "hy3",

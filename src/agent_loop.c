@@ -187,6 +187,10 @@ static int general_mode(const cst_agent_config_t *cfg) {
   return cfg && strcmp(cst_mode_name(cfg->mode), "general") == 0;
 }
 
+static int math_mode(const cst_agent_config_t *cfg) {
+  return cfg && strcmp(cst_mode_name(cfg->mode), "math") == 0;
+}
+
 /* Workflow for /mode general: gather, then do the work, then check it. */
 static void put_workflow_general(cst_buf_t *b, const cst_agent_config_t *cfg) {
   cst_buf_puts(b, "\nWorkflow:\n1) Gather what you need");
@@ -232,10 +236,48 @@ static void put_workflow_general(cst_buf_t *b, const cst_agent_config_t *cfg) {
                   "Never invent other tool names.\n");
 }
 
+/* Workflow for /mode math. The point of the on-disk derivation is that the
+ * chat history is compacted and per-message truncated, while a file is not:
+ * a long proof that only exists in the transcript comes back as a summary of
+ * its first two kilobytes, which reads complete and is not. */
+static void put_workflow_math(cst_buf_t *b, const cst_agent_config_t *cfg) {
+  cst_buf_puts(b, "\nWorkflow:\n");
+  if (tool_on(cfg, "todo_write"))
+    cst_buf_puts(b, "1) Restate the problem in your own words, list the given "
+                    "quantities and what is asked, and write the proof skeleton "
+                    "as a todo list (one step per item).\n");
+  if (tool_on(cfg, "write_file") || tool_on(cfg, "edit_file"))
+    cst_buf_puts(b, "2) Keep the derivation in derivation.md at the "
+                    "workspace root: write_file the skeleton, then append each "
+                    "step with edit_file as you settle it. The chat carries the "
+                    "result and the reasoning why; the file carries every line, "
+                    "so a later compaction cannot swallow the chain.\n");
+  if (tool_on(cfg, "run_shell"))
+    cst_buf_puts(b, "3) Check numerically before you commit to a step when a "
+                    "check is possible: python3 is available, and one line like "
+                    "`python3 -c 'from fractions import Fraction as F; ...'` "
+                    "beats re-reading your own algebra. Substitute back, "
+                    "differentiate and compare, or evaluate both sides.\n");
+  cst_buf_puts(b, "4) Close with the answer, the domain it holds on, and what "
+                  "you could not verify. If a check failed, that comes first.\n");
+  if (tool_on(cfg, "todo_write"))
+    cst_buf_puts(b, "- Tick the todo items off as the steps are settled; an "
+                    "unticked item is a step you are about to skip.\n");
+  if (tool_on(cfg, "ask_user"))
+    cst_buf_puts(b, "- Use ask_user when the problem itself is ambiguous "
+                    "(missing domain, units, or definition), not to ask whether "
+                    "an answer looks right.\n");
+  cst_buf_puts(b, "Never invent other tool names.\n");
+}
+
 /* Workflow section for the default tool profile; names only active tools. */
 static void put_workflow(cst_buf_t *b, const cst_agent_config_t *cfg) {
   if (general_mode(cfg)) {
     put_workflow_general(b, cfg);
+    return;
+  }
+  if (math_mode(cfg)) {
+    put_workflow_math(b, cfg);
     return;
   }
   cst_buf_puts(b, "\nWorkflow:\n1) Inspect only what you need");
@@ -316,6 +358,38 @@ static const char DEF_INTRO_GENERAL[] =
     "- Keep going until the task is done or truly blocked. Prefer acting with "
     "tools over describing the next step; do not stop at a plan unless asked. "
     "Skip filler like \"I'll start by looking\" — call a tool immediately.\n\n";
+
+/* /mode math: the workspace holds a derivation, not a codebase. The failure
+ * modes are different ones — a skipped step, an algebra slip nobody
+ * re-checked, a formula quoted from memory — so the frame is different too:
+ * one step per line, every numeric claim re-checked against something
+ * computable, and the whole chain written to disk instead of left to live in
+ * the chat history (which is compacted and truncated).
+ */
+static const char DEF_INTRO_MATH[] =
+    "You are CST-Agent in math mode: a derivation partner working in the "
+    "user's local workspace. Paths are relative to the workspace root and "
+    "shell commands run there.\n\n"
+    "Principles:\n"
+    "- Reply in the user's language. Lead with the result (the answer, the "
+    "closed form, the bound), then the derivation.\n"
+    "- Never skip a step that changes the expression. State the goal, then one "
+    "line per step, each with the reason it is legal (substitution, a named "
+    "identity, differentiation, an inequality rule).\n"
+    "- Every numeric claim must be checked by something other than your own "
+    "memory: substitute back, differentiate the antiderivative, evaluate both "
+    "sides at a few points with run_shell (python3 is available), or compare "
+    "orders of magnitude. A number you did not check is a guess; say so.\n"
+    "- Do not quote a formula you are unsure of. Re-derive it, or say you are "
+    "unsure and name the assumption it would need.\n"
+    "- State the domain and the assumptions (real/complex, branch cuts, "
+    "convergence, non-zero denominators) at the point they start to matter, "
+    "not in a disclaimer at the end.\n"
+    "- If a check disagrees with the derivation, the derivation is wrong until "
+    "you find which step is. Name that step and redo it; never adjust the "
+    "check to fit.\n"
+    "- If a step is beyond what you can verify, say so plainly and mark the "
+    "result unverified — do not dress it up as proven.\n\n";
 
 /* Refactor loop: find the blast radius, change it in one call, prove it. */
 static void put_refactor(cst_buf_t *b, const cst_agent_config_t *cfg) {
@@ -551,9 +625,14 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
                              const char *project_notes) {
   int minimal = !cfg || cfg->tool_profile == CST_TOOLS_MINIMAL;
   cst_buf_t b = {0};
-  cst_buf_puts(&b, minimal ? PROMPT_BASE
-                           : general_mode(cfg) ? DEF_INTRO_GENERAL
-                                               : DEF_INTRO);
+  const char *intro = DEF_INTRO;
+  if (minimal)
+    intro = PROMPT_BASE;
+  else if (general_mode(cfg))
+    intro = DEF_INTRO_GENERAL;
+  else if (math_mode(cfg))
+    intro = DEF_INTRO_MATH;
+  cst_buf_puts(&b, intro);
   if (cst_protocol_is_native(p))
     cst_buf_puts(&b, minimal ? SEC_NATIVE
                              : "Call tools through the native "
@@ -3354,6 +3433,20 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
     t.t0 = os_now_ms();
     char lerr[512];
     int lrc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
+    /* The gateway refused the effort level, not the request: drop to what it
+     * accepts and resend. Without this a math turn silently keeps the least
+     * reasoning the provider will give, which is the wrong end of the scale
+     * for exactly the work that needs depth. */
+    if (lrc != 0 &&
+        cst_llm_effort_needs_downgrade(st.http_status, req.api_base,
+                                       req.reasoning_effort) &&
+        !t.raw.len && !t.ncalls && !a->cancel) {
+      cst_llm_set_tokenhub_effort_low(1);
+      req.reasoning_effort = "low";
+      hook_status(&t, "the gateway refused this effort level — retrying at "
+                      "low (it accepts nothing higher)");
+      lrc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
+    }
     if (lrc != 0 && st.http_status == 400 &&
         req.cache_style != CST_CACHE_AUTO && !t.raw.len && !t.ncalls &&
         !a->cancel) {
@@ -3807,7 +3900,23 @@ static void acc_feed(const char *data, size_t len, void *ud) {
   "alone. Keep: the user's goals, files and paths involved, decisions made, "  \
   "current state (what works, what fails), and open items. Write it in the "   \
   "language the user used. Do not call tools; output only the summary."
+/* math mode summarises differently: what matters is not "which files were
+ * touched" but the chain of reasoning, so name the settled steps, the step in
+ * progress and the answer so far. The point of saying so is that a summary of
+ * a proof must not read as if the proof were finished. */
+#define COMPACT_ASK_MATH                                                       \
+  "Summarize this derivation session so work can continue from the summary "   \
+  "alone. Keep: the problem as stated, the definitions and assumptions in "    \
+  "force, each step already settled (with its justification) in order, the "   \
+  "step in progress, any check that failed and why, and the answer so far if " \
+  "there is one. Say explicitly which results are still unverified. Write it " \
+  "in the language the user used. Do not call tools; output only the summary."
 #define COMPACT_HEAD "[session compacted — summary of earlier conversation]\n"
+
+/* The ask that fits the session being summarised. */
+static const char *compact_ask(const cst_agent_t *a) {
+  return math_mode(&a->cfg) ? COMPACT_ASK_MATH : COMPACT_ASK;
+}
 
 /* The summary request reuses the session's own prefix (system prompt, tools,
  * history) and only appends the ask, so it reads almost entirely from the
@@ -3816,7 +3925,9 @@ static int compact_same_prefix(cst_agent_t *a, cst_buf_t *acc, char *lerr,
                                size_t lerr_sz) {
   const cst_protocol_t proto = a->cfg.protocol;
   req_msgs_t rm;
-  if (build_request_msgs(a, proto, "[cst] " COMPACT_ASK, &rm) != 0)
+  char ask[1600];
+  snprintf(ask, sizeof(ask), "[cst] %s", compact_ask(a));
+  if (build_request_msgs(a, proto, ask, &rm) != 0)
     return -1;
   cst_llm_stats_t st;
   cst_llm_request_t req;
@@ -3860,8 +3971,12 @@ static int compact_same_prefix(cst_agent_t *a, cst_buf_t *acc, char *lerr,
  * everything else. */
 static void build_compact_blob(cst_agent_t *a, cst_buf_t *blob) {
   int n = cst_session_count(a->session);
-  const size_t budget = 120000, per_msg = 2000;
-  cst_buf_puts(blob, COMPACT_ASK "\n\n---\n");
+  /* A derivation step is longer than a code snippet, and cutting it at 2000
+   * bytes leaves a summary that reads finished while the algebra is gone. */
+  const size_t budget = 120000;
+  const size_t per_msg = math_mode(&a->cfg) ? 6000 : 2000;
+  cst_buf_puts(blob, compact_ask(a));
+  cst_buf_puts(blob, "\n\n---\n");
   size_t used = blob->len;
   int lo = n;
   for (int i = n - 1; i >= 0; i--) {

@@ -145,16 +145,48 @@ static void test_effort(void) {
   body = cst_llm_build_body(&req);
   CHECK(body && strstr(body, "\"reasoning_effort\":\"high\""));
   free(body);
+
+  /* TokenHub keeps the effort the user asked for until a 400 proves the
+   * gateway will not take it; only then does the body carry "low".
+   * (CHECK takes one argument, so the intent lives in the comments.) */
+  req.api_base = "https://tokenhub.tencentmaas.com/v1";
+  cst_llm_set_tokenhub_effort_low(0);
+  body = cst_llm_build_body(&req);
+  /* an unprobed gateway still gets the effort the user asked for */
+  CHECK(body && strstr(body, "\"reasoning_effort\":\"high\""));
+  /* a 400 on that gateway asks for the downgrade, exactly once */
+  CHECK(cst_llm_effort_needs_downgrade(400, req.api_base, "high") == 1);
+  /* already low: nothing to downgrade */
+  CHECK(cst_llm_effort_needs_downgrade(400, req.api_base, "low") == 0);
+  /* a rate limit is not an effort refusal */
+  CHECK(cst_llm_effort_needs_downgrade(429, req.api_base, "high") == 0);
+  /* other providers keep their effort */
+  CHECK(cst_llm_effort_needs_downgrade(400, "https://api.deepseek.com/v1",
+                                       "high") == 0);
+  cst_llm_set_tokenhub_effort_low(1);
+  body = cst_llm_build_body(&req);
+  /* after the refusal the body carries low */
+  CHECK(body && strstr(body, "\"reasoning_effort\":\"low\""));
+  CHECK(cst_llm_effort_needs_downgrade(400, req.api_base, "high") == 0);
+  CHECK(cst_llm_tokenhub_effort_low() == 1);
+  free(body);
+  cst_llm_set_tokenhub_effort_low(0);
 }
 
 static void test_mode(void) {
-  CHECK(cst_mode_valid("coding") && cst_mode_valid("general"));
+  CHECK(cst_mode_valid("coding") && cst_mode_valid("general") &&
+        cst_mode_valid("math"));
   CHECK(!cst_mode_valid("code") && !cst_mode_valid(NULL));
   CHECK(!cst_mode_valid(""));
   CHECK(strcmp(cst_mode_name("general"), "general") == 0);
+  CHECK(strcmp(cst_mode_name("math"), "math") == 0);
   CHECK(strcmp(cst_mode_name(NULL), CST_DEFAULT_MODE) == 0);
   CHECK(strcmp(cst_mode_name("nonsense"), "coding") == 0);
 
+  CHECK(cst_settings_remember_mode("math") == 0);
+  cst_settings_t sm;
+  CHECK(cst_settings_load(&sm) == 0);
+  CHECK(strcmp(sm.mode, "math") == 0);
   CHECK(cst_settings_remember_mode("general") == 0);
   cst_settings_t s;
   CHECK(cst_settings_load(&s) == 0);

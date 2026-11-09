@@ -47,7 +47,8 @@ static void usage(const char *argv0) {
           "  -m, --model NAME      model (last used for the provider)\n"
           "  -e, --effort LEVEL    low | medium | high | max (last used)\n"
           "  -M, --mode NAME       coding (default, code framed) | general\n"
-          "                        (documents, data, research; last used)\n"
+          "                        (documents, data, research) | math (derivations,\n"
+          "                        proofs; last used)\n"
           "  -w, --workspace DIR   project directory (default: current)\n"
           "  -c, --continue        reopen the last session (default)\n"
           "  -N, --new             start a new session\n"
@@ -352,8 +353,11 @@ int main(int argc, char **argv) {
   }
   cfg.max_steps = CST_DEFAULT_MAX_STEPS;
   const char *env_steps = hermit_getenv("MAX_STEPS");
-  if (env_steps && atoi(env_steps) > 0)
+  int steps_explicit = 0;
+  if (env_steps && atoi(env_steps) > 0) {
     cfg.max_steps = atoi(env_steps);
+    steps_explicit = 1;
+  }
   cfg.tool_out_cap = CST_DEFAULT_TOOL_OUT_CAP;
   const char *env_cap = hermit_getenv("TOOL_OUT_CAP");
   if (env_cap && atol(env_cap) > 0)
@@ -566,6 +570,7 @@ int main(int argc, char **argv) {
       cfg.max_steps = atoi(optarg);
       if (cfg.max_steps <= 0)
         cfg.max_steps = CST_DEFAULT_MAX_STEPS;
+      steps_explicit = 1;
       break;
     case 'T':
       if (cst_tool_profile_parse(optarg, &cfg.tool_profile) != 0) {
@@ -880,6 +885,11 @@ int main(int argc, char **argv) {
       m = saved.mode;
     snprintf(cfg.mode, sizeof(cfg.mode), "%s", cst_mode_name(m));
   }
+  /* math mode derives and then re-checks every step, so the default call
+   * budget is too small for it; an explicit -n / HERMIT_MAX_STEPS wins. */
+  if (!steps_explicit && strcmp(cfg.mode, "math") == 0 &&
+      cfg.max_steps == CST_DEFAULT_MAX_STEPS)
+    cfg.max_steps = CST_DEFAULT_MAX_STEPS_MATH;
   if (!cfg.api_base[0]) {
     const char *env_base = hermit_getenv("API_BASE");
     if (!env_base || !env_base[0])

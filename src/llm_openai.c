@@ -39,9 +39,32 @@ static int is_kimi_api(const char *base) {
 /* TokenHub (Tencent MaaS gateway) rejects reasoning_effort medium/high with
  * an opaque HTTP 400 ("rejected by an internal MaaS component") while low
  * works; its default (no field) also lets some models think unbounded until
- * the stream dies. Downgrade to the only level the gateway accepts. */
+ * the stream dies.
+ *
+ * The gateway is probed rather than assumed: sending `low` unconditionally
+ * would pin every TokenHub session to its shallowest reasoning, and that is
+ * exactly the setting a math or refactor turn needs most. The first 400 from
+ * this host downgrades the process and remembers it; if the gateway ever
+ * starts accepting the higher levels, the first request uses them again. */
 static int is_tokenhub_api(const char *base) {
   return api_host_has(base, "tokenhub.tencentmaas.com");
+}
+
+static atomic_int g_tokenhub_low;
+
+int cst_llm_tokenhub_effort_low(void) { return atomic_load(&g_tokenhub_low); }
+
+void cst_llm_set_tokenhub_effort_low(int on) {
+  atomic_store(&g_tokenhub_low, on ? 1 : 0);
+}
+
+int cst_llm_effort_needs_downgrade(long http, const char *api_base,
+                                   const char *effort) {
+  if (http != 400 || !is_tokenhub_api(api_base))
+    return 0;
+  if (!effort || !effort[0] || strcmp(effort, "low") == 0)
+    return 0;
+  return !cst_llm_tokenhub_effort_low();
 }
 
 static int is_kimi_k2(const char *model) {
@@ -485,8 +508,9 @@ char *cst_llm_build_body(const cst_llm_request_t *req) {
   const int kimi = is_kimi_api(req->api_base);
   const int kimi_k2 = kimi && is_kimi_k2(req->model);
   if (req->reasoning_effort && req->reasoning_effort[0] && !kimi_k2) {
-    if (is_tokenhub_api(req->api_base)) {
-      /* medium/high hit an immediate 400 (see is_tokenhub_api); low works. */
+    if (is_tokenhub_api(req->api_base) && cst_llm_tokenhub_effort_low()) {
+      /* A 400 already proved this gateway does not take the higher levels
+       * (see is_tokenhub_api); low is what it accepts. */
       cJSON_AddStringToObject(root, "reasoning_effort", "low");
     } else {
       cJSON_AddStringToObject(root, "reasoning_effort", req->reasoning_effort);

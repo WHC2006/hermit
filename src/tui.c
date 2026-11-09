@@ -5144,26 +5144,28 @@ static void cmd_effort(tui_t *t, char *arg, int *quit) {
 static void cmd_mode(tui_t *t, char *arg, int *quit) {
   (void)quit;
   cst_agent_config_t *cfg = cst_agent_config_mut(t->agent);
-  static const char *const names[] = {"coding", "general"};
+  enum { NMODE = 3 };
+  static const char *const names[NMODE] = {"coding", "general", "math"};
   static const char *const desc[] = {
       "code framed: repo, build, tests (default)",
-      "documents, data, research, everyday files"};
+      "documents, data, research, everyday files",
+      "derivations, proofs: step by step, checked"};
   const char *want = NULL;
   if (arg && arg[0]) {
     if (!cst_mode_valid(arg)) {
-      push_system_line(t, "Unknown mode '%s' (coding | general)", arg);
+      push_system_line(t, "Unknown mode '%s' (coding | general | math)", arg);
       return;
     }
     want = arg;
   } else {
-    char items[2][128];
+    char items[NMODE][128];
     int cur_idx = 0;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < NMODE; i++) {
       snprintf(items[i], 128, "%-8s %s", names[i], desc[i]);
       if (strcmp(names[i], cst_mode_name(cfg->mode)) == 0)
         cur_idx = i;
     }
-    int pick = picker_run(t, "Working mode", items, 2, cur_idx);
+    int pick = picker_run(t, "Working mode", items, NMODE, cur_idx);
     if (pick < 0)
       return;
     want = names[pick];
@@ -5171,7 +5173,7 @@ static void cmd_mode(tui_t *t, char *arg, int *quit) {
   snprintf(cfg->mode, sizeof(cfg->mode), "%s", want);
   cst_settings_remember_mode(cfg->mode);
   push_system_line(t, "(mode → %s%s)", cfg->mode,
-                   strcmp(cfg->mode, "general") == 0
+                   strcmp(cfg->mode, "coding") != 0
                        ? "; the system prompt is rewritten on the next turn"
                        : "");
 }

@@ -13,6 +13,9 @@ extern "C" {
 #define CST_AGENT_MAX_MSG 256
 #define CST_AGENT_MAX_CONTENT (512 * 1024)
 #define CST_DEFAULT_MAX_STEPS 30
+/* math mode derives, then re-checks: a proof that needs 15 tool calls to
+ * verify has no room left in the default budget. */
+#define CST_DEFAULT_MAX_STEPS_MATH 80
 #define CST_DEFAULT_TOOL_OUT_CAP (16 * 1024)
 
 typedef enum {
@@ -617,6 +620,16 @@ int cst_effort_valid(const char *effort);
  * take the parameter. */
 const char *cst_effort_wire(const char *provider, const char *model,
                             const char *effort);
+
+/* Gateways that only accept reasoning_effort=low (TokenHub) are downgraded
+ * after the first 400 that proves it, not before: a session should use the
+ * effort the user asked for until the provider refuses it. */
+int cst_llm_tokenhub_effort_low(void);
+void cst_llm_set_tokenhub_effort_low(int on);
+/* 1 when `http` from `api_base` is the refusal a higher effort earns on a
+ * gateway known to take only "low"; the caller sets the flag and retries. */
+int cst_llm_effort_needs_downgrade(long http, const char *api_base,
+                                   const char *effort);
 
 /* Built-in / CST_MODELS model picker list. Writes up to max_out names.
  * Always includes `current` if non-empty and not already listed. */

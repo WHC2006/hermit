@@ -209,7 +209,7 @@ int cst_approval_parse(const char *s, int *out) {
   return -1;
 }
 
-static const char *const MODE_NAMES[] = {"coding", "general"};
+static const char *const MODE_NAMES[] = {"coding", "general", "math"};
 
 int cst_mode_valid(const char *m) {
   for (size_t i = 0; m && m[0] && i < sizeof(MODE_NAMES) / sizeof(*MODE_NAMES);

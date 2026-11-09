@@ -74,11 +74,14 @@ hermit                              # TUI
 hermit --web                        # HTTP/SSE API + health page
 hermit --web --web-dev archive/web-spa   # archived full SPA
 hermit --headless --prompt '…'
+hermit -M math                      # derivations/proofs: steps on disk, checked
 ```
+
+三种模式（`/mode` 或 `-M`）：`coding`（默认，代码）、`general`（文档/数据/研究）、`math`（数学推导与证明）。`math` 把推导写进工作区根目录的 `derivation.md`（避免长链被会话压缩截断），要求每步给出依据、每个数值结论用 `run_shell` 独立验算，并把默认步数预算提到 80。TokenHub 的 `reasoning_effort` 不再无条件降为 `low`：先发用户要求的档位，只有在网关真的回 400 拒绝后才降级并记忆。
 
 首页品牌 **HERMIT** 单行字标 + 居中输入框；色板：brand `#277F94`、crab `#F68042`、eye `#9957AD`。
 
-更多：Provider / 工具 / 议会 / 引擎 API 见 [docs/](docs/)。
+更多：Provider / 工具 / 议会 / 引擎 API 见 [docs/](docs/)。数学能力路线见 [plan.md](plan.md)。
 
 ---
 
