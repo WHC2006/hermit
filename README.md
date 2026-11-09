@@ -95,4 +95,10 @@ scripts/prompt_smoke.sh
 scripts/e2e_webui.sh
 ```
 
+提交信息用仓库里的 `.gitmessage`（结尾固定带 `Co-authored-by: hermit`）。启用一次即可：
+
+```bash
+git config commit.template .gitmessage
+```
+
 `icons/agent-motion/` 为 SVG 资产；`make hermit-font` 生成 `res/hermit-icons.ttf`（sbix 彩色位图，96 帧）与 `res/hermit-frames/`。安装脚本会把字体装进系统字体目录。

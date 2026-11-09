@@ -1,0 +1,8 @@
+# Subject line: type(scope): imperative summary  (<= 72 chars)
+#
+# Body: why the change was needed, what it does now, what was verified.
+#
+# Hermit is a co-author of the commits it writes: keep this trailer.
+# Enable once with:  git config commit.template .gitmessage
+
+Co-Authored-By: hermit <hermit@whcself.xyz>
