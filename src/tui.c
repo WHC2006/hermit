@@ -2825,112 +2825,6 @@ static const char *const LOGO[6][3] = {
 #define LOGO_W (LOGO_N * 5 - 1)
 #define LOGO_H 3
 
-static int hermit_role_pair(int role) {
-  switch (role) {
-  case 0:
-    return CP_TOOL; /* body */
-  case 1:
-    return CP_ACCENT; /* shell */
-  case 2:
-    return CP_ASSIST; /* eye */
-  case 3:
-    return COLORS >= 256 ? CP_MUTED : CP_ERROR; /* brick legs */
-  case 4:
-    return CP_SGR_CYAN; /* >_ */
-  case 5:
-    return CP_ASSIST; /* ? ! claw mark */
-  default:
-    return CP_MUTED;
-  }
-}
-
-static void draw_hermit_icon(WINDOW *win, int y0, int x0, hermit_state_t st,
-                             int with_shell, int frame) {
-  hermit_icon_mode_t mode = hermit_icon_mode_eff(g_ascii);
-  if (mode == HERMIT_ICON_FONT) {
-    wchar_t wc = hermit_font_codepoint(st, frame, with_shell);
-    cchar_t cc;
-    wchar_t wstr[2] = {wc, 0};
-    if (setcchar(&cc, wstr, 0, 0, NULL) == OK) {
-      if (HAS_COLOR())
-        wattron(win, COLOR_PAIR(CP_TOOL));
-      mvwadd_wch(win, y0, x0, &cc);
-      if (HAS_COLOR())
-        wattroff(win, COLOR_PAIR(CP_TOOL));
-      return;
-    }
-  }
-  const char *lines[8];
-  int n = hermit_shell_art_frame(st, with_shell, g_ascii, frame, lines, 8);
-  for (int r = 0; r < n; r++) {
-    const char *row = lines[r];
-    for (int c = 0; row[c]; c++) {
-      char raw = row[c];
-      if (raw == ' ')
-        continue;
-      char draw = (raw == '@') ? '#' : raw;
-      int role = 0;
-      if (raw == '@')
-        role = 1;
-      else if (raw == '#' )
-        role = (with_shell && r <= 2) ? 1 : 0;
-      else if (raw == '>' || raw == '_')
-        role = 4;
-      else if (raw == ':' || raw == '=' || raw == '^' || raw == 'x')
-        role = 2;
-      else if (raw == '|')
-        role = 3;
-      else if (raw == '?' || raw == '!' || raw == '~')
-        role = 5;
-      else
-        role = hermit_shell_cell_role(st, with_shell, r, c);
-      char ch[2] = {draw, 0};
-      draw_ansi_at(win, y0 + r, x0 + c, 1, ch, hermit_role_pair(role), 0, 0);
-    }
-  }
-}
-
-static void draw_hermit_badge(WINDOW *win, int y, int x, const tui_t *t) {
-  hermit_state_t st = hermit_state_from_ui(
-      t->busy, t->ask_pending || t->awaiting_perm, 0);
-  hermit_icon_mode_t mode = hermit_icon_mode_eff(g_ascii);
-  if (mode == HERMIT_ICON_FONT) {
-    wchar_t wc = hermit_font_codepoint(st, t->spin, 0);
-    cchar_t cc;
-    wchar_t wstr[2] = {wc, 0};
-    if (setcchar(&cc, wstr, 0, 0, NULL) == OK) {
-      if (HAS_COLOR())
-        wattron(win, COLOR_PAIR(CP_TOOL));
-      mvwadd_wch(win, y, x, &cc);
-      if (HAS_COLOR())
-        wattroff(win, COLOR_PAIR(CP_TOOL));
-      return;
-    }
-  }
-  /* Compact topbar mark — avoid wide ║║ which reads as an orange slab. */
-  const char *b;
-  if (g_ascii) {
-    b = (st == HERMIT_ST_CODING) ? ">_" : "<>";
-  } else {
-    switch (st) {
-    case HERMIT_ST_QUESTION:
-      b = "◇?";
-      break;
-    case HERMIT_ST_ERROR:
-      b = "◇!";
-      break;
-    case HERMIT_ST_CODING:
-      b = ">_";
-      break;
-    default:
-      b = "◇";
-      break;
-    }
-  }
-  (void)t;
-  draw_ansi_at(win, y, x, 2, b, CP_TOOL, 0, 0);
-}
-
 static const char *const TIPS[] = {
     "Tab switches between Build and Plan (read-only) mode",
     "Shift+Tab cycles approval: ask, auto, yolo",
@@ -2953,27 +2847,23 @@ static void draw_home(tui_t *t) {
   int brand_y = box_top - 2;
   if (brand_y < 0)
     brand_y = 0;
-  int want_block = 0;
+  /* OpenCode-style block wordmark by default; HERMIT_LOGO=text opts out. */
+  int want_block = 1;
   {
     const char *lb = hermit_getenv("LOGO");
-    want_block = lb[0] && !strcmp(lb, "block");
+    if (lb[0] && !strcmp(lb, "text"))
+      want_block = 0;
   }
-  hermit_state_t crab_st = hermit_state_from_ui(
-      t->busy, t->ask_pending || t->awaiting_perm, 0);
-  int crab_w = hermit_shell_art_width();
-  int crab_h = hermit_shell_art_height();
-  int crab_x = w - crab_w - 2;
-  int show_crab = crab_x > 20 && box_top >= crab_h + 1 && w >= 48;
   if (want_block && !(g_ascii || !g_utf8 || g_logo_text) &&
       box_top - LOGO_H - 2 >= 0 && w >= LOGO_W) {
-    int x0 = show_crab ? (crab_x - LOGO_W) / 2 : (w - LOGO_W) / 2;
+    int x0 = (w - LOGO_W) / 2;
     if (x0 < 0)
       x0 = 0;
     int y0 = box_top - LOGO_H - 2;
     for (int g = 0; g < LOGO_N; g++)
       for (int r = 0; r < LOGO_H; r++)
-        draw_ansi_at(t->logw, y0 + r, x0 + g * 5, 4, LOGO[g][r], CP_ACCENT, 0,
-                     0);
+        draw_ansi_at(t->logw, y0 + r, x0 + g * 5, 4, LOGO[g][r],
+                     g < 3 ? CP_ACCENT : CP_BRIGHT, 0, 0);
     brand_y = y0 + LOGO_H;
   } else {
     const char *mark = "HERMIT";
@@ -2984,14 +2874,6 @@ static void draw_home(tui_t *t) {
     if (brand_y >= 1)
       brand_y -= 1;
     draw_ansi_at(t->logw, brand_y, x, mw, mark, CP_ACCENT, 1, 0);
-  }
-  if (show_crab) {
-    int cy = brand_y;
-    if (cy + crab_h > box_top)
-      cy = box_top - crab_h;
-    if (cy < 0)
-      cy = 0;
-    draw_hermit_icon(t->logw, cy, crab_x, crab_st, 1, t->spin);
   }
   int ty = brand_y + 1;
   if (ty < box_top) {
@@ -3027,8 +2909,7 @@ static void draw_home(tui_t *t) {
   if (box_bot < h) {
     char hint[128];
     snprintf(hint, sizeof(hint),
-             "\033[97mtab\033[39m modes   \033[97mctrl+p\033[39m commands   "
-             "\033[97mshift+tab\033[39m approval");
+             "\033[97mtab\033[39m modes   \033[97mctrl+p\033[39m commands");
     int hw = vis_cols(hint);
     if (right - hw >= 0)
       draw_ansi_at(t->logw, box_bot, right - hw, hw, hint, CP_MUTED, 0, 0);
@@ -3444,26 +3325,12 @@ static void draw_topbar(tui_t *t) {
     if (hexish)
       title = "New session";
   }
-  /* Badge + brand + title on the left; model then seat chip on the right. */
+  /* HERMIT mark + title on the left; model on the right. Role lives only in
+   * the Seat Deck. */
   int x = 1;
-  draw_hermit_badge(w, 0, x, t);
-  x += 3;
-  x += draw_ansi_at(w, 0, x, 6, "Hermit", CP_TOPBAR_ACCENT, 1, 0);
+  x += draw_ansi_at(w, 0, x, 6, "HERMIT", CP_TOPBAR_ACCENT, 1, 0);
   x += draw_ansi_at(w, 0, x, 1, " ", CP_TOPBAR_MUTED, 0, 0);
 
-  char seat_chip[48] = "";
-  int seat_w = 0;
-  {
-    char sid[64] = {0};
-    int sess = cst_parliament_session_ok(sid, sizeof(sid));
-    int chair = sess && cst_parliament_is_chair();
-    if (cst_parliament_is_active()) {
-      snprintf(seat_chip, sizeof(seat_chip), "%s %s",
-               seat_pulse_dot(t),
-               !sess ? "login" : chair ? "chair" : "member");
-      seat_w = utf8_cols(seat_chip, strlen(seat_chip)) + 2;
-    }
-  }
   char mid[160] = "";
   int model_room = 0;
   if (cfg) {
@@ -3471,22 +3338,13 @@ static void draw_topbar(tui_t *t) {
              cfg->provider[0] ? " · " : "", cfg->provider);
     model_room = utf8_cols(mid, strlen(mid)) + 2;
   }
-  int title_max = bw - x - 1 - model_room - seat_w;
+  int title_max = bw - x - 1 - model_room;
   if (title_max < 8)
     title_max = 8;
   size_t tfit = utf8_fit_cols(title, strlen(title), title_max);
   snprintf(left, sizeof(left), "%.*s", (int)tfit, title);
   x += draw_ansi_at(w, 0, x, bw - x, left, CP_TOPBAR, 1, 0);
   int right = bw - 1;
-  if (seat_chip[0]) {
-    int sw = utf8_cols(seat_chip, strlen(seat_chip));
-    int sx = right - sw;
-    if (sx > x + 2) {
-      int pair = strstr(seat_chip, "chair") ? CP_TOPBAR_ACCENT : CP_TOPBAR_MUTED;
-      draw_ansi_at(w, 0, sx, sw, seat_chip, pair, 0, 0);
-      right = sx - 2;
-    }
-  }
   if (mid[0] && x + 2 < right) {
     int mw = utf8_cols(mid, strlen(mid));
     int mx = right - mw;
@@ -3901,10 +3759,8 @@ static void layout(tui_t *t) {
       t->todo_rows = 1 + (total < TODO_PANEL_MAX ? total : TODO_PANEL_MAX);
     t->log_x = 1;
     t->log_y = topbar;
-    /* Topbar spans the full width so the sidebar does not leave a dead
-     * hole next to "Hermit …" in the top-right corner. */
     if (topbar)
-      t->header = tui_newwin(1, t->cols, 0, 0);
+      t->header = tui_newwin(1, mw, 0, 0);
     int log_h = t->in_y - 1 - t->todo_rows - t->log_y;
     if (log_h < 1) {
       t->todo_rows = 0;
@@ -3914,9 +3770,9 @@ static void layout(tui_t *t) {
     if (t->todo_rows)
       t->todow = tui_newwin(t->todo_rows, mw - 2, t->log_y + log_h, 1);
     t->status = tui_newwin(1, mw - 2, t->rows - 1, 1);
-    /* Sidebar starts under the topbar, aligned with the transcript. */
+    /* Sidebar runs the full height, OpenCode-style. */
     if (t->side_w)
-      t->side = tui_newwin(t->rows - topbar, t->side_w, topbar, mw);
+      t->side = tui_newwin(t->rows, t->side_w, 0, mw);
   }
   t->input = tui_newwin(t->in_h, t->in_w, t->in_y, t->in_x);
   if (HAS_COLOR()) {

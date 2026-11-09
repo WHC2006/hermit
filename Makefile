@@ -225,6 +225,7 @@ help:
 	@echo "  asan              AddressSanitizer rebuild + check"
 	@echo "  hermit-font       bake PNG frames + hermit-icons.ttf (Pillow+fonttools)"
 	@echo "  install           PREFIX=$(PREFIX); hermit + font + cst-agent symlink"
+	@echo "  install-user      no-root install into $(HOME)/.local (PREFIX=~/.local)"
 	@echo "  install-service   systemd --user parliament unit"
 	@echo "Env: USE_CCACHE=0|1|auto  STATIC=1  CST_WEBUI=0  CC=tcc"
 	@echo "     HERMIT_ICONS=auto|mini|font  HERMIT_*/CST_* env"
@@ -382,6 +383,11 @@ install: hermit
 	  cp -a res/hermit-frames/. "$(DESTDIR)$(PREFIX)/share/hermit/frames/"; \
 	fi
 	@echo "installed hermit-update → $(PREFIX)/bin/hermit-update"
+
+# No-root install for the current user: ~/.local/bin/hermit + cst-agent.
+LOCAL_PREFIX ?= $(HOME)/.local
+install-user:
+	$(MAKE) install PREFIX="$(LOCAL_PREFIX)"
 
 # Optional systemd --user unit for the parliament seat service.
 install-service: install

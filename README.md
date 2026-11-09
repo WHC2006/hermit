@@ -32,7 +32,7 @@ curl -fsSL https://git.whcself.xyz/WHC/Hermit/raw/branch/main/scripts/bootstrap_
 
 ```bash
 ./scripts/bootstrap_linux.sh .
-hermit --version          # hermit 1.0.x
+hermit --version          # hermit 1.1.x
 hermit-update             # 升级（源码或 --release）；兼容 cst-agent-update
 ./scripts/migrate_remote_to_hermit.sh   # 已有 CST-agent 检出时改 origin
 ```
@@ -56,13 +56,14 @@ cd ~/my-project && hermit
 ```bash
 make -j$(nproc)          # 产出 hermit（并链 cst-agent）
 make -j$(nproc) check
+make install-user        # 免 root 安装到 ~/.local/bin（hermit + cst-agent）
 make hermit-font         # 烘焙 PNG 帧 + hermit-icons.ttf（Pillow + fonttools）
-make install PREFIX=$HOME/.local   # 同时安装字体到 share/fonts/hermit 与 ~/.local/share/fonts
+make install PREFIX=$HOME/.local   # 同上，显式指定前缀（等价于 install-user）
 ```
 
 外置客户端契约：hooks（`cst_agent_hooks_t`）与 [`docs/webui.md`](docs/webui.md) / [`docs/webui-schema.md`](docs/webui-schema.md)。归档 GUI：[`archive/desktop-tauri`](archive/desktop-tauri/)、[`archive/qt-app`](archive/qt-app/)、[`archive/web-spa`](archive/web-spa/)。
 
-TUI 图标：`HERMIT_ICONS=auto|mini|font`（默认色块动画帧，状态与 `icons/agent-motion` HTML 套件一致；`font` 输出 PUA `U+E700+`，需终端加载已安装的 Hermit Icons）。环境变量 **`HERMIT_*` 优先，`CST_*` 仍接受**。
+TUI 走 OpenCode 风文本界面：首页 3 行大字标 `HERMIT`（`HERMIT_LOGO=text` 退回单行字标），会话页顶栏 + 消息流 + 侧栏 + 底部输入框。环境变量 **`HERMIT_*` 优先，`CST_*` 仍接受**。
 
 ---
 
@@ -75,7 +76,7 @@ hermit --web --web-dev archive/web-spa   # archived full SPA
 hermit --headless --prompt '…'
 ```
 
-首页品牌 **HERMIT** + 寄居蟹色块动效；色板：brand `#277F94`、crab `#F68042`、eye `#9957AD`。
+首页品牌 **HERMIT** 大字标 + 居中输入框；色板：brand `#277F94`、crab `#F68042`、eye `#9957AD`。
 
 更多：Provider / 工具 / 议会 / 引擎 API 见 [docs/](docs/)。
 
