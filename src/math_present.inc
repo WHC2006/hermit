@@ -175,6 +175,7 @@ static void print_mathml(cst_math_t *m, node *n, cst_buf_t *b) {
 
 char *cst_math_to_mathml(cst_math_t *m, const char *expr, int display) {
   m->err[0] = 0;
+  m->cond[0] = 0;
   node *n = parse_all(m, expr);
   if (!n)
     return NULL;

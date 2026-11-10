@@ -21,6 +21,16 @@
 
 #include "cst_math.h"
 
+/* The kernel records the domain restriction a cancellation used up. Printing
+ * it on its own line keeps the answer parseable by tests/math_eval (which
+ * compares the value exactly) while keeping the restriction impossible to
+ * miss — the whole point of not lying about a hole. */
+static void print_conditions(cst_math_t *k) {
+  const char *c = cst_math_conditions(k);
+  if (c && *c)
+    printf("  domain: %s\n", c);
+}
+
 static int usage(void) {
   fprintf(stderr,
           "usage: calc_cli <op> <expr> [b|var|subs]\n"
@@ -45,20 +55,26 @@ int main(int argc, char **argv) {
   char *res = NULL;
   if (strcmp(op, "simplify") == 0) {
     res = cst_math_simplify(k, a);
-    if (res)
+    if (res) {
       printf("canonical form: %s\n", res);
+      print_conditions(k);
+    }
   } else if (strcmp(op, "latex") == 0) {
     res = cst_math_to_latex(k, a);
-    if (res)
+    if (res) {
       printf("%s\n", res);
+      print_conditions(k);
+    }
   } else if (strcmp(op, "mathml") == 0) {
     res = cst_math_to_mathml(k, a, 0);
     if (res)
       printf("%s\n", res);
   } else if (strcmp(op, "diff") == 0) {
     res = cst_math_diff(k, a, b ? b : "x");
-    if (res)
+    if (res) {
       printf("d/d%s = %s\n", b ? b : "x", res);
+      print_conditions(k);
+    }
   } else if (strcmp(op, "eval") == 0) {
     res = cst_math_eval_text(k, a, b ? b : "");
     if (res)
@@ -83,12 +99,16 @@ int main(int argc, char **argv) {
       printf("%s\n", res);
   } else if (strcmp(op, "integrate") == 0) {
     res = cst_math_integrate_text(k, a, b ? b : "x");
-    if (res)
+    if (res) {
       printf("integral: %s\n", res);
+      print_conditions(k);
+    }
   } else if (strcmp(op, "cancel") == 0) {
     res = cst_math_cancel_text(k, a, b ? b : "x");
-    if (res)
+    if (res) {
       printf("lowest terms: %s\n", res);
+      print_conditions(k);
+    }
   } else if (strcmp(op, "solve") == 0) {
     res = cst_math_solve_text(k, a, b ? b : "x");
     if (res)

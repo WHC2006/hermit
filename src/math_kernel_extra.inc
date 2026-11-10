@@ -247,6 +247,7 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth) {
 
 char *cst_math_integrate_text(cst_math_t *m, const char *expr, const char *var) {
   m->err[0] = 0;
+  m->cond[0] = 0;
   const char *v = (var && *var) ? var : "x";
   node *n = parse_all(m, expr);
   if (!n)
@@ -272,7 +273,11 @@ char *cst_math_integrate_text(cst_math_t *m, const char *expr, const char *var) 
     return NULL;
   }
   snprintf(m->err, sizeof m->err, "%s", saved);
-  node *canon = canon_node(m, F);
+  /* Same canonical channel as simplify/diff: an antiderivative that verifies
+   * but prints as (x*exp(x) - exp(x))/1 is a correct answer nobody can chain
+   * from. integrates_back already checked the maths; this only fixes the
+   * spelling. */
+  node *canon = canon_best_in(m, F, vi);
   if (!canon)
     return NULL;
   cst_buf_t b = {0};
@@ -285,6 +290,7 @@ char *cst_math_integrate_text(cst_math_t *m, const char *expr, const char *var) 
 
 char *cst_math_cancel_text(cst_math_t *m, const char *expr, const char *var) {
   m->err[0] = 0;
+  m->cond[0] = 0;
   const char *v = (var && *var) ? var : "x";
   node *n = parse_all(m, expr);
   if (!n)
@@ -302,6 +308,9 @@ char *cst_math_cancel_text(cst_math_t *m, const char *expr, const char *var) {
     return NULL;
   }
   node *canon = canon_node(m, c);
+  /* The value alone; the excluded points go out through
+   * cst_math_conditions(), so the caller can print them without the
+   * comparison in tests/math_eval having to parse prose. */
   return canon ? render(m, canon) : NULL;
 }
 

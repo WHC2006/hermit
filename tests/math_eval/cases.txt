@@ -20,6 +20,52 @@ arith-008 | simplify | 0.0001*10000 | 1
 arith-009 | eval | 2^10 | | exact: 1024
 arith-010 | eval | 1/3 | exact: 1/3
 
+# ---------- exact constants: pi and e are symbols, not floats ----------
+# The failure this guards against: answering sin(pi) with the floating literal
+# 1.2246e-16, which a derivation then writes down as "approximately zero" and
+# treats as proven. Only angles whose value is exactly rational are tabulated;
+# sin(pi/3) is sqrt(3)/2 and must stay unsimplified rather than be rounded.
+const-001 | simplify | sin(pi) | 0
+const-002 | simplify | cos(pi) | -1
+const-003 | simplify | sin(pi/2) | 1
+const-004 | simplify | cos(pi/2) | 0
+const-005 | simplify | tan(pi) | 0
+const-006 | simplify | sin(2*pi) | 0
+const-007 | simplify | cos(3*pi) | -1
+const-008 | simplify | sin(pi/6) | 1/2
+const-009 | simplify | cos(pi/3) | 1/2
+const-010 | eval | sin(pi) | exact: 0
+const-011 | eval | cos(pi) | exact: -1
+const-012 | eval | sin(pi/6) | exact: 1/2
+# not rational-valued: leave the expression alone, do not approximate it
+const-013 | simplify | sin(pi/3) | sin(1/3*pi)
+const-014 | simplify | sin(pi/4) | sin(1/4*pi)
+# e is a symbol too, and exp(0) is exactly 1
+const-015 | simplify | exp(0) | 1
+const-016 | simplify | ln(1) | 0
+
+# ---------- exact roots: one spelling for a^(p/q), not two ----------
+# sqrt() folded perfect squares and the power spelling did not, so 4^(1/2)
+# simplified and 8^(1/3) sat there as an atom. Both go through the same
+# exact-root test now. A non-perfect power must stay unsimplified, not be
+# approximated.
+root-001 | simplify | 4^(1/2) | 2
+root-002 | simplify | 8^(1/3) | 2
+root-003 | simplify | 27^(1/3) | 3
+root-004 | simplify | 16^(1/4) | 2
+root-005 | simplify | sqrt(4) | 2
+root-006 | simplify | 2^(1/3) | 2^(1/3)
+root-007 | simplify | 8^(2/3) | 4
+# A negative fractional exponent is not a negative integer one. Reading
+# 8^(-2/3) off the same sentinel that marks a symbolic exponent gave 1/8
+# instead of 1/4 — a plausible-looking wrong answer, the worst kind.
+root-008 | simplify | 8^(-2/3) | 1/4
+root-009 | simplify | 8^(-1/3) | 1/2
+root-010 | simplify | 27^(-2/3) | 1/9
+root-011 | simplify | 16^(-1/4) | 1/2
+root-012 | simplify | 4^(-1/2) | 1/2
+root-013 | simplify | 8^(-1) | 1/8
+
 # ---------- expansion and like terms ----------
 alg-001 | simplify | (x+1)^2 | x^2 + 2*x + 1
 alg-002 | simplify | (x+1)*(x-1) | x^2 - 1
@@ -76,12 +122,24 @@ equiv-002 | equiv | (x+1)*(x-1) | x^2 - 1 | IDENTICAL
 equiv-003 | equiv | (x+1)^2 | x^2 + 2*x + 2 | DISAGREE
 equiv-004 | equiv | (x+1)^2 | x^2 + 2*x + 2 | DISAGREE
 equiv-005 | equiv | x + x | 2*x | IDENTICAL
-equiv-006 | equiv | sin(x)^2 + cos(x)^2 | 1 | NOT_IDENTICAL
+equiv-006 | equiv | sin(x)^2 + cos(x)^2 | 1 | UNDECIDED
 # exp(ln x) = x only on x > 0; the sampler cannot see the boundary, so the
 # honest verdict is "agrees numerically, not proven" — and that is what it says.
-equiv-007 | equiv | exp(ln(x)) | x | NOT_IDENTICAL
+equiv-007 | equiv | exp(ln(x)) | x | UNDECIDED
 equiv-008 | equiv | 2*x | x + x + 1 | DISAGREE
 equiv-009 | equiv | (a+b)^2 | a^2 + 2*a*b + b^2 | IDENTICAL
+# One function written two ways must come back IDENTICAL, not UNDECIDED: these
+# were the false "NOT IDENTICAL" verdicts that taught a model its own correct
+# answer was wrong. Negative integer powers and half powers are normalised in
+# the parser, so the two spellings meet in the same tree.
+equiv-010 | equiv | 1/x | x^(-1) | IDENTICAL
+equiv-011 | equiv | sqrt(2) | 2^(1/2) | IDENTICAL
+equiv-012 | equiv | x^(1/2) | sqrt(x) | IDENTICAL
+equiv-013 | equiv | 2*x^(-2) | 2/x^2 | IDENTICAL
+# DISAGREE is a proof (a counterexample was found) and must outrank the
+# sampling explanation: worst gap is not a tolerance, it is evidence.
+equiv-014 | equiv | sqrt(x^2) | x | DISAGREE
+equiv-015 | equiv | ln(x*y) | ln(x) + ln(y) | UNDECIDED
 
 # ---------- the substitution check the math mode leans on ----------
 check-001 | check | 2*x | x^2 | IDENTICAL
@@ -123,20 +181,25 @@ refuse-006 | simplify | sin(x) | sin(x)
 refuse-007 | solve | x^3 - 2*x + 1 = 0 | degree 3
 
 # ---------- rational cancellation: the quotient in lowest terms ----------
-cancel-001 | cancel | (x^2-1)/(x-1) | x + 1
-cancel-002 | cancel | (x^2+2*x+1)/(x+1) | x + 1
-cancel-003 | cancel | (x^3-1)/(x-1) | x^2 + x + 1
-cancel-004 | cancel | (x^2-1)/(x^2+2*x+1) | (x - 1)/(x + 1)
-cancel-005 | cancel | (2*x^2-2)/(2*x-2) | x + 1
-cancel-006 | cancel | (x^4-1)/(x^2-1) | x^2 + 1
-cancel-007 | cancel | (x^2-4)/(x-2) | x + 2
-cancel-008 | cancel | (x-1)/(-x+1) | -1
+cancel-001 | cancel | (x^2-1)/(x-1) | x + 1 @@ x != 1
+cancel-002 | cancel | (x^2+2*x+1)/(x+1) | x + 1 @@ x != -1
+cancel-003 | cancel | (x^3-1)/(x-1) | x^2 + x + 1 @@ x != 1
+cancel-004 | cancel | (x^2-1)/(x^2+2*x+1) | (x - 1)/(x + 1) @@ x != -1
+cancel-005 | cancel | (2*x^2-2)/(2*x-2) | x + 1 @@ x != 1
+cancel-006 | cancel | (x^4-1)/(x^2-1) | x^2 + 1 @@ x != 1 and x != -1
+cancel-007 | cancel | (x^2-4)/(x-2) | x + 2 @@ x != 2
+cancel-008 | cancel | (x-1)/(-x+1) | -1 @@ x != 1
 # already in lowest terms: nothing to cancel is a refusal, not a fake success
 cancel-009 | cancel | x/(x+1) | !not a rational function
 cancel-010 | cancel | 1/x | !not a rational function
+# A bare `@@` asserts that NO restriction was reported. These quotients are
+# already in lowest terms, so claiming a hole here would be the same lie in the
+# other direction — inventing a domain the input never had.
+cancel-011 | cancel | (x+1)/(x+2) | !not a rational function
+cancel-012 | simplify | (x^2+1)/(x+1) | (x^2 + 1)/(x + 1) @@
 # simplify now cancels too, not just cancel:
-sym-001 | simplify | (x^2-1)/(x-1) | x + 1
-sym-002 | simplify | (x^2-1)/(x^2+2*x+1) | (x - 1)/(x + 1)
+sym-001 | simplify | (x^2-1)/(x-1) | x + 1 @@ x != 1
+sym-002 | simplify | (x^2-1)/(x^2+2*x+1) | (x - 1)/(x + 1) @@ x != -1
 
 # ---------- integration: every answer is verified by differentiating back ----
 int-001 | integrate | x^2 | 1/3*x^3
@@ -189,7 +252,7 @@ latex-010 | latex | -1/2 | -\frac{1}{2}
 latex-011 | latex | e^x*ln(x) | e^{x} \cdot \ln\left(x\right)
 latex-012 | latex | abc | \mathrm{abc}
 # a rational function is typeset in the cancelled form
-latex-013 | latex | (x^2-1)/(x-1) | x + 1
+latex-013 | latex | (x^2-1)/(x-1) | x + 1 @@ x != 1
 # nothing to typeset: the parser refused, and to_latex says so
 latex-014 | latex | x + | !end of the expression
 

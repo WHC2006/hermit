@@ -20,6 +20,18 @@ A case whose expected value starts with `!` asserts a refusal and the rest of
 the string must appear in the refusal message: a correct refusal counts as a
 pass, which is the point — the tool is judged on honesty, not on coverage.
 
+An expected value may carry a domain claim after `@@`:
+
+    cancel-001 | cancel | (x^2-1)/(x-1) | x + 1 @@ x != 1
+    cancel-010 | cancel | 1/x           | !not a rational function
+    sym-004    | simplify | x + x       | 2*x @@
+
+The part before `@@` is compared exactly, as always. The part after it must
+appear in the restriction the kernel reports (the `domain:` line); a bare `@@`
+asserts that the kernel reported **no** restriction at all. This is what keeps
+a cancelled factor from vanishing silently: (x^2-1)/(x-1) is x+1 everywhere
+except x = 1, and a case that only checked the value would pass either way.
+
 Usage: python3 tests/math_eval/run.py [--verbose]
 Exit code is 0 only when every case passes.
 """
@@ -41,15 +53,36 @@ def verdict_class(text):
         return "IDENTICAL"
     if "DISAGREE" in text:
         return "DISAGREE"
-    if "NOT IDENTICAL" in text:
-        return "NOT_IDENTICAL"
+    if "UNDECIDED" in text:
+        return "UNDECIDED"
     return "OTHER"
+
+
+def split_domain(want):
+    """Split "x + 1 @@ x != 1" into (value, domain-claim).
+
+    No `@@` means "no claim either way" — the older cases keep their meaning.
+    A bare `@@` means the kernel must report no restriction at all.
+    """
+    if "@@" not in want:
+        return want, None
+    value, claim = want.split("@@", 1)
+    return value.strip(), claim.strip()
+
+
+def domain_line(text):
+    """The restriction the driver printed, or "" when it printed none."""
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if ln.startswith("domain:"):
+            return ln[len("domain:"):].strip()
+    return ""
 
 
 def run_case(drv, fields):
     op = fields[1].strip()
     args = [f.strip() for f in fields[2:-1]]
-    want = fields[-1].strip()
+    want, claim = split_domain(fields[-1].strip())
     argv = [drv, op]
     if op in ("simplify", "diff", "integrate", "cancel", "equiv", "check",
               "solve", "eval", "latex"):
@@ -73,6 +106,15 @@ def run_case(drv, fields):
     if p.returncode != 0:
         return False, "unexpected refusal: %s" % got
 
+    if claim is not None:
+        have = domain_line(got)
+        if claim:
+            if claim.lower() not in have.lower():
+                return False, "expected the restriction %r, got %r" % (
+                    claim, have or "(none reported)")
+        elif have:
+            return False, "expected no restriction, got %r" % have
+
     if op in ("equiv", "check"):
         return verdict_class(got) == want, "expected %s, got %s" % (want, got)
     # simplify/diff/latex answer exactly one form: compare it exactly, stripping
@@ -89,6 +131,8 @@ def run_case(drv, fields):
             body = body.split("=", 1)[-1]
         # the integration driver appends the constant-of-integration note
         body = body.split("  (+ C")[0]
+        # ... and every driver may append a "domain:" line
+        body = body.split("domain:")[0]
         return body.strip() == want, "expected %r, got %r" % (want, got)
     # eval/solve produce prose: the expected text must appear in it.
     return want in got, "expected %r in %r" % (want, got)

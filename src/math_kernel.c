@@ -105,6 +105,73 @@ static int i128_sqrt(i128 v, i128 *out) {
   return 0;
 }
 
+/* floor(v ** (1/k)) for v >= 0, exact integer arithmetic. Returns -1 on
+ * overflow, 0 on success. Used to fold 8^(1/3) to 2 and 4^(1/2) to 2 — the
+ * kernel already did the second through sqrt(), and the inconsistency (one
+ * spelling folds, the other does not) was the bug. */
+static int i128_nth_root(i128 v, int k, i128 *out) {
+  if (k <= 0)
+    return -1;
+  if (k == 2)
+    return i128_sqrt(v, out);
+  if (v < 0 || v > ((i128)1 << 100))
+    return -1; /* keep well inside i128 for the power test below */
+  if (v < 2) {
+    *out = v;
+    return 0;
+  }
+  unsigned __int128 x = (unsigned __int128)v, g = x;
+  /* Newton on integers, the same shape as i128_sqrt. */
+  for (;;) {
+    unsigned __int128 p = 1;
+    for (int i = 0; i < k; i++) {
+      if (p > x || g == 0) {
+        p = 0;
+        break;
+      }
+      p *= g;
+    }
+    if (g == 0 || p <= x)
+      break;
+    unsigned __int128 ng = ((unsigned __int128)(k - 1) * g + x / p) / (unsigned __int128)k;
+    if (ng >= g) {
+      g--;
+      break;
+    }
+    g = ng;
+  }
+  while (g > 0) {
+    unsigned __int128 p = 1;
+    int over = 0;
+    for (int i = 0; i < k; i++) {
+      if (p > x / (g ? g : 1)) {
+        over = 1;
+        break;
+      }
+      p *= g;
+    }
+    if (!over && p <= x)
+      break;
+    g--;
+  }
+  while (1) {
+    unsigned __int128 p = 1, gg = g + 1;
+    int over = 0;
+    for (int i = 0; i < k; i++) {
+      if (p > x / gg) {
+        over = 1;
+        break;
+      }
+      p *= gg;
+    }
+    if (over || p > x)
+      break;
+    g++;
+  }
+  *out = (i128)g;
+  return 0;
+}
+
 static void rat_norm(rat_t *r, i128 n, i128 d) {
   if (d == 0 || n == 0) {
     r->n = 0;
@@ -259,6 +326,11 @@ typedef struct {
 
 struct cst_math {
   char err[256];
+  /* Conditions the last answer silently dropped, if any. Cancelling (x^2-1)/
+   * (x-1) to x+1 is true except where the cancelled factor is zero, and a
+   * derivation that loses that hole never gets it back: the caller appends
+   * this to whatever it prints. Empty means "no restriction found". */
+  char cond[192];
   char vars[MAX_VARS][MAX_NAME];
   int nvars;
   void **arena;
@@ -869,13 +941,84 @@ static node *parse_power(lex_t *L, int depth) {
   node *ex = parse_power(L, depth + 1); /* right associative */
   if (!ex)
     return NULL;
-  if (ex->kind == N_NUM && rat_integer(ex->num) && ex->num.n >= 0 &&
-      ex->num.n <= MAX_INT_EXP)
-    return pow_node(L->m, base, (int)ex->num.n);
+  /* The exponent arrives as a tree: "-2" is N_NEG(2), not the number -2,
+   * because a leading minus binds looser than '^'. Read the integer out of
+   * either shape, or the negative-exponent handling below never fires. */
+  int ex_neg = 0;
+  node *ex_num = ex;
+  if (ex->kind == N_NEG && ex->a) {
+    ex_neg = 1;
+    ex_num = ex->a;
+  }
+  /* "1/2" in an exponent is a division node and "-1/2" a division whose
+   * numerator is N_NEG(1) — the parser has no constant folding, and the minus
+   * binds to the numerator, not to the quotient. Fold the literal cases here so
+   * `x^(1/2)` and `sqrt(x)` end up as one tree instead of two spellings the
+   * equivalence check then has to report as undecided. */
+  if (ex_num->kind == N_DIV && ex_num->a && ex_num->b) {
+    node *nnum = ex_num->a, *nden = ex_num->b;
+    int inner_neg = 0;
+    if (nnum->kind == N_NEG && nnum->a) {
+      inner_neg = 1;
+      nnum = nnum->a;
+    }
+    if (nnum->kind == N_NUM && nden->kind == N_NUM &&
+        !rat_zero(nden->num)) {
+      rat_t q;
+      if (rat_div(nnum->num, nden->num, &q) == 0) {
+        if (inner_neg)
+          q.n = -q.n;
+        ex_num = num_node(L->m, q);
+      }
+    }
+  }
+  /* Integer exponents, negative included: x^(-2) is 1/x^2, and treating it as
+   * an opaque atom made `1/x` and `x^(-1)` two different expressions that
+   * sample identically — an equivalence the kernel could not decide and
+   * therefore mis-reported. A negative power is rewritten as a reciprocal so
+   * there is exactly one internal spelling for a negative exponent. */
+  if (ex_num->kind == N_NUM && rat_integer(ex_num->num) &&
+      ex_num->num.n <= MAX_INT_EXP && ex_num->num.n >= -MAX_INT_EXP) {
+    int e = (int)ex_num->num.n;
+    if (ex_neg)
+      e = -e;
+    if (e >= 0)
+      return pow_node(L->m, base, e);
+    node *one = int_node(L->m, 1);
+    node *pos = pow_node(L->m, base, -e);
+    return (one && pos) ? bin_node(L->m, N_DIV, one, pos) : NULL;
+  }
+  /* A square root has two spellings in ordinary notation — sqrt(x) and
+   * x^(1/2) — and the parser used to keep them as different atoms, so
+   * `equiv sqrt(x) x^(1/2)` reported NOT IDENTICAL for one function. Fold the
+   * half-power onto F_SQRT: that is the spelling the printer emits and the one
+   * the derivative and evaluator already understand. x^(-1/2) becomes
+   * 1/sqrt(x) for the same reason. */
+  if (ex_num->kind == N_NUM) {
+    /* Read the sign off the folded rational, not off where the minus happened
+     * to sit in the source: "x^(-1/2)" and "x^(-(1/2))" are the same thing. */
+    rat_t v = ex_num->num;
+    if (ex_neg)
+      v.n = -v.n;
+    int is_half = v.n == 1 && v.d == 2;
+    int is_neg_half = v.n == -1 && v.d == 2;
+    if (is_half || is_neg_half) {
+      node *root = func_node(L->m, F_SQRT, base);
+      if (!root)
+        return NULL;
+      if (is_half)
+        return root;
+      node *one = int_node(L->m, 1);
+      return one ? bin_node(L->m, N_DIV, one, root) : NULL;
+    }
+  }
   node *n = node_new(L->m, N_DIV); /* non-integer power: opaque atom */
   n->kind = N_POW;
   n->a = base;
-  n->b = ex;
+  /* Store the folded exponent, not the source tree: "x^(1/3)" arrives as a
+   * division node, and keeping that node meant the exact-root folding below
+   * never recognised it as the rational 1/3. */
+  n->b = ex_num;
   n->exp = -1;
   return n;
 }
@@ -1243,6 +1386,128 @@ static term *opaque_term(cst_math_t *m, node *n) {
   return term_new(m, rat_i(1), a);
 }
 
+/* Exact trig values at rational multiples of pi: sin(pi) = 0, cos(pi) = -1,
+ * sin(pi/2) = 1, cos(pi/2) = 0. Without these the kernel answers `sin(pi)` with
+ * the floating literal 1.2246e-16 — not a rounding detail but a different
+ * number, and one a derivation will happily write down as "≈ 0" and then treat
+ * as if it had been proven zero. Only the quarter turns are tabulated; that is
+ * all a derivation needs to kill a boundary term, and a partial table that
+ * refuses the rest is better than a general sin(pi*q) machine that would have
+ * to approximate sqrt(3)/2 on the way.
+ *
+ * Returns 1 and sets *out when the argument was k*pi for a known k, 0 otherwise
+ * (in which case the atom stays as it is). */
+static int pi_multiple(const node *arg, rat_t *k) {
+  /* arg is one of: pi, pi/c, (a/b)*pi, pi*a/b, -pi, ... The canonical form
+   * always puts the constant factor first, so peel a coefficient off the
+   * product and a divisor off the quotient. */
+  if (arg->kind == N_FUNC && arg->fn == F_PI) {
+    *k = rat_i(1);
+    return 1;
+  }
+  if (arg->kind == N_MUL && arg->a && arg->b) {
+    if (arg->a->kind == N_NUM && arg->b->kind == N_FUNC && arg->b->fn == F_PI) {
+      *k = arg->a->num;
+      return 1;
+    }
+    return 0;
+  }
+  if (arg->kind == N_DIV && arg->a && arg->b && arg->b->kind == N_NUM &&
+      !rat_zero(arg->b->num)) {
+    rat_t kk;
+    if (!pi_multiple(arg->a, &kk))
+      return 0;
+    if (rat_div(kk, arg->b->num, k) != 0)
+      return 0;
+    return 1;
+  }
+  if (arg->kind == N_NEG && arg->a) {
+    rat_t kk;
+    if (!pi_multiple(arg->a, &kk))
+      return 0;
+    kk.n = -kk.n;
+    *k = kk;
+    return 1;
+  }
+  return 0;
+}
+
+/* sin/cos at k*pi, for the angles whose value is exactly rational. Only those:
+ * sin(pi/3) is sqrt(3)/2, which this table must leave alone rather than
+ * round. The entries are stored as rationals so a value like 1/2 comes out
+ * exact instead of as the floating literal 0.5. *known stays 0 for anything
+ * not tabulated. */
+static void trig_exact_at_pi(int fn, rat_t k, rat_t *out, int *known) {
+  /* Reduce k modulo 2, so one table covers every turn. */
+  rat_t two = rat_i(2), q, r;
+  if (rat_div(k, two, &q) == 0) {
+    i128 whole = q.n / q.d; /* truncating division; sign handled below */
+    rat_t w = rat_i(whole);
+    if (rat_mul(w, two, &r) == 0 && rat_sub(k, r, &k) != 0)
+      return;
+  }
+  /* k in (-2, 2). Only the rational-valued angles appear; sin/cos are stored
+   * separately because they differ at the sixths. */
+  static const struct {
+    i128 n, d;
+    int has_sin, has_cos;
+    i128 sin_n, sin_d, cos_n, cos_d;
+  } T[] = {
+      /* 0 */ {0, 1, 1, 1, 0, 1, 1, 1},
+      /* pi/6:  sin = 1/2, cos = sqrt(3)/2 (not rational) */
+      {1, 6, 1, 0, 1, 2, 0, 1},
+      /* pi/3:  cos = 1/2, sin = sqrt(3)/2 */
+      {1, 3, 0, 1, 0, 1, 1, 2},
+      /* pi/2:  sin = 1, cos = 0 */
+      {1, 2, 1, 1, 1, 1, 0, 1},
+      /* pi:    sin = 0, cos = -1 */
+      {1, 1, 1, 1, 0, 1, -1, 1},
+      /* 3pi/2: sin = -1, cos = 0 */
+      {3, 2, 1, 1, -1, 1, 0, 1},
+      /* 5pi/6: sin = 1/2, cos = -sqrt(3)/2 */
+      {5, 6, 1, 0, 1, 2, 0, 1},
+      /* 2pi/3: cos = -1/2, sin = sqrt(3)/2 */
+      {2, 3, 0, 1, 0, 1, -1, 2},
+      /* the negatives of the above */
+      {-1, 6, 1, 0, -1, 2, 0, 1},
+      {-1, 3, 0, 1, 0, 1, 1, 2},
+      {-1, 2, 1, 1, -1, 1, 0, 1},
+      {-1, 1, 1, 1, 0, 1, -1, 1},
+      {-3, 2, 1, 1, 1, 1, 0, 1},
+      {-5, 6, 1, 0, -1, 2, 0, 1},
+      {-2, 3, 0, 1, 0, 1, -1, 2},
+  };
+  for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
+    if (k.n != T[i].n || k.d != T[i].d)
+      continue;
+    int want_sin = (fn == F_SIN || fn == F_TAN);
+    if (want_sin && !T[i].has_sin)
+      return;
+    if (fn == F_COS && !T[i].has_cos)
+      return;
+    if (fn == F_TAN) {
+      /* tan = sin/cos, exact only when the cosine is rational and non-zero. */
+      if (!T[i].has_cos || (T[i].cos_n == 0))
+        return;
+      rat_t sn, cs;
+      rat_norm(&sn, T[i].sin_n, T[i].sin_d);
+      rat_norm(&cs, T[i].cos_n, T[i].cos_d);
+      if (rat_div(sn, cs, out) != 0)
+        return;
+      *known = 1;
+      return;
+    }
+    if (fn == F_SIN) {
+      rat_norm(out, T[i].sin_n, T[i].sin_d);
+      *known = 1;
+      return;
+    }
+    rat_norm(out, T[i].cos_n, T[i].cos_d);
+    *known = 1;
+    return;
+  }
+}
+
 static int poly_from_node(cst_math_t *m, node *n, poly *out) {
   poly_init(out);
   switch (n->kind) {
@@ -1330,6 +1595,24 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
           return 0;
         }
       }
+      /* Not a rational argument — but it may be an exact multiple of pi, which
+       * has a tabulated value. This has to sit outside the `have` block on
+       * purpose: pi is not a rational, so the rational path never sees it, and
+       * keeping the check inside there left sin(pi) at the floating literal
+       * 1.2e-16. */
+      if (n->fn == F_SIN || n->fn == F_COS || n->fn == F_TAN) {
+        rat_t k, exact;
+        int known = 0;
+        if (pi_multiple(arg, &k))
+          trig_exact_at_pi(n->fn, k, &exact, &known);
+        if (known) {
+          term *t = term_new(m, exact, NULL);
+          if (!t)
+            return -1;
+          poly_push(out, t);
+          return 0;
+        }
+      }
       if (arg->kind == N_FUNC || arg->kind == N_NUM || arg->kind == N_VAR) {
         node *base = func_node(m, n->fn, arg);
         if (!base)
@@ -1404,6 +1687,20 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
     poly d;
     if (poly_from_node(m, n->b, &d) != 0)
       return -1;
+    /* 0 divided by anything is 0 wherever the divisor is defined. Without this
+     * the division stays opaque, so a derivative that should fold to 0 comes
+     * back as "0/(2*sqrt(2))" — true, but not a form anyone wants to quote. */
+    poly num;
+    if (poly_from_node(m, n->a, &num) != 0)
+      return -1;
+    /* "0" arrives as one term whose coefficient is zero, not as an empty
+     * polynomial; combine first so both spellings are seen the same way. */
+    if (poly_combine(m, &num) != 0)
+      return -1;
+    if (!num.n || (num.n == 1 && !num.head->mono && rat_zero(num.head->coef))) {
+      poly_init(out);
+      return 0;
+    }
     if (d.n == 1 && !d.head->mono) {
       rat_t inv;
       if (rat_div(rat_i(1), d.head->coef, &inv) != 0) {
@@ -1418,6 +1715,22 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
           return -1;
         }
       return 0;
+    }
+    /* A/i where the numerator is the constant 1 and both sides are monomials:
+     * fold n->a into the atom's exponent so 2*1/x^2 and 2/x^2 land on the same
+     * term. Without this they are two atoms that print differently and compare
+     * as UNDECIDED even though they are one expression. */
+    if (num.n == 1 && !num.head->mono && rat_one(num.head->coef)) {
+      node *inv = n->b;
+      if (inv->kind == N_POW && inv->exp > 0) {
+        node *base = atom_base(m, inv->a);
+        atom *a = base ? atom_new(m, base, -inv->exp) : NULL;
+        term *t = a ? term_new(m, rat_i(1), a) : NULL;
+        if (!t)
+          return -1;
+        poly_push(out, t);
+        return 0;
+      }
     }
     term *t = opaque_term(m, n);
     if (!t)
@@ -1464,8 +1777,119 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
     return 0;
   }
   case N_POW: {
+    /* A negative exponent is a reciprocal, so it belongs in the atom's
+     * exponent: that is what makes 1/x^2 and x^(-2) the same term instead of
+     * two keys that print differently. exp == -1 is also the sentinel for a
+     * *symbolic* exponent (e^x, x^y), so the sign has to be read off n->b —
+     * treating the sentinel as a real exponent turned e^x into 1/e. */
     if (n->exp < 0) {
-      term *t = opaque_term(m, n);
+      int b_is_num = n->b && n->b->kind == N_NUM;
+      int b_is_neg_int = b_is_num && rat_integer(n->b->num) && n->b->num.n < 0;
+      /* A negative fractional exponent is NOT a negative integer one: reading
+       * 8^(-2/3) off the -1 sentinel made it 8^(-1) = 1/8 instead of 1/4. */
+      int b_is_neg_frac =
+          b_is_num && !rat_integer(n->b->num) && n->b->num.n < 0;
+      int real_neg = b_is_neg_int;
+      if (real_neg) {
+        node *base = atom_base(m, n->a);
+        atom *a = base ? atom_new(m, base, n->exp) : NULL;
+        term *t = a ? term_new(m, rat_i(1), a) : NULL;
+        if (!t)
+          return -1;
+        poly_push(out, t);
+        return 0;
+      }
+      if (b_is_neg_frac) {
+        /* Fold |exponent| first, then take the reciprocal: 8^(-2/3) is
+         * 1/(8^(2/3)) = 1/4. Only an exact root qualifies; anything else
+         * stays a symbolic power. */
+        rat_t mag = n->b->num;
+        mag.n = -mag.n;
+        poly bbase;
+        if (poly_from_node(m, n->a, &bbase) == 0 && bbase.n == 1 &&
+            !bbase.head->mono && bbase.head->coef.d == 1 &&
+            bbase.head->coef.n > 0) {
+          i128 q = mag.d, p = mag.n, rn;
+          if (i128_nth_root(bbase.head->coef.n, (int)q, &rn) == 0 && rn > 0) {
+            i128 chk = 1;
+            int over = 0;
+            for (i128 i = 0; i < q && !over; i++) {
+              if (chk > ((i128)1 << 110) / rn)
+                over = 1;
+              else
+                chk *= rn;
+            }
+            if (!over && chk == bbase.head->coef.n && p >= 0 && p <= 64) {
+              rat_t root, val;
+              rat_norm(&root, rn, 1);
+              val = rat_i(1);
+              int ok = 1;
+              for (i128 i = 0; i < p; i++)
+                if (rat_mul(val, root, &val) != 0) {
+                  ok = 0;
+                  break;
+                }
+              if (ok) {
+                rat_t inv;
+                if (rat_div(rat_i(1), val, &inv) == 0) {
+                  term *t = term_new(m, inv, NULL);
+                  if (!t)
+                    return -1;
+                  poly_push(out, t);
+                  return 0;
+                }
+              }
+            }
+          }
+        }
+      }
+      /* a^(p/q) with a a perfect q-th power is exact: 8^(1/3) = 2, 27^(1/3) =
+       * 3, 16^(1/4) = 2. sqrt() always did this; the generic power spelling
+       * did not, so 4^(1/2) folded and 8^(1/3) sat there as an atom. */
+      if (b_is_num && n->b->num.d > 1 && n->b->num.n > 0) {
+        poly bbase;
+        if (poly_from_node(m, n->a, &bbase) == 0 && bbase.n == 1 &&
+            !bbase.head->mono && bbase.head->coef.d == 1 &&
+            bbase.head->coef.n >= 0) {
+          i128 q = n->b->num.d, p = n->b->num.n;
+          i128 rn, rd;
+          if (i128_nth_root(bbase.head->coef.n, (int)q, &rn) == 0 &&
+              rn * rn >= 0) {
+            /* the root is exact only if rn^q reproduces the base */
+            i128 chk = 1;
+            int over = 0;
+            for (i128 i = 0; i < q && !over; i++) {
+              if (chk > (i128)1 << 110 / (rn ? rn : 1))
+                over = 1;
+              else
+                chk *= rn;
+            }
+            if (!over && chk == bbase.head->coef.n) {
+              rd = 1;
+              rat_t root, val;
+              rat_norm(&root, rn, rd);
+              /* raise the exact root to the numerator power */
+              if (p >= 0 && p <= 64) {
+                val = rat_i(1);
+                int ok = 1;
+                for (i128 i = 0; i < p; i++)
+                  if (rat_mul(val, root, &val) != 0) {
+                    ok = 0;
+                    break;
+                  }
+                if (ok) {
+                  term *t = term_new(m, val, NULL);
+                  if (!t)
+                    return -1;
+                  poly_push(out, t);
+                  return 0;
+                }
+              }
+            }
+          }
+        }
+      }
+      term *t = opaque_term(m, n); /* symbolic exponent: stays one atom */
       if (!t)
         return -1;
       poly_push(out, t);
@@ -1535,17 +1959,32 @@ overflow:
 /* ---------- poly -> node ---------- */
 
 static node *atoms_node(cst_math_t *m, atom *a) {
-  node *acc = NULL;
+  /* A monomial with a negative exponent prints as a quotient, because that is
+   * how a human writes it and therefore how the kernel has to spell it if
+   * `1/x^2` and `x^(-2)` are ever going to compare equal. Numerator and
+   * denominator are collected separately and joined once at the end. */
+  node *num = NULL, *den = NULL;
   for (atom *x = a; x; x = x->next) {
-    node *piece =
-        x->exp == 1 ? x->base : pow_node(m, x->base, x->exp);
+    int e = x->exp < 0 ? -x->exp : x->exp;
+    node *piece = e == 1 ? x->base : pow_node(m, x->base, e);
     if (!piece)
       return NULL;
-    acc = acc ? bin_node(m, N_MUL, acc, piece) : piece;
-    if (!acc)
-      return NULL;
+    if (x->exp < 0) {
+      den = den ? bin_node(m, N_MUL, den, piece) : piece;
+      if (!den)
+        return NULL;
+    } else {
+      num = num ? bin_node(m, N_MUL, num, piece) : piece;
+      if (!num)
+        return NULL;
+    }
   }
-  return acc;
+  if (!den)
+    return num;
+  node *one = int_node(m, 1);
+  if (!one)
+    return NULL;
+  return bin_node(m, N_DIV, num ? num : one, den);
 }
 
 static int term_cmp_print(const void *pa, const void *pb) {
@@ -1582,6 +2021,15 @@ static node *poly_to_node(cst_math_t *m, poly *p) {
       tn = num_node(m, mag);
     } else if (rat_one(mag)) {
       tn = body;
+    } else if (body->kind == N_DIV) {
+      /* The coefficient belongs in the numerator: "2 * (1/x^2)" is 2/x^2, and
+       * printing the product of a number and a quotient is how the same
+       * expression ends up with two spellings that compare as undecided. */
+      node *c = num_node(m, mag);
+      node *up = (body->a->kind == N_NUM && rat_one(body->a->num))
+                     ? c
+                     : (c ? bin_node(m, N_MUL, c, body->a) : NULL);
+      tn = up ? bin_node(m, N_DIV, up, body->b) : NULL;
     } else {
       node *c = num_node(m, mag);
       tn = c ? bin_node(m, N_MUL, c, body) : NULL;
@@ -1963,6 +2411,10 @@ const char *cst_math_error(const cst_math_t *m) {
   return m ? m->err : "no kernel";
 }
 
+const char *cst_math_conditions(const cst_math_t *m) {
+  return m ? m->cond : "";
+}
+
 /* Conservative: this many significant digits is what the evaluator really
  * carries, not what LDBL_DIG advertises. */
 int cst_math_digits(void) {
@@ -1984,8 +2436,15 @@ static int resolve_var(cst_math_t *m, const char *var) {
  * a cancelled rational function if that is shorter. One decision, used by
  * both the text and the LaTeX printers, so what you see typeset is what
  * `simplify` would have returned. NULL when neither exists; the error says
- * why. */
-static node *canon_best(cst_math_t *m, node *n) {
+ * why.
+ *
+ * `var` is the variable cancellation may divide out. Every operator that
+ * produces a tree (diff, integrate, cancel) must funnel its result through
+ * here before printing: otherwise one operator hands back a form the next one
+ * would have rewritten, and -2*x/x^4 reaches the user as the derivative of
+ * 1/x^2. That is not a cosmetic problem — a chain of derivations reads back
+ * the un-simplified step as if it were final. */
+static node *canon_best_in(cst_math_t *m, node *n, int cv) {
   node *plain = canon_node(m, n);
   char *ptext = plain ? render(m, plain) : NULL;
   /* (x^2-1)/(x-1) has no polynomial canonical form: the quotient stays opaque
@@ -2000,33 +2459,55 @@ static node *canon_best(cst_math_t *m, node *n) {
     free(ptext);
     return NULL;
   }
-  int v = var_index(m, "x", 1);
+  int v = cv;
+  /* Cancelling records a domain restriction as a side effect. If the cancelled
+   * form ends up not being the answer, that restriction belongs to a form we
+   * are not returning, so restore the previous one. */
+  char saved_cond[192];
+  snprintf(saved_cond, sizeof saved_cond, "%s", m->cond);
   node *cancelled = v >= 0 ? cancel_common_factor(m, n, v) : NULL;
   node *best = plain;
+  int took_cancelled = 0;
   if (cancelled) {
     node *cn = canon_node(m, cancelled);
     char *ctext = cn ? render(m, cn) : NULL;
-    if (ctext && (!ptext || strlen(ctext) < strlen(ptext)))
+    if (ctext && (!ptext || strlen(ctext) < strlen(ptext))) {
       best = cn;
+      took_cancelled = 1;
+    }
     free(ctext);
   }
+  if (!took_cancelled)
+    snprintf(m->cond, sizeof m->cond, "%s", saved_cond);
   free(ptext);
   if (best)
     m->err[0] = 0; /* a cancellation attempt that refused is not a failure */
   return best;
 }
 
+/* Every existing caller means "the variable x" here; diff and integrate know
+ * their own variable and call the _in form directly. */
+static node *canon_best(cst_math_t *m, node *n) {
+  return canon_best_in(m, n, var_index(m, "x", 1));
+}
+
 char *cst_math_simplify(cst_math_t *m, const char *expr) {
   m->err[0] = 0;
+  m->cond[0] = 0;
   node *n = parse_all(m, expr);
   if (!n)
     return NULL;
   node *best = canon_best(m, n);
+  /* The canonical form may have cancelled a factor the input still had in a
+   * denominator. The value stays on its own: the restriction travels beside it
+   * through cst_math_conditions(), so it cannot be lost by a caller that only
+   * wanted the expression, and cannot be mistaken for part of it. */
   return best ? render(m, best) : NULL;
 }
 
 char *cst_math_diff(cst_math_t *m, const char *expr, const char *var) {
   m->err[0] = 0;
+  m->cond[0] = 0;
   node *n = parse_all(m, expr);
   if (!n)
     return NULL;
@@ -2036,7 +2517,15 @@ char *cst_math_diff(cst_math_t *m, const char *expr, const char *var) {
   node *d = diff_node(m, n, v, 0);
   if (!d)
     return NULL;
-  char *out = canon_text(m, d);
+  /* Through the same channel simplify uses, not a plain canon_node: the raw
+   * quotient rule hands back -2*x/x^4 for d/dx(1/x^2), which is true and
+   * useless. Funnelling here means every operator in the kernel speaks one
+   * dialect, so a step quoted from `diff` can be fed straight back into
+   * `equiv` without the two disagreeing about spelling. */
+  node *best = canon_best_in(m, d, v);
+  if (!best)
+    best = d;
+  char *out = render(m, best);
   if (!out && !m->err[0])
     snprintf(m->err, sizeof m->err, "derivative did not simplify");
   return out;
@@ -2048,6 +2537,7 @@ char *cst_math_diff(cst_math_t *m, const char *expr, const char *var) {
  * says so: this is a display copy, not a claim of simplification. */
 char *cst_math_to_latex(cst_math_t *m, const char *expr) {
   m->err[0] = 0;
+  m->cond[0] = 0;
   node *n = parse_all(m, expr);
   if (!n)
     return NULL;
@@ -2145,6 +2635,7 @@ static int parse_subs(cst_math_t *m, const char *subs, env_t *e) {
 int cst_math_eval_num(cst_math_t *m, const char *expr, const char *subs,
                       long double *out) {
   m->err[0] = 0;
+  m->cond[0] = 0;
   node *n = parse_all(m, expr);
   if (!n)
     return -1;
@@ -2163,6 +2654,7 @@ int cst_math_eval_num(cst_math_t *m, const char *expr, const char *subs,
 
 char *cst_math_eval_text(cst_math_t *m, const char *expr, const char *subs) {
   m->err[0] = 0;
+  m->cond[0] = 0;
   node *n = parse_all(m, expr);
   if (!n)
     return NULL;
@@ -2269,6 +2761,7 @@ static long double sample_diff(cst_math_t *m, node *na, node *nb, int *usable) {
 
 char *cst_math_equiv_text(cst_math_t *m, const char *a, const char *b) {
   m->err[0] = 0;
+  m->cond[0] = 0;
   node *na = parse_all(m, a);
   if (!na)
     return NULL;
@@ -2286,25 +2779,32 @@ char *cst_math_equiv_text(cst_math_t *m, const char *a, const char *b) {
   }
   int usable = 0;
   long double worst = sample_diff(m, na, nb, &usable);
-  if (sa && sb)
-    cst_buf_printf(&out, "NOT IDENTICAL as polynomial form:\n  A: %s\n  B: %s\n",
-                   sa, sb);
-  else
-    cst_buf_printf(&out, "canonical form unavailable: %s\n",
-                   m->err[0] ? m->err : "unknown reason");
+  /* The head line carries the logical status, and there are three of them, not
+   * two. A sampled counterexample is a proof: the two are not the same
+   * expression, full stop — that is DISAGREE. Sampling that agrees proves
+   * nothing, and neither does a pair of canonical forms that differ but sample
+   * the same (1/x and x^(-1) are one function in two spellings): that is
+   * UNDECIDED, and calling it "not identical" was the kernel claiming a
+   * verdict it had not reached. */
   if (!usable)
-    cst_buf_puts(&out, "numeric sampling: no point where both sides are in "
-                       "domain — no verdict");
+    cst_buf_puts(&out, "UNDECIDED: no sampled point is in both domains\n");
   else if (worst < 1e-13L)
-    cst_buf_printf(&out,
-                   "numeric check: agree on all %d sample points (worst scaled "
-                   "gap %.2Le). Necessary, not proof.",
+    cst_buf_printf(&out, "UNDECIDED: agree on all %d sample points "
+                         "(worst scaled gap %.2Le)\n",
                    usable, worst);
   else
-    cst_buf_printf(&out,
-                   "numeric check: DISAGREE, worst scaled gap %.3Le on %d "
-                   "sample points",
+    cst_buf_printf(&out, "DISAGREE: worst scaled gap %.3Le on %d sample "
+                         "points\n",
                    worst, usable);
+  if (sa && sb)
+    cst_buf_printf(&out, "  A: %s\n  B: %s\n", sa, sb);
+  else
+    cst_buf_printf(&out, "  (canonical form unavailable: %s)\n",
+                   m->err[0] ? m->err : "unknown reason");
+  if (usable && worst < 1e-13L)
+    cst_buf_puts(&out, "Sampling that agrees is necessary, not proof: these "
+                       "may still differ on a set of measure zero, or off the "
+                       "sampled range.");
   free(sa);
   free(sb);
   return cst_buf_steal(&out);
@@ -2313,6 +2813,7 @@ char *cst_math_equiv_text(cst_math_t *m, const char *a, const char *b) {
 char *cst_math_check_text(cst_math_t *m, const char *f, const char *F,
                           const char *var) {
   m->err[0] = 0;
+  m->cond[0] = 0;
   const char *v = (var && *var) ? var : "x";
   char *dF = cst_math_diff(m, F, v);
   cst_buf_t b = {0};
@@ -2599,6 +3100,87 @@ static int up_rational(cst_math_t *m, node *n, int var, upoly_t *num,
   return 0;
 }
 
+/* The excluded points of a cancelled factor g, as a domain restriction:
+ * "x != 1" for the linear case, "x != 2 and x != 3" when both roots are
+ * rational, and — when they are not — the factor named as a whole
+ * ("x^2 - 2 != 0") rather than approximated, the same rule the quadratic
+ * solver follows. */
+static void cond_excluded(cst_math_t *m, const upoly_t *g, int var,
+                          cst_buf_t *b) {
+  const char *v = m->vars[var];
+  char t[80];
+  if (g->deg == 1) {
+    /* a*x + b == 0  ->  x = -b/a, exactly. */
+    rat_t r;
+    if (rat_div(g->c[0], g->c[1], &r) != 0)
+      return;
+    r.n = -r.n;
+    rat_text(r, t, sizeof t);
+    cst_buf_printf(b, "%s != %s", v, t);
+    return;
+  }
+  if (g->deg == 2) {
+    rat_t disc, ac4, t4;
+    if (rat_mul(g->c[1], g->c[1], &disc) != 0 ||
+        rat_mul(g->c[2], g->c[0], &ac4) != 0 ||
+        rat_mul(rat_i(4), ac4, &t4) != 0 || rat_sub(disc, t4, &disc) != 0 ||
+        disc.n < 0 || disc.d != 1)
+      goto name_the_factor;
+    i128 sq;
+    if (i128_sqrt(disc.n, &sq) != 0 || sq * sq != disc.n)
+      goto name_the_factor;
+    rat_t n2a, r1, r2;
+    if (rat_mul(rat_i(2), g->c[2], &n2a) != 0)
+      goto name_the_factor;
+    rat_t nb = g->c[1];
+    nb.n = -nb.n;
+    rat_t s1 = {sq, 1}, s2 = {-sq, 1}, p1, p2;
+    if (rat_add(nb, s1, &p1) != 0 || rat_add(nb, s2, &p2) != 0 ||
+        rat_div(p1, n2a, &r1) != 0 || rat_div(p2, n2a, &r2) != 0)
+      goto name_the_factor;
+    rat_text(r1, t, sizeof t);
+    cst_buf_printf(b, "%s != %s", v, t);
+    if (r1.n != r2.n || r1.d != r2.d) { /* a double root needs naming once */
+      rat_text(r2, t, sizeof t);
+      cst_buf_printf(b, " and %s != %s", v, t);
+    }
+    return;
+  }
+name_the_factor : {
+  node *pn = up_to_node(m, g, var);
+  if (!pn)
+    return;
+  print_node(m, pn, 0, b);
+  cst_buf_puts(b, " != 0");
+}
+}
+
+/* Record the hole a cancellation used up: (x^2-1)/(x-1) is x+1 only where the
+ * cancelled factor x-1 was non-zero. m->cond carries that restriction to
+ * cst_math_conditions(), which the printers show next to the answer. Chained
+ * cancellations accumulate, so two holes are not reported as one. Overflow of
+ * the fixed buffer degrades to the first restriction rather than to silence:
+ * a partial "unless" is still more honest than none. */
+static void record_cancel_conditions(cst_math_t *m, const upoly_t *g, int var) {
+  if (g->deg <= 0)
+    return;
+  cst_buf_t b = {0};
+  cond_excluded(m, g, var, &b);
+  char *add = cst_buf_steal(&b);
+  if (!add) {
+    cst_buf_free(&b);
+    return;
+  }
+  size_t used = strlen(m->cond);
+  if (!add[0])
+    ; /* nothing nameable: leave the record as it stands */
+  else if (!used)
+    snprintf(m->cond, sizeof m->cond, "%s", add);
+  else if (used + 5 < sizeof m->cond)
+    snprintf(m->cond + used, sizeof m->cond - used, "; %s", add);
+  free(add);
+}
+
 /* Cancel the gcd of numerator and denominator. Returns NULL when there is
  * nothing to cancel, when the expression is not a rational function in var,
  * or when exact arithmetic overflowed — the caller then keeps the original
@@ -2640,6 +3222,13 @@ static node *cancel_common_factor(cst_math_t *m, node *n, int var) {
   node *dd = up_to_node(m, &qd, var);
   if (!nn || !dd)
     goto give_up;
+  /* The division was only valid where the cancelled factor was non-zero, and
+   * the quotient no longer says so. Record the roots of g so callers can print
+   * them: dropping a hole silently is exactly the lie this kernel exists to
+   * avoid. Roots are recorded exactly when g is linear (a*x+b), which is every
+   * cancellation the evaluator performs on degree-1 factors; a higher-degree g
+   * is named as a whole rather than factored with a guess. */
+  record_cancel_conditions(m, &g, var);
   if (qd.deg == 0 && rat_one(qd.c[0]))
     return nn;
   node *out = bin_node(m, N_DIV, nn, dd);
@@ -2691,6 +3280,7 @@ static int poly_coeffs(node *f, int var, rat_t c[3], int *other_vars,
 
 char *cst_math_solve_text(cst_math_t *m, const char *eq, const char *var) {
   m->err[0] = 0;
+  m->cond[0] = 0;
   const char *v = (var && *var) ? var : "x";
   const char *sign = strchr(eq, '=');
   node *lhs, *rhs;

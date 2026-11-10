@@ -113,17 +113,40 @@ int main(void) {
   CHECK_REFUSED(cst_math_eval_text(k, "1/0", NULL), "division by zero");
   CHECK_REFUSED(cst_math_eval_text(k, "sqrt(-1)", NULL), "sqrt of a negative");
 
-  /* ---- equivalence: identical, numerically agreeing, disagreeing ---- */
+  /* ---- equivalence: identical, undecided, disagreeing ----
+   *
+   * Three verdicts, not two. Agreeing samples prove nothing, so the answer is
+   * UNDECIDED; a sampled counterexample IS a proof, so the answer is DISAGREE.
+   * Calling both "NOT IDENTICAL" made the kernel claim a verdict it had not
+   * reached, and a model that quotes that line believes a correct step is
+   * wrong. */
   CHECK_HAS(cst_math_equiv_text(k, "(x+1)^2", "x^2 + 2*x + 1"), "IDENTICAL");
-  CHECK_HAS(cst_math_equiv_text(k, "(x+1)^2", "x^2 + 2*x + 2"),
-            "NOT IDENTICAL");
+  CHECK_HAS(cst_math_equiv_text(k, "(x+1)^2", "x^2 + 2*x + 2"), "DISAGREE");
   CHECK_HAS(cst_math_equiv_text(k, "(x+1)^2", "x^2 + 2*x + 2"), "DISAGREE");
   /* transcendental identities cannot be proven here: the verdict must say
-   * that sampling is necessary-but-not-proof */
+   * UNDECIDED and that sampling is necessary-but-not-proof */
+  CHECK_HAS(cst_math_equiv_text(k, "sin(x)^2 + cos(x)^2", "1"), "UNDECIDED");
   CHECK_HAS(cst_math_equiv_text(k, "sin(x)^2 + cos(x)^2", "1"),
-            "Necessary, not proof");
+            "necessary, not proof");
+  /* one function, two spellings: must be IDENTICAL, not UNDECIDED */
+  CHECK_HAS(cst_math_equiv_text(k, "1/x", "x^(-1)"), "IDENTICAL");
+  CHECK_HAS(cst_math_equiv_text(k, "sqrt(2)", "2^(1/2)"), "IDENTICAL");
   /* the identical-verdict path must be the exact one, not the sampler */
   CHECK_HAS(cst_math_equiv_text(k, "x+x", "2*x"), "IDENTICAL");
+
+  /* ---- exact constants: sin(pi) is 0, not 1.2e-16 ----
+   *
+   * A float answer here is worse than a refusal: a derivation writes it down
+   * as "approximately zero" and then treats it as if zero had been proven. */
+  CHECK_HAS(cst_math_simplify(k, "sin(pi)"), "0");
+  CHECK_HAS(cst_math_simplify(k, "cos(pi)"), "-1");
+  CHECK_HAS(cst_math_simplify(k, "sin(pi/6)"), "1/2");
+  /* irrational-valued angles must stay put rather than be rounded */
+  CHECK_HAS(cst_math_simplify(k, "sin(pi/3)"), "sin");
+
+  /* ---- exact roots: both spellings fold the same way ---- */
+  CHECK_HAS(cst_math_simplify(k, "8^(1/3)"), "2");
+  CHECK_HAS(cst_math_simplify(k, "2^(1/3)"), "2^(1/3)");
 
   /* ---- substitution check: is f the derivative of F? ---- */
   CHECK_HAS(cst_math_check_text(k, "2*x", "x^2", "x"), "IDENTICAL");

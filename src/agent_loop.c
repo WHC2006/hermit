@@ -261,10 +261,9 @@ static void put_workflow_math(cst_buf_t *b, const cst_agent_config_t *cfg) {
                     "means the kernel cannot decide it — say so in the "
                     "derivation, do not fill the gap with a guess.\n");
   if (tool_on(cfg, "run_shell"))
-    cst_buf_puts(b, "4) For what calc refuses (integrals, series, "
-                    "transcendental identities, numerical root finding), fall "
-                    "back to run_shell with python3 — a few substituted points "
-                    "beat re-reading your own algebra.\n");
+    cst_buf_puts(b, "4) `refused:` is a gap in the kernel, not licence for "
+                    "floats: python3 has no algebra, so use it for numeric steps "
+                    "only, and call that numeric, not proof.\n");
   if (tool_on(cfg, "task"))
     cst_buf_puts(b, "5) When the answer matters and the chain is long, get a "
                     "second opinion: `task` with agent=verify, giving it the "
@@ -396,8 +395,10 @@ static const char DEF_INTRO_MATH[] =
     "- Every numeric claim must be checked by something other than your own "
     "memory. `calc` is the first resort: it does exact rational arithmetic, "
     "symbolic differentiation and equivalence checks, so a step can be tested "
-    "rather than re-read. Use run_shell with python3 for what calc refuses. A "
-    "number you did not check is a guess; say so.\n"
+    "rather than re-read. It is in-process, no dependencies. A `refused:` "
+    "means this kernel cannot decide the step, not that another tool can. "
+    "python3 is numeric only (no sympy), so call its output numeric, not "
+    "exact. An unchecked number is a guess; say so.\n"
     "- Do not quote a formula you are unsure of. Re-derive it, or say you are "
     "unsure and name the assumption it would need.\n"
     "- State the domain and the assumptions (real/complex, branch cuts, "

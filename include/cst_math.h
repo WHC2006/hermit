@@ -32,6 +32,10 @@ void cst_math_free(cst_math_t *m);
 const char *cst_math_error(const cst_math_t *m);
 /* Significant decimal digits of the numeric evaluator (long double). */
 int cst_math_digits(void);
+/* Domain conditions the last simplification quietly used up, e.g.
+ * "x = 1" for (x^2-1)/(x-1) -> x+1. "" when the answer holds everywhere.
+ * Valid until the next call on the same kernel; never NULL. */
+const char *cst_math_conditions(const cst_math_t *m);
 
 /* Canonical form: expanded, like terms combined, exact rational
  * coefficients, terms ordered by descending degree. malloc'd or NULL. */
