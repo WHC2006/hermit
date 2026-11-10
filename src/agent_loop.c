@@ -252,13 +252,30 @@ static void put_workflow_math(cst_buf_t *b, const cst_agent_config_t *cfg) {
                     "step with edit_file as you settle it. The chat carries the "
                     "result and the reasoning why; the file carries every line, "
                     "so a later compaction cannot swallow the chain.\n");
+  if (tool_on(cfg, "calc"))
+    cst_buf_puts(b, "3) Check each step with calc before you commit to it: "
+                    "`equiv` asks whether two forms are the same expression, "
+                    "`check` asks whether f really is the derivative of F, "
+                    "`diff` differentiates, `eval` substitutes, `solve` handles "
+                    "degree 1 and 2 exactly. A verdict of `refused: <reason>` "
+                    "means the kernel cannot decide it — say so in the "
+                    "derivation, do not fill the gap with a guess.\n");
   if (tool_on(cfg, "run_shell"))
-    cst_buf_puts(b, "3) Check numerically before you commit to a step when a "
-                    "check is possible: python3 is available, and one line like "
-                    "`python3 -c 'from fractions import Fraction as F; ...'` "
-                    "beats re-reading your own algebra. Substitute back, "
-                    "differentiate and compare, or evaluate both sides.\n");
-  cst_buf_puts(b, "4) Close with the answer, the domain it holds on, and what "
+    cst_buf_puts(b, "4) For what calc refuses (integrals, series, "
+                    "transcendental identities, numerical root finding), fall "
+                    "back to run_shell with python3 — a few substituted points "
+                    "beat re-reading your own algebra.\n");
+  if (tool_on(cfg, "task"))
+    cst_buf_puts(b, "5) When the answer matters and the chain is long, get a "
+                    "second opinion: `task` with agent=verify, giving it the "
+                    "problem statement ONLY — never your derivation, never the "
+                    "answer, never a hint at which way you were going. If it "
+                    "agrees, that is real evidence. If it disagrees, the "
+                    "disagreement is the lead: find the first step where the "
+                    "two derivations part, and settle THAT step with calc. Do "
+                    "not average the two answers and do not assume yours is "
+                    "right because it came first.\n");
+  cst_buf_puts(b, "6) Close with the answer, the domain it holds on, and what "
                   "you could not verify. If a check failed, that comes first.\n");
   if (tool_on(cfg, "todo_write"))
     cst_buf_puts(b, "- Tick the todo items off as the steps are settled; an "
@@ -377,9 +394,10 @@ static const char DEF_INTRO_MATH[] =
     "line per step, each with the reason it is legal (substitution, a named "
     "identity, differentiation, an inequality rule).\n"
     "- Every numeric claim must be checked by something other than your own "
-    "memory: substitute back, differentiate the antiderivative, evaluate both "
-    "sides at a few points with run_shell (python3 is available), or compare "
-    "orders of magnitude. A number you did not check is a guess; say so.\n"
+    "memory. `calc` is the first resort: it does exact rational arithmetic, "
+    "symbolic differentiation and equivalence checks, so a step can be tested "
+    "rather than re-read. Use run_shell with python3 for what calc refuses. A "
+    "number you did not check is a guess; say so.\n"
     "- Do not quote a formula you are unsure of. Re-derive it, or say you are "
     "unsure and name the assumption it would need.\n"
     "- State the domain and the assumptions (real/complex, branch cuts, "
@@ -389,10 +407,18 @@ static const char DEF_INTRO_MATH[] =
     "you find which step is. Name that step and redo it; never adjust the "
     "check to fit.\n"
     "- If a step is beyond what you can verify, say so plainly and mark the "
-    "result unverified — do not dress it up as proven.\n\n";
+    "result unverified — do not dress it up as proven.\n"
+    "- Checking your own work has a blind spot: you will re-read the step you "
+    "already believe. An independent re-solve is the only check that escapes "
+    "it, so `task` agent=verify, handed the problem alone, is worth more than "
+    "another pass over your own algebra.\n\n";
 
-/* Refactor loop: find the blast radius, change it in one call, prove it. */
+/* Refactor loop: find the blast radius, change it in one call, prove it.
+ * Math mode never renames a symbol across a codebase, so the whole section is
+ * dead weight there (~1.3 KB of prompt per turn). */
 static void put_refactor(cst_buf_t *b, const cst_agent_config_t *cfg) {
+  if (math_mode(cfg))
+    return;
   if (!tool_on(cfg, "find_refs") && !tool_on(cfg, "rename_symbol") &&
       !tool_on(cfg, "syntax_check"))
     return;

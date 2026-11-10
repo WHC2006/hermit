@@ -125,6 +125,7 @@ CORE_SRC = \
 	src/tools/web.c \
 	src/tools/session_tools.c \
 	src/tools/refactor.c \
+	src/tools/math_tools.c \
 	src/tools/diff.c \
 	src/undo.c \
 	src/permissions.c \
@@ -138,6 +139,7 @@ CORE_SRC = \
 	src/mm_tool.c \
 	src/models.c src/model_registry.c \
 	src/metrics.c \
+	src/math_kernel.c \
 	src/hermit_glyph.c \
 	$(WEB_SRC)
 
@@ -173,6 +175,7 @@ TESTS = \
 	tests/test_tools_fs \
 	tests/test_tools_ext \
 	tests/test_refactor \
+	tests/test_math_kernel \
 	tests/test_registry \
 	tests/test_tool_meta \
 	tests/test_embed \
@@ -212,7 +215,7 @@ TEST_LIBS = -L$(SD_DIR) -lsashidown $(CURL_LIBS) $(RPATH_LIBS) $(TEST_SYS_LIBS)
 TEST_OS_SRC = src/os_compat.c src/os_win.c src/util.c
 # hermit_getenv is in os_compat.c (HERMIT_/CST_ dual env).
 
-.PHONY: all clean check demo sashidown-lib cmake-gcc cmake-clang asan install \
+.PHONY: all clean check demo test-math-eval sashidown-lib cmake-gcc cmake-clang asan install \
 	uninstall install-service help hermit-font cst-agent
 
 all: sashidown-lib hermit $(CST_CORE_LIB)
@@ -306,6 +309,17 @@ tests/test_pdf_text: tests/test_pdf_text.c src/pdf_text.c include/cst_pdf.h $(TE
 tests/test_markdown: tests/test_markdown.c $(SD_DIR)/libsashidown.a
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_markdown.c $(LDFLAGS) -lsashidown -lm
 
+# The kernel CLI behind tests/math_eval: same code path the calc tool uses.
+tools/calc_cli: tools/calc_cli.c $(CST_CORE_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tools/calc_cli.c $(CST_CORE_LIB) $(TEST_LIBS)
+
+test-math-eval: tools/calc_cli
+	@python3 tests/math_eval/run.py
+
+# The tool layer on top of the kernel: one call per op, through cst_tool_run.
+tools/calc_smoke: tools/calc_smoke.c $(CST_CORE_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tools/calc_smoke.c $(CST_CORE_LIB) $(TEST_LIBS)
+
 # Core tests reuse libcstcore.a — avoid recompiling ~35 .c files per binary.
 # Do not depend on the phony sashidown-lib target or every test relinks each check.
 tests/test_%: tests/test_%.c $(CST_CORE_LIB) $(SD_DIR)/libsashidown.a
@@ -314,8 +328,10 @@ tests/test_%: tests/test_%.c $(CST_CORE_LIB) $(SD_DIR)/libsashidown.a
 $(SD_DIR)/libsashidown.a: sashidown-lib
 
 # Build test binaries with make -j; run them one-by-one for readable logs.
-check: sashidown-lib $(TESTS)
+check: sashidown-lib $(TESTS) tools/calc_cli tools/calc_smoke
 	@set -e; for t in $(TESTS); do echo "== $$t"; ./$$t; done
+	@echo "== tools/calc_smoke"; ./tools/calc_smoke >/dev/null
+	@echo "== tests/math_eval"; python3 tests/math_eval/run.py
 
 # AddressSanitizer + UBSan rebuild (clears objects so sanitizer flags apply).
 asan:

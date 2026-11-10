@@ -3,6 +3,7 @@
  * models stop serializing reads, re-fetching truncations, and busy-waiting
  * on background jobs. */
 #include "cst_agent.h"
+#include "cst_subagent.h"
 #include "cst_tools.h"
 #include "cst_test_util.h"
 #include "os_compat.h"
@@ -57,7 +58,40 @@ int main(void) {
   char *gen = cst_agent_build_prompt(&cfg, CST_PROTO_NATIVE_EOS, NULL);
   need(gen, "general-purpose assistant", "general intro");
   need(gen, "Across turns", "general multi-turn");
+  /* general mode still names the refactor loop: it may touch a codebase */
+  need(gen, "Renaming or moving a symbol", "general keeps refactor guidance");
   free(gen);
+
+  /* math mode: the derivation frame is there and the refactor loop is not.
+   * Measured before the task tool is registered, so this number is math mode's
+   * own prompt — the tool schema task adds is a cost every mode pays. */
+  snprintf(cfg.mode, sizeof(cfg.mode), "math");
+  char *math = cst_agent_build_prompt(&cfg, CST_PROTO_NATIVE_EOS, NULL);
+  need(math, "math mode", "math intro");
+  need(math, "derivation.md", "derivation on disk");
+  need(math, "proof skeleton", "skeleton step");
+  need(math, "calc", "calc is the first-resort checker");
+  need(math, "refused:", "refusals must be reported, not guessed around");
+  EXPECT(math && !strstr(math, "Renaming or moving a symbol"),
+         "math omits the refactor loop");
+  EXPECT(math && !strstr(math, "find_refs for the blast radius"),
+         "math omits the find_refs line");
+  /* Dropping the ~1.3 KB refactor section paid for the calc workflow and still
+   * leaves math under 6 KB. Measure, do not trust the intent. */
+  EXPECT(math && strlen(math) < 6000,
+         "math prompt stays under 6 KB with the calc workflow");
+  free(math);
+
+  /* The verify step is gated on the task tool, so it only appears once that is
+   * registered — the guidance must not vanish just because nothing set it up. */
+  assert(cst_subagent_register_tool(dir) == 0);
+  char *math2 = cst_agent_build_prompt(&cfg, CST_PROTO_NATIVE_EOS, NULL);
+  need(math2, "agent=verify", "math mode offers the verify role");
+  need(math2, "the disagreement is the lead",
+       "a disagreement names the suspect step, not an average");
+  need(math2, "never your derivation",
+       "the verifier must not see the first derivation");
+  free(math2);
   cfg.mode[0] = 0;
 
   setenv("CST_COLLABORATION", "parliament", 1);

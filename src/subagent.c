@@ -60,6 +60,24 @@ static const struct {
      "plan: what to produce or change and where, risks and edge cases, and "
      "how to check the result. Sketch code only where it removes ambiguity.",
      1},
+    {"verify",
+     "Read-only independent re-solver: solves the problem from scratch, without "
+     "seeing the first derivation, so the two answers can be compared.",
+     "You are the second opinion, and you have not seen the work you are "
+     "checking. Do not look for it, do not read derivation.md or any other "
+     "draft in the workspace: an answer you arrived at after reading theirs "
+     "is worth nothing.\n"
+     "Solve the problem yourself, from the statement alone. Use calc for every "
+     "step you can test (simplify, diff, equiv, check, solve) instead of "
+     "trusting your own algebra — refused means you have to reason it out or "
+     "mark it unverified, never guess.\n"
+     "Then report, in this order: (1) the answer, as concretely as possible "
+     "(closed form, exact value, yes/no, the bound); (2) the assumptions and "
+     "domain it holds on; (3) which steps you verified with calc and which you "
+     "did not; (4) anything in the problem statement that is ambiguous enough "
+     "that a different reading would give a different answer. Keep it short — "
+     "the point is the answer and its basis, not a second full exposition.",
+     1},
 };
 #define NBUILTIN ((int)(sizeof(BUILTIN) / sizeof(BUILTIN[0])))
 
@@ -1324,8 +1342,10 @@ int cst_subagent_register_tool(const char *ws) {
            "you get back only its final report. Use it for broad searches "
            "or investigations that would flood your context, and for "
            "independent subtasks. It sees none of this conversation, so put "
-           "everything it needs in prompt. Read-only agents (explore, plan) "
-           "called together in one step run in parallel.";
+           "everything it needs in prompt. Read-only agents (explore, plan, "
+           "verify) called together in one step run in parallel. agent=verify "
+           "is the second opinion: give it the problem only, never your "
+           "derivation, then compare the two answers.";
   d.schema_json = schema.buf;
   d.perm = CST_TP_ASK;
   d.run_ex = task_run;

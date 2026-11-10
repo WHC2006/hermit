@@ -57,6 +57,10 @@ int cst_tool_syntax_check(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                           cst_tool_result_t *r);
 int cst_tool_todo_write(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                         cst_tool_result_t *r);
+/* calc: exact/numeric re-check of a step (simplify, diff, eval, equiv,
+ * check, solve) through the math kernel. */
+int cst_tool_calc(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                  cst_tool_result_t *r);
 int cst_tool_parliament_note(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                              cst_tool_result_t *r);
 int cst_tool_ask_user(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,

@@ -1,0 +1,2776 @@
+/* Small exact/numeric math kernel: what lets the agent re-check its own
+ * derivation instead of trusting that it "looks right".
+ *
+ * Rules, in the order they matter:
+ *
+ * 1. Never invent an answer. Whatever this file cannot do exactly (degree 3+
+ *    solving, integration, a coefficient that outgrows 128 bits) returns
+ *    NULL plus a cst_math_error() naming the reason, so the caller falls back
+ *    to the numeric path or marks the step unverified. A prettified wrong
+ *    answer would be worse than no answer: the kernel exists to be the part
+ *    that cannot lie about a derivation.
+ * 2. Exactness first. Coeffs are __int128 rationals: 0.1 is 1/10, not the
+ *    nearest double, and overflow is detected and reported, never rounded.
+ * 3. The canonical form is what makes equivalence decidable. Two expressions
+ *    are identical iff their expanded, like-term-combined forms print the
+ *    same. When that is inconclusive the numeric sampler reports the worst
+ *    deviation it saw — a number, not a yes/no it cannot back up.
+ *
+ * Trees are immutable and owned by the kernel's arena, freed in one go by
+ * cst_math_free(); rewrites build new nodes, so a subtree is safely shared.
+ */
+
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+
+#include <ctype.h>
+#include <float.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cst_math.h"
+#include "cst_util.h"
+
+typedef __int128 i128;
+typedef unsigned __int128 u128;
+
+#define MAX_VARS 16
+#define MAX_NAME 32
+#define MAX_DEPTH 64
+#define MAX_TERMS 4096
+#define MAX_UPOLY_DEG 64
+#define NUM_SAMPLES 7
+#define MAX_INT_EXP 4096
+
+/* ---------- exact rationals ---------- */
+
+typedef struct {
+  i128 n, d; /* d > 0, gcd(|n|,d) == 1, and n == 0 implies d == 1 */
+} rat_t;
+
+static i128 i128_abs(i128 a) { return a < 0 ? -a : a; }
+
+static i128 i128_gcd(i128 a, i128 b) {
+  a = i128_abs(a);
+  b = i128_abs(b);
+  while (b) {
+    i128 t = a % b;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+
+static int i128_mul(i128 a, i128 b, i128 *out) {
+  if (a == 0 || b == 0) {
+    *out = 0;
+    return 0;
+  }
+  u128 ua = (u128)(a < 0 ? -a : a), ub = (u128)(b < 0 ? -b : b);
+  u128 lim = ((u128)1 << 127) - 1;
+  if (ub > lim / ua)
+    return -1;
+  *out = a * b;
+  return 0;
+}
+
+static int i128_add(i128 a, i128 b, i128 *out) {
+  i128 r;
+  if (__builtin_add_overflow(a, b, &r))
+    return -1;
+  *out = r;
+  return 0;
+}
+
+static int i128_sqrt(i128 v, i128 *out) {
+  if (v < 0)
+    return -1;
+  if (v < 2) {
+    *out = v;
+    return 0;
+  }
+  u128 x = (u128)v, g = (u128)v;
+  /* Newton on integers: converges to floor(sqrt(v)). */
+  while (g > x / g)
+    g = (g + x / g) / 2;
+  while (g * g > x)
+    g--;
+  while ((g + 1) * (g + 1) <= x)
+    g++;
+  *out = (i128)g;
+  return 0;
+}
+
+static void rat_norm(rat_t *r, i128 n, i128 d) {
+  if (d == 0 || n == 0) {
+    r->n = 0;
+    r->d = 1;
+    return;
+  }
+  if (d < 0) {
+    n = -n;
+    d = -d;
+  }
+  i128 g = i128_gcd(n, d);
+  r->n = n / g;
+  r->d = d / g;
+}
+
+static rat_t rat_i(i128 v) {
+  rat_t r = {v, 1};
+  return r;
+}
+
+static int rat_add(rat_t a, rat_t b, rat_t *out) {
+  i128 t1, t2, s, d;
+  if (i128_mul(a.n, b.d, &t1) || i128_mul(b.n, a.d, &t2) ||
+      i128_add(t1, t2, &s) || i128_mul(a.d, b.d, &d))
+    return -1;
+  rat_norm(out, s, d);
+  return 0;
+}
+
+static int rat_sub(rat_t a, rat_t b, rat_t *out) {
+  rat_t nb = {-b.n, b.d};
+  return rat_add(a, nb, out);
+}
+
+static int rat_mul(rat_t a, rat_t b, rat_t *out) {
+  i128 n, d;
+  if (i128_mul(a.n, b.n, &n) || i128_mul(a.d, b.d, &d))
+    return -1;
+  rat_norm(out, n, d);
+  return 0;
+}
+
+static int rat_div(rat_t a, rat_t b, rat_t *out) {
+  if (b.n == 0)
+    return -1;
+  i128 n, d;
+  if (i128_mul(a.n, b.d, &n) || i128_mul(a.d, b.n, &d))
+    return -1;
+  rat_norm(out, n, d);
+  return 0;
+}
+
+static int rat_neg(rat_t a) { return a.n < 0; }
+static int rat_zero(rat_t a) { return a.n == 0; }
+static int rat_one(rat_t a) { return a.n == 1 && a.d == 1; }
+static int rat_integer(rat_t a) { return a.d == 1; }
+
+static void i128_text(i128 v, char *out, size_t sz) {
+  char tmp[64];
+  int i = 0, neg = v < 0;
+  u128 u = (u128)(neg ? -v : v);
+  if (!u)
+    tmp[i++] = '0';
+  while (u) {
+    tmp[i++] = (char)('0' + (int)(u % 10));
+    u /= 10;
+  }
+  size_t j = 0;
+  if (neg && j + 1 < sz)
+    out[j++] = '-';
+  while (i > 0 && j + 1 < sz)
+    out[j++] = tmp[--i];
+  out[j] = 0;
+}
+
+/* Exact rational as text: "n" or "n/d". Truncation is impossible in
+ * practice (128-bit values fit in 40 digits) and harmless if it happened. */
+static void rat_text(rat_t a, char *out, size_t sz) {
+  char nb[48], db[48];
+  i128_text(a.n, nb, sizeof nb);
+  if (a.d == 1) {
+    snprintf(out, sz, "%s", nb);
+    return;
+  }
+  i128_text(a.d, db, sizeof db);
+  char tmp[100];
+  snprintf(tmp, sizeof tmp, "%s/%s", nb, db);
+  memcpy(out, tmp, sz - 1 < strlen(tmp) ? sz - 1 : strlen(tmp));
+  out[sz - 1 < strlen(tmp) ? sz - 1 : strlen(tmp)] = 0;
+}
+
+static long double rat_ld(rat_t a) {
+  return (long double)a.n / (long double)a.d;
+}
+
+/* ---------- nodes ---------- */
+
+enum { N_NUM, N_VAR, N_ADD, N_MUL, N_NEG, N_POW, N_DIV, N_FUNC };
+
+enum {
+  F_SIN,
+  F_COS,
+  F_TAN,
+  F_ASIN,
+  F_ACOS,
+  F_ATAN,
+  F_SQRT,
+  F_EXP,
+  F_LN,
+  F_ABS,
+  F_PI,
+  F_E,
+  F_COUNT
+};
+
+static const char *const FN_NAME[F_COUNT] = {"sin", "cos",  "tan", "asin",
+                                             "acos", "atan", "sqrt", "exp",
+                                             "ln",  "abs"};
+
+typedef struct node node;
+struct node {
+  int kind;
+  int fn;    /* N_FUNC */
+  int var;   /* N_VAR: variable index */
+  int exp;   /* N_POW: integer exponent, -1 when symbolic */
+  rat_t num; /* N_NUM */
+  node *a, *b;
+  char *key; /* atoms only: canonical text of this base, used for merging */
+};
+
+typedef struct atom {
+  node *base;
+  int exp;
+  struct atom *next;
+  const char *key;
+} atom;
+
+typedef struct term {
+  rat_t coef;
+  atom *mono; /* NULL = constant term */
+  struct term *next;
+} term;
+
+typedef struct {
+  term *head, *tail;
+  int n;
+} poly;
+
+struct cst_math {
+  char err[256];
+  char vars[MAX_VARS][MAX_NAME];
+  int nvars;
+  void **arena;
+  size_t narena, carena;
+};
+
+/* ---------- arena ---------- */
+
+static void *m_get(cst_math_t *m, size_t n) {
+  void *p = calloc(1, n);
+  if (!p)
+    return NULL;
+  if (m->narena == m->carena) {
+    size_t nc = m->carena ? m->carena * 2 : 64;
+    void **np = (void **)realloc(m->arena, nc * sizeof *np);
+    if (!np) {
+      free(p);
+      return NULL;
+    }
+    m->arena = np;
+    m->carena = nc;
+  }
+  m->arena[m->narena++] = p;
+  return p;
+}
+
+static char *m_text(cst_math_t *m, const char *s) {
+  size_t n = strlen(s) + 1;
+  char *p = (char *)m_get(m, n);
+  if (p)
+    memcpy(p, s, n);
+  return p;
+}
+
+static node *node_new(cst_math_t *m, int kind) {
+  node *n = (node *)m_get(m, sizeof *n);
+  if (n)
+    n->kind = kind;
+  return n;
+}
+
+static node *num_node(cst_math_t *m, rat_t v) {
+  node *n = node_new(m, N_NUM);
+  if (n)
+    n->num = v;
+  return n;
+}
+
+static node *int_node(cst_math_t *m, i128 v) {
+  return num_node(m, rat_i(v));
+}
+
+static node *var_node(cst_math_t *m, int var) {
+  node *n = node_new(m, N_VAR);
+  if (n)
+    n->var = var;
+  return n;
+}
+
+static node *bin_node(cst_math_t *m, int kind, node *a, node *b) {
+  node *n = node_new(m, kind);
+  if (!n)
+    return NULL;
+  n->a = a;
+  n->b = b;
+  return n;
+}
+
+static node *un_node(cst_math_t *m, int kind, node *a) {
+  node *n = node_new(m, kind);
+  if (!n)
+    return NULL;
+  n->a = a;
+  return n;
+}
+
+static node *pow_node(cst_math_t *m, node *base, int e) {
+  node *n = node_new(m, N_POW);
+  if (!n)
+    return NULL;
+  n->a = base;
+  n->exp = e;
+  n->b = int_node(m, e);
+  return n;
+}
+
+static node *func_node(cst_math_t *m, int fn, node *arg) {
+  node *n = node_new(m, N_FUNC);
+  if (!n)
+    return NULL;
+  n->fn = fn;
+  n->a = arg;
+  return n;
+}
+
+/* ---------- printing ---------- */
+
+static int node_prec(const node *n) {
+  switch (n->kind) {
+  case N_ADD:
+    return 1;
+  case N_MUL:
+  case N_DIV:
+    return 2;
+  case N_NEG:
+    return 3;
+  case N_POW:
+    return 4;
+  default:
+    return 5;
+  }
+}
+
+static void print_node(cst_math_t *m, node *n, int parent, cst_buf_t *b);
+
+static void print_node(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
+  char tmp[80];
+  if (!n) {
+    cst_buf_puts(b, "?");
+    return;
+  }
+  int par = node_prec(n) < parent;
+  switch (n->kind) {
+  case N_NUM:
+    rat_text(n->num, tmp, sizeof tmp);
+    cst_buf_puts(b, tmp);
+    return;
+  case N_VAR:
+    cst_buf_puts(b, n->var >= 0 && n->var < m->nvars ? m->vars[n->var] : "?");
+    return;
+  case N_FUNC:
+    if (n->fn == F_PI || n->fn == F_E) {
+      cst_buf_puts(b, n->fn == F_PI ? "pi" : "e");
+      return;
+    }
+    cst_buf_printf(b, "%s(", FN_NAME[n->fn]);
+    print_node(m, n->a, 0, b);
+    cst_buf_puts(b, ")");
+    return;
+  case N_NEG:
+    if (par)
+      cst_buf_puts(b, "(");
+    cst_buf_puts(b, "-");
+    /* "-a*b" and "-a/b" are unambiguous; only a sum needs the parentheses */
+    print_node(m, n->a, node_prec(n) - 1, b);
+    if (par)
+      cst_buf_puts(b, ")");
+    return;
+  case N_POW:
+    if (par)
+      cst_buf_puts(b, "(");
+    print_node(m, n->a, node_prec(n), b);
+    cst_buf_puts(b, "^");
+    if (n->exp >= 0)
+      cst_buf_printf(b, "%d", n->exp);
+    else {
+      cst_buf_puts(b, "(");
+      print_node(m, n->b, 0, b);
+      cst_buf_puts(b, ")");
+    }
+    if (par)
+      cst_buf_puts(b, ")");
+    return;
+  case N_ADD:
+    if (par)
+      cst_buf_puts(b, "(");
+    print_node(m, n->a, node_prec(n), b);
+    if (n->b && n->b->kind == N_NEG) {
+      cst_buf_puts(b, " - ");
+      print_node(m, n->b->a, node_prec(n), b);
+    } else {
+      cst_buf_puts(b, " + ");
+      print_node(m, n->b, node_prec(n), b);
+    }
+    if (par)
+      cst_buf_puts(b, ")");
+    return;
+  case N_MUL:
+    if (par)
+      cst_buf_puts(b, "(");
+    print_node(m, n->a, node_prec(n), b);
+    cst_buf_puts(b, "*");
+    print_node(m, n->b, node_prec(n), b);
+    if (par)
+      cst_buf_puts(b, ")");
+    return;
+  case N_DIV:
+    if (par)
+      cst_buf_puts(b, "(");
+    print_node(m, n->a, node_prec(n), b);
+    cst_buf_puts(b, "/");
+    print_node(m, n->b, node_prec(n) + 1, b);
+    if (par)
+      cst_buf_puts(b, ")");
+    return;
+  }
+  cst_buf_puts(b, "?");
+}
+
+/* ---------- LaTeX printing ----------
+ *
+ * A second printer over the same tree: the presentation layer needs
+ * typesetting, and the text printer must not grow notation it cannot be
+ * parsed back from. Both walk the same nodes, so there is one source of
+ * truth for "what the formula is"; only "how it is written" differs.
+ *
+ * Everything emitted here is a KaTeX-supported construct: \frac, \sqrt,
+ * \left...\right, ^{}, \cdot, the standard \sin/\arcsin/\ln names, and
+ * \mathrm for a multi-character variable name.
+ */
+
+static void rat_latex(rat_t a, cst_buf_t *b) {
+  char nb[48], db[48];
+  i128_text(a.n, nb, sizeof nb);
+  if (a.d == 1) {
+    cst_buf_puts(b, nb);
+    return;
+  }
+  if (a.n < 0) {
+    i128_text(-a.n, nb, sizeof nb);
+    cst_buf_puts(b, "-");
+  }
+  i128_text(a.d, db, sizeof db);
+  cst_buf_printf(b, "\\frac{%s}{%s}", nb, db);
+}
+
+static void put_var_latex(const char *name, cst_buf_t *b) {
+  if (name[0] && !name[1])
+    cst_buf_puts(b, name);
+  else
+    cst_buf_printf(b, "\\mathrm{%s}", name);
+}
+
+/* The named functions, in FN_NAME order. The F_SQRT and F_ABS slots are
+ * never read: those two are not written as name(argument) in LaTeX and are
+ * built by hand below. */
+static const char *FN_LATEX[F_COUNT] = {"\\sin", "\\cos",  "\\tan",
+                                        "\\arcsin", "\\arccos", "\\arctan",
+                                        "",     "\\exp",  "\\ln",
+                                        ""};
+
+static void print_node_latex(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
+  if (!n) {
+    cst_buf_puts(b, "?");
+    return;
+  }
+  int par = node_prec(n) < parent;
+  switch (n->kind) {
+  case N_NUM:
+    if (par)
+      cst_buf_puts(b, "\\left(");
+    rat_latex(n->num, b);
+    if (par)
+      cst_buf_puts(b, "\\right)");
+    return;
+  case N_VAR:
+    put_var_latex(n->var >= 0 && n->var < m->nvars ? m->vars[n->var] : "?",
+                  b);
+    return;
+  case N_FUNC:
+    if (n->fn == F_PI) {
+      cst_buf_puts(b, "\\pi");
+      return;
+    }
+    if (n->fn == F_E) {
+      cst_buf_puts(b, "e");
+      return;
+    }
+    if (n->fn == F_SQRT) {
+      cst_buf_puts(b, "\\sqrt{");
+      print_node_latex(m, n->a, 0, b);
+      cst_buf_puts(b, "}");
+      return;
+    }
+    if (n->fn == F_ABS) {
+      cst_buf_puts(b, "\\left|");
+      print_node_latex(m, n->a, 0, b);
+      cst_buf_puts(b, "\\right|");
+      return;
+    }
+    if (n->fn == F_EXP) { /* e^{...}: \exp(x) is the same thing, this reads */
+      cst_buf_puts(b, "e^{");
+      print_node_latex(m, n->a, 0, b);
+      cst_buf_puts(b, "}");
+      return;
+    }
+    if (!*FN_LATEX[n->fn]) { /* F_SQRT / F_ABS land here only by mistake */
+      cst_buf_puts(b, "\\operatorname{?}");
+      return;
+    }
+    cst_buf_puts(b, FN_LATEX[n->fn]);
+    cst_buf_puts(b, "\\left(");
+    print_node_latex(m, n->a, 0, b);
+    cst_buf_puts(b, "\\right)");
+    return;
+  case N_NEG:
+    if (par)
+      cst_buf_puts(b, "\\left(");
+    cst_buf_puts(b, "-");
+    print_node_latex(m, n->a, node_prec(n) - 1, b);
+    if (par)
+      cst_buf_puts(b, "\\right)");
+    return;
+  case N_POW:
+    if (par)
+      cst_buf_puts(b, "\\left(");
+    /* a fraction or a power base needs braces, not parentheses */
+    if (n->a && (n->a->kind == N_ADD || n->a->kind == N_NEG))
+      print_node_latex(m, n->a, node_prec(n) + 1, b);
+    else if (n->a && n->a->kind == N_DIV) {
+      cst_buf_puts(b, "\\left(");
+      print_node_latex(m, n->a, 0, b);
+      cst_buf_puts(b, "\\right)");
+    } else
+      print_node_latex(m, n->a, node_prec(n), b);
+    cst_buf_puts(b, "^{");
+    if (n->exp >= 0)
+      cst_buf_printf(b, "%d", n->exp);
+    else
+      print_node_latex(m, n->b, 0, b);
+    cst_buf_puts(b, "}");
+    if (par)
+      cst_buf_puts(b, "\\right)");
+    return;
+  case N_ADD:
+    if (par)
+      cst_buf_puts(b, "\\left(");
+    print_node_latex(m, n->a, node_prec(n), b);
+    if (n->b && n->b->kind == N_NEG) {
+      cst_buf_puts(b, " - ");
+      print_node_latex(m, n->b->a, node_prec(n), b);
+    } else {
+      cst_buf_puts(b, " + ");
+      print_node_latex(m, n->b, node_prec(n), b);
+    }
+    if (par)
+      cst_buf_puts(b, "\\right)");
+    return;
+  case N_MUL:
+    if (par)
+      cst_buf_puts(b, "\\left(");
+    print_node_latex(m, n->a, node_prec(n), b);
+    /* "2x" is the way a person writes it; anything else keeps the dot */
+    if (!(n->a && n->a->kind == N_NUM))
+      cst_buf_puts(b, " \\cdot ");
+    print_node_latex(m, n->b, node_prec(n), b);
+    if (par)
+      cst_buf_puts(b, "\\right)");
+    return;
+  case N_DIV:
+    if (par)
+      cst_buf_puts(b, "\\left(");
+    cst_buf_puts(b, "\\frac{");
+    print_node_latex(m, n->a, 0, b);
+    cst_buf_puts(b, "}{");
+    print_node_latex(m, n->b, 0, b);
+    cst_buf_puts(b, "}");
+    if (par)
+      cst_buf_puts(b, "\\right)");
+    return;
+  }
+  cst_buf_puts(b, "?");
+}
+
+/* Canonical text of a node, cached on the node. */
+static const char *node_key(cst_math_t *m, node *n) {
+  if (n->key)
+    return n->key;
+  cst_buf_t b = {0};
+  print_node(m, n, 0, &b);
+  char *s = cst_buf_steal(&b);
+  n->key = s ? s : m_text(m, "?");
+  return n->key;
+}
+
+/* ---------- parser ---------- */
+
+typedef struct {
+  const char *s;
+  size_t i;
+  cst_math_t *m;
+  int err;
+} lex_t;
+
+static int var_index(cst_math_t *m, const char *name, size_t len) {
+  for (int i = 0; i < m->nvars; i++) {
+    if (strlen(m->vars[i]) == len && strncmp(m->vars[i], name, len) == 0)
+      return i;
+  }
+  if (m->nvars >= MAX_VARS || len == 0 || len >= MAX_NAME)
+    return -1;
+  memcpy(m->vars[m->nvars], name, len);
+  m->vars[m->nvars][len] = 0;
+  return m->nvars++;
+}
+
+static void skip_ws(lex_t *L) {
+  while (L->s[L->i] == ' ' || L->s[L->i] == '\t' || L->s[L->i] == '\n' ||
+         L->s[L->i] == '\r')
+    L->i++;
+}
+
+static int peek(lex_t *L) {
+  skip_ws(L);
+  return (unsigned char)L->s[L->i];
+}
+
+static void fail(lex_t *L, const char *msg) {
+  if (!L->err) {
+    snprintf(L->m->err, sizeof L->m->err, "%s (at offset %zu)", msg, L->i);
+    L->err = 1;
+  }
+}
+
+static node *parse_expr(lex_t *L, int depth);
+static node *parse_power(lex_t *L, int depth);
+
+static int word_at(const char *p, const char *w) {
+  size_t n = strlen(w);
+  if (strncmp(p, w, n) != 0)
+    return 0;
+  return !(isalnum((unsigned char)p[n]) || p[n] == '_');
+}
+
+static node *parse_number(lex_t *L) {
+  char digits[80];
+  size_t nd = 0, frac = 0;
+  int dot = 0;
+  const char *p = L->s + L->i;
+  while (isdigit((unsigned char)*p) || (*p == '.' && !dot)) {
+    if (*p == '.')
+      dot = 1;
+    else {
+      if (nd + 1 >= sizeof digits) {
+        fail(L, "number literal too long");
+        return NULL;
+      }
+      digits[nd++] = *p;
+      if (dot)
+        frac++;
+    }
+    p++;
+  }
+  if (nd == 0) {
+    fail(L, "expected a number");
+    return NULL;
+  }
+  /* exponent form: fold into the mantissa when it stays exact (x*10^0). */
+  int e10 = 0;
+  if ((*p == 'e' || *p == 'E') &&
+      (isdigit((unsigned char)p[1]) ||
+       ((p[1] == '-' || p[1] == '+') && isdigit((unsigned char)p[2])))) {
+    const char *q = p + 1;
+    int sign = 1;
+    if (*q == '-' || *q == '+') {
+      if (*q == '-')
+        sign = -1;
+      q++;
+    }
+    int v = 0;
+    while (isdigit((unsigned char)*q) && v < 400) {
+      v = v * 10 + (*q - '0');
+      q++;
+    }
+    e10 = sign * v;
+    p = q;
+  }
+  digits[nd] = 0;
+  L->i = (size_t)(p - L->s);
+  i128 mant = 0;
+  for (size_t k = 0; k < nd; k++) {
+    int dg = digits[k] - '0';
+    if (i128_mul(mant, 10, &mant) || i128_add(mant, dg, &mant)) {
+      fail(L, "number literal too large for exact arithmetic");
+      return NULL;
+    }
+  }
+  i128 den = 1, num = mant;
+  int scale = e10 - (int)frac;
+  for (int k = 0; k < (scale < 0 ? -scale : scale); k++) {
+    i128 t;
+    if (scale < 0) {
+      if (i128_mul(den, 10, &den)) {
+        fail(L, "number literal too large for exact arithmetic");
+        return NULL;
+      }
+    } else {
+      if (i128_mul(num, 10, &t)) {
+        fail(L, "number literal too large for exact arithmetic");
+        return NULL;
+      }
+      num = t;
+    }
+  }
+  rat_t r;
+  rat_norm(&r, num, den);
+  return num_node(L->m, r);
+}
+
+static node *parse_primary(lex_t *L, int depth) {
+  if (depth > MAX_DEPTH) {
+    fail(L, "expression nested too deeply");
+    return NULL;
+  }
+  int c = peek(L);
+  if (c == '(') {
+    L->i++;
+    node *n = parse_expr(L, depth + 1);
+    if (!n)
+      return NULL;
+    if (peek(L) != ')') {
+      fail(L, "expected ')'");
+      return NULL;
+    }
+    L->i++;
+    return n;
+  }
+  if (c == '-') {
+    L->i++;
+    /* unary minus binds looser than '^': -x^2 is -(x^2), not (-x)^2 */
+    node *n = parse_power(L, depth + 1);
+    return n ? un_node(L->m, N_NEG, n) : NULL;
+  }
+  if (c == '+') {
+    L->i++;
+    return parse_power(L, depth + 1);
+  }
+  if (isdigit(c) || c == '.')
+    return parse_number(L);
+
+  if (isalpha(c) || c == '_') {
+    const char *p = L->s + L->i;
+    if (word_at(p, "pi")) {
+      L->i += 2;
+      return func_node(L->m, F_PI, NULL);
+    }
+    char name[MAX_NAME];
+    size_t k = 0;
+    while ((isalnum((unsigned char)*p) || *p == '_') && k + 1 < sizeof name)
+      name[k++] = *p++;
+    name[k] = 0;
+    if (strcmp(name, "e") == 0) {
+      L->i += 1;
+      return func_node(L->m, F_E, NULL);
+    }
+    int fn = -1;
+    for (int i = 0; i < F_PI; i++) { /* FN_NAME only names real functions */
+      if (strcmp(name, FN_NAME[i]) == 0) {
+        fn = i;
+        break;
+      }
+    }
+    if (fn >= 0) {
+      L->i += k;
+      if (peek(L) != '(') {
+        fail(L, "expected '(' after a function name");
+        return NULL;
+      }
+      L->i++;
+      node *arg = parse_expr(L, depth + 1);
+      if (!arg)
+        return NULL;
+      if (peek(L) != ')') {
+        fail(L, "expected ')' closing a function argument");
+        return NULL;
+      }
+      L->i++;
+      return func_node(L->m, fn, arg);
+    }
+    int idx = var_index(L->m, name, k);
+    if (idx < 0) {
+      fail(L, "too many variables (max 16, names under 32 bytes)");
+      return NULL;
+    }
+    L->i += k;
+    return var_node(L->m, idx);
+  }
+  fail(L, c ? "unexpected character" : "unexpected end of the expression");
+  return NULL;
+}
+
+static node *parse_power(lex_t *L, int depth) {
+  node *base = parse_primary(L, depth);
+  if (!base)
+    return NULL;
+  if (peek(L) != '^')
+    return base;
+  L->i++;
+  node *ex = parse_power(L, depth + 1); /* right associative */
+  if (!ex)
+    return NULL;
+  if (ex->kind == N_NUM && rat_integer(ex->num) && ex->num.n >= 0 &&
+      ex->num.n <= MAX_INT_EXP)
+    return pow_node(L->m, base, (int)ex->num.n);
+  node *n = node_new(L->m, N_DIV); /* non-integer power: opaque atom */
+  n->kind = N_POW;
+  n->a = base;
+  n->b = ex;
+  n->exp = -1;
+  return n;
+}
+
+static int starts_primary(lex_t *L) {
+  int c = peek(L);
+  return isdigit(c) || c == '.' || c == '(' || isalpha(c) || c == '_';
+}
+
+static node *parse_unary(lex_t *L, int depth) {
+  node *left = parse_power(L, depth);
+  if (!left)
+    return NULL;
+  while (starts_primary(L)) {
+    node *right = parse_power(L, depth);
+    if (!right)
+      return NULL;
+    left = bin_node(L->m, N_MUL, left, right); /* implicit product */
+  }
+  return left;
+}
+
+static node *parse_term(lex_t *L, int depth) {
+  node *left = parse_unary(L, depth);
+  if (!left)
+    return NULL;
+  for (;;) {
+    int c = peek(L);
+    if (c != '*' && c != '/')
+      return left;
+    L->i++;
+    node *r = parse_unary(L, depth);
+    if (!r)
+      return NULL;
+    left = bin_node(L->m, c == '*' ? N_MUL : N_DIV, left, r);
+  }
+}
+
+static node *parse_expr(lex_t *L, int depth) {
+  if (depth > MAX_DEPTH) {
+    fail(L, "expression nested too deeply");
+    return NULL;
+  }
+  node *left = parse_term(L, depth);
+  if (!left)
+    return NULL;
+  for (;;) {
+    int c = peek(L);
+    if (c != '+' && c != '-')
+      return left;
+    L->i++;
+    node *r = parse_term(L, depth);
+    if (!r)
+      return NULL;
+    left = bin_node(L->m, N_ADD, left,
+                    c == '+' ? r : un_node(L->m, N_NEG, r));
+  }
+}
+
+static node *parse_all(cst_math_t *m, const char *text) {
+  lex_t L;
+  memset(&L, 0, sizeof L);
+  L.s = text;
+  L.m = m;
+  m->err[0] = 0;
+  node *n = parse_expr(&L, 0);
+  if (!n)
+    return NULL;
+  skip_ws(&L);
+  if (L.s[L.i]) {
+    snprintf(m->err, sizeof m->err, "trailing input at offset %zu (\"%.16s\")",
+             L.i, L.s + L.i);
+    return NULL;
+  }
+  return n;
+}
+
+/* ---------- monomials and polynomials ---------- */
+
+static void poly_init(poly *p) { memset(p, 0, sizeof *p); }
+
+static atom *atom_new(cst_math_t *m, node *base, int exp) {
+  atom *a = (atom *)m_get(m, sizeof *a);
+  if (!a)
+    return NULL;
+  a->base = base;
+  a->exp = exp;
+  a->key = node_key(m, base);
+  return a;
+}
+
+/* Canonical atom order: variables by index first, then everything else by
+ * its printed form. Printing and like-term merging share this one order, so
+ * the same multiset always prints the same bytes. */
+static int atom_rank(const atom *a) { return a->base->kind == N_VAR ? 0 : 1; }
+
+static int atom_cmp_key(const atom *x, const atom *y) {
+  int rx = atom_rank(x), ry = atom_rank(y);
+  if (rx != ry)
+    return rx - ry;
+  if (!rx)
+    return x->base->var - y->base->var;
+  return strcmp(x->key, y->key);
+}
+
+static int atom_same(const atom *x, const atom *y) {
+  if (atom_rank(x) != atom_rank(y))
+    return 0;
+  if (!atom_rank(x))
+    return x->base->var == y->base->var;
+  return strcmp(x->key, y->key) == 0;
+}
+
+static atom *atom_mul(cst_math_t *m, atom *x, atom *y) {
+  atom *head = NULL, **tail = &head;
+  atom *a = x, *b = y;
+  while (a || b) {
+    int take_a;
+    if (!a)
+      take_a = 0;
+    else if (!b)
+      take_a = 1;
+    else
+      take_a = atom_cmp_key(a, b) <= 0;
+    if (take_a && b && a && atom_same(a, b)) {
+      int e = a->exp + b->exp;
+      if (e) {
+        atom *c = atom_new(m, a->base, e);
+        if (!c)
+          return NULL;
+        *tail = c;
+        tail = &c->next;
+      }
+      a = a->next;
+      b = b->next;
+      continue;
+    }
+    atom *src = take_a ? a : b;
+    atom *c = atom_new(m, src->base, src->exp);
+    if (!c)
+      return NULL;
+    *tail = c;
+    tail = &c->next;
+    if (take_a)
+      a = a->next;
+    else
+      b = b->next;
+  }
+  return head;
+}
+
+static int atom_equal(const atom *x, const atom *y) {
+  while (x && y) {
+    if (x->exp != y->exp || !atom_same(x, y))
+      return 0;
+    x = x->next;
+    y = y->next;
+  }
+  return !x && !y;
+}
+
+static int mono_degree(const atom *a);
+
+/* Graded lexicographic: higher total degree first, and at equal degree the
+ * higher power of the earliest variable first — so x^2, x*y, y^2 instead of
+ * an order that depends on how the product happened to be built. */
+static int mono_cmp(const atom *a, const atom *b) {
+  int da = mono_degree(a), db = mono_degree(b);
+  if (da != db)
+    return db - da;
+  const atom *x = a, *y = b;
+  while (x && y) {
+    int c = atom_cmp_key(x, y);
+    if (c)
+      return c;
+    if (x->exp != y->exp)
+      return y->exp - x->exp;
+    x = x->next;
+    y = y->next;
+  }
+  if (x)
+    return 1;
+  if (y)
+    return -1;
+  return 0;
+}
+
+static int mono_degree(const atom *a) {
+  int d = 0;
+  for (; a; a = a->next)
+    d += a->exp;
+  return d;
+}
+
+static term *term_new(cst_math_t *m, rat_t c, atom *mono) {
+  term *t = (term *)m_get(m, sizeof *t);
+  if (!t)
+    return NULL;
+  t->coef = c;
+  t->mono = mono;
+  return t;
+}
+
+static void poly_push(poly *p, term *t) {
+  t->next = NULL;
+  if (!p->head)
+    p->head = p->tail = t;
+  else {
+    p->tail->next = t;
+    p->tail = t;
+  }
+  p->n++;
+}
+
+/* Merge same-monomial terms (after sorting, so adjacent) and drop zeros. */
+static int term_cmp_qsort(const void *pa, const void *pb) {
+  const term *a = *(term *const *)pa, *b = *(term *const *)pb;
+  return mono_cmp(a->mono, b->mono);
+}
+
+static int poly_combine(cst_math_t *m, poly *p) {
+  if (p->n <= 1) {
+    if (p->n == 1 && rat_zero(p->head->coef)) {
+      p->head = p->tail = NULL;
+      p->n = 0;
+    }
+    return 0;
+  }
+  term **arr = (term **)m_get(m, (size_t)p->n * sizeof *arr);
+  if (!arr)
+    return -1;
+  int i = 0;
+  for (term *t = p->head; t; t = t->next)
+    arr[i++] = t;
+  qsort(arr, (size_t)p->n, sizeof *arr, term_cmp_qsort);
+  poly out;
+  poly_init(&out);
+  for (int k = 0; k < p->n; k++) {
+    term *t = arr[k];
+    if (out.tail && atom_equal(out.tail->mono, t->mono)) {
+      rat_t s;
+      if (rat_add(out.tail->coef, t->coef, &s) != 0) {
+        snprintf(m->err, sizeof m->err,
+                 "exact coefficients overflowed while combining like terms; "
+                 "answer refused rather than rounded");
+        return -1;
+      }
+      out.tail->coef = s;
+      continue;
+    }
+    t->next = NULL;
+    poly_push(&out, t);
+  }
+  /* drop zero coefficients */
+  term **link = &out.head;
+  out.tail = NULL;
+  int n = 0;
+  while (*link) {
+    term *t = *link;
+    if (rat_zero(t->coef)) {
+      *link = t->next;
+      continue;
+    }
+    out.tail = t;
+    n++;
+    link = &t->next;
+  }
+  out.n = n;
+  *p = out;
+  return 0;
+}
+
+static node *canon_node(cst_math_t *m, node *n);
+
+/* Which variables a tree mentions (used by the exact-substitution path). */
+static void collect_vars(node *n, int *seen, int *maxv);
+
+static int poly_from_node(cst_math_t *m, node *n, poly *out);
+
+static int poly_mul(cst_math_t *m, poly *x, poly *y, poly *out) {
+  poly_init(out);
+  for (term *a = x->head; a; a = a->next) {
+    for (term *b = y->head; b; b = b->next) {
+      term *t = term_new(m, rat_i(0), NULL);
+      if (!t)
+        return -1;
+      if (rat_mul(a->coef, b->coef, &t->coef) != 0) {
+        snprintf(m->err, sizeof m->err,
+                 "exact coefficients overflowed in a product");
+        return -1;
+      }
+      t->mono = atom_mul(m, a->mono, b->mono);
+      if ((a->mono || b->mono) && !t->mono)
+        return -1;
+      poly_push(out, t);
+      if (out->n > MAX_TERMS) {
+        snprintf(m->err, sizeof m->err,
+                 "expansion exceeded %d terms; left unexpanded", MAX_TERMS);
+        return -1;
+      }
+    }
+  }
+  return poly_combine(m, out);
+}
+
+/* A whole subtree that has no polynomial expansion of its own (a division by
+ * a non-constant, a non-integer power) becomes a single opaque atom. Only its
+ * children are canonicalised: canonicalising the node itself would re-enter
+ * this function forever. */
+static node *atom_base(cst_math_t *m, node *n) {
+  node *a = n->a ? canon_node(m, n->a) : NULL;
+  node *b = n->b ? canon_node(m, n->b) : NULL;
+  if ((n->a && !a) || (n->b && !b))
+    return NULL;
+  switch (n->kind) {
+  case N_DIV:
+    return bin_node(m, N_DIV, a, b);
+  case N_POW: {
+    node *p = node_new(m, N_POW);
+    if (!p)
+      return NULL;
+    p->a = a;
+    p->b = b;
+    p->exp = b && b->kind == N_NUM && rat_integer(b->num) && b->num.n >= 0 &&
+                     b->num.n <= MAX_INT_EXP
+                 ? (int)b->num.n
+                 : -1;
+    return p;
+  }
+  default:
+    return n;
+  }
+}
+
+static term *opaque_term(cst_math_t *m, node *n) {
+  node *base = atom_base(m, n);
+  if (!base)
+    return NULL;
+  atom *a = atom_new(m, base, 1);
+  if (!a)
+    return NULL;
+  return term_new(m, rat_i(1), a);
+}
+
+static int poly_from_node(cst_math_t *m, node *n, poly *out) {
+  poly_init(out);
+  switch (n->kind) {
+  case N_NUM: {
+    term *t = term_new(m, n->num, NULL);
+    if (!t)
+      return -1;
+    poly_push(out, t);
+    return 0;
+  }
+  case N_VAR: {
+    atom *a = atom_new(m, n, 1);
+    term *t = a ? term_new(m, rat_i(1), a) : NULL;
+    if (!t)
+      return -1;
+    poly_push(out, t);
+    return 0;
+  }
+  case N_FUNC: {
+    /* A function applied to an exact rational is often exactly rational
+     * (sin 0, cos 0, exp 0, ln 1, sqrt of a perfect square). Folding these is
+     * what lets "the boundary term vanishes because sin 0 = 0" be verified
+     * instead of asserted. */
+    if (n->fn != F_PI && n->fn != F_E && n->a) {
+      node *arg = canon_node(m, n->a);
+      if (!arg)
+        return -1;
+      rat_t r = {0, 1};
+      int have = arg->kind == N_NUM;
+      if (have) {
+        r = arg->num;
+      } else if (arg->kind != N_FUNC) {
+        /* A compound argument is a known rational only when it expands to a
+         * single constant term. An *empty* polynomial means it cancelled to
+         * 0, which is a different fact from "the argument is not a number":
+         * conflating them made sqrt(2) evaluate to 0. */
+        poly ap;
+        if (poly_from_node(m, arg, &ap) == 0 && poly_combine(m, &ap) == 0) {
+          if (ap.n == 1 && !ap.head->mono) {
+            have = 1;
+            r = ap.head->coef;
+          }
+        }
+      }
+      if (have) {
+        rat_t exact;
+        int known = 1;
+        switch (n->fn) {
+        case F_SIN:
+        case F_TAN:
+          if (rat_zero(r)) exact = rat_i(0); else known = 0;
+          break;
+        case F_COS:
+          if (rat_zero(r)) exact = rat_i(1); else known = 0;
+          break;
+        case F_EXP:
+          if (rat_zero(r)) exact = rat_i(1); else known = 0;
+          break;
+        case F_LN:
+          if (r.n == 1 && r.d == 1) exact = rat_i(0); else known = 0;
+          break;
+        case F_ABS:
+          exact.n = i128_abs(r.n);
+          exact.d = r.d;
+          break;
+        case F_SQRT: {
+          i128 sn = 0, sd = 0;
+          if (r.n >= 0 && i128_sqrt(r.n, &sn) == 0 &&
+              i128_sqrt(r.d, &sd) == 0 && sn * sn == r.n && sd * sd == r.d) {
+            rat_norm(&exact, sn, sd);
+          } else {
+            known = 0;
+          }
+          break;
+        }
+        default:
+          known = 0;
+          break;
+        }
+        if (known) {
+          term *t = term_new(m, exact, NULL);
+          if (!t)
+            return -1;
+          poly_push(out, t);
+          return 0;
+        }
+      }
+      if (arg->kind == N_FUNC || arg->kind == N_NUM || arg->kind == N_VAR) {
+        node *base = func_node(m, n->fn, arg);
+        if (!base)
+          return -1;
+        atom *a = atom_new(m, base, 1);
+        term *t = a ? term_new(m, rat_i(1), a) : NULL;
+        if (!t)
+          return -1;
+        poly_push(out, t);
+        return 0;
+      }
+    }
+    if (n->fn == F_PI || n->fn == F_E) {
+      atom *a = atom_new(m, n, 1);
+      term *t = a ? term_new(m, rat_i(1), a) : NULL;
+      if (!t)
+        return -1;
+      poly_push(out, t);
+      return 0;
+    }
+    node *arg = canon_node(m, n->a);
+    if (!arg)
+      return -1;
+    node *base = func_node(m, n->fn, arg);
+    if (!base)
+      return -1;
+    atom *a = atom_new(m, base, 1);
+    term *t = a ? term_new(m, rat_i(1), a) : NULL;
+    if (!t)
+      return -1;
+    poly_push(out, t);
+    return 0;
+  }
+  case N_ADD: {
+    poly x, y;
+    if (poly_from_node(m, n->a, &x) != 0)
+      return -1;
+    if (poly_from_node(m, n->b, &y) != 0)
+      return -1;
+    *out = x;
+    if (!out->head)
+      out->head = y.head;
+    else
+      out->tail->next = y.head;
+    if (y.head)
+      out->tail = y.tail;
+    out->n += y.n;
+    return 0;
+  }
+  case N_NEG: {
+    if (poly_from_node(m, n->a, out) != 0)
+      return -1;
+    for (term *t = out->head; t; t = t->next)
+      if (rat_mul(t->coef, rat_i(-1), &t->coef) != 0) {
+        snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+        return -1;
+      }
+    return 0;
+  }
+  case N_MUL: {
+    poly x, y, r;
+    if (poly_from_node(m, n->a, &x) != 0)
+      return -1;
+    if (poly_from_node(m, n->b, &y) != 0)
+      return -1;
+    if (poly_mul(m, &x, &y, &r) != 0)
+      return -1;
+    *out = r;
+    return 0;
+  }
+  case N_DIV: {
+    poly d;
+    if (poly_from_node(m, n->b, &d) != 0)
+      return -1;
+    if (d.n == 1 && !d.head->mono) {
+      rat_t inv;
+      if (rat_div(rat_i(1), d.head->coef, &inv) != 0) {
+        snprintf(m->err, sizeof m->err, "division by zero");
+        return -1;
+      }
+      if (poly_from_node(m, n->a, out) != 0)
+        return -1;
+      for (term *t = out->head; t; t = t->next)
+        if (rat_mul(t->coef, inv, &t->coef) != 0) {
+          snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+          return -1;
+        }
+      return 0;
+    }
+    term *t = opaque_term(m, n);
+    if (!t)
+      return -1;
+    poly_push(out, t);
+    return 0;
+  }
+  case N_POW: {
+    if (n->exp < 0) {
+      term *t = opaque_term(m, n);
+      if (!t)
+        return -1;
+      poly_push(out, t);
+      return 0;
+    }
+    if (n->exp == 0) {
+      term *t = term_new(m, rat_i(1), NULL);
+      if (!t)
+        return -1;
+      poly_push(out, t);
+      return 0;
+    }
+    poly base;
+    if (poly_from_node(m, n->a, &base) != 0)
+      return -1;
+    /* constant base: fold exactly */
+    if (base.n == 1 && !base.head->mono) {
+      rat_t acc = rat_i(1), b0 = base.head->coef;
+      int e = n->exp;
+      while (e > 0) {
+        if (e & 1)
+          if (rat_mul(acc, b0, &acc) != 0)
+            goto overflow;
+        e >>= 1;
+        if (e && rat_mul(b0, b0, &b0) != 0)
+          goto overflow;
+      }
+      term *t = term_new(m, acc, NULL);
+      if (!t)
+        return -1;
+      poly_push(out, t);
+      return 0;
+    }
+    poly acc;
+    poly_init(&acc);
+    term *one = term_new(m, rat_i(1), NULL);
+    if (!one)
+      return -1;
+    poly_push(&acc, one);
+    poly cur = base;
+    int e = n->exp;
+    while (e > 0) {
+      if (e & 1) {
+        poly r;
+        if (poly_mul(m, &acc, &cur, &r) != 0)
+          return -1;
+        acc = r;
+      }
+      e >>= 1;
+      if (e) {
+        poly sq;
+        if (poly_mul(m, &cur, &cur, &sq) != 0)
+          return -1;
+        cur = sq;
+      }
+    }
+    *out = acc;
+    return 0;
+  }
+  }
+  return -1;
+overflow:
+  snprintf(m->err, sizeof m->err, "exact coefficients overflowed in a power");
+  return -1;
+}
+
+/* ---------- poly -> node ---------- */
+
+static node *atoms_node(cst_math_t *m, atom *a) {
+  node *acc = NULL;
+  for (atom *x = a; x; x = x->next) {
+    node *piece =
+        x->exp == 1 ? x->base : pow_node(m, x->base, x->exp);
+    if (!piece)
+      return NULL;
+    acc = acc ? bin_node(m, N_MUL, acc, piece) : piece;
+    if (!acc)
+      return NULL;
+  }
+  return acc;
+}
+
+static int term_cmp_print(const void *pa, const void *pb) {
+  const term *a = *(term *const *)pa, *b = *(term *const *)pb;
+  int da = mono_degree(a->mono), db = mono_degree(b->mono);
+  if (da != db)
+    return db - da; /* higher degree first */
+  int c = mono_cmp(a->mono, b->mono);
+  if (c)
+    return c;
+  return 0;
+}
+
+static node *poly_to_node(cst_math_t *m, poly *p) {
+  if (!p->n)
+    return int_node(m, 0);
+  term **arr = (term **)m_get(m, (size_t)p->n * sizeof *arr);
+  if (!arr)
+    return NULL;
+  int i = 0;
+  for (term *t = p->head; t; t = t->next)
+    arr[i++] = t;
+  qsort(arr, (size_t)p->n, sizeof *arr, term_cmp_print);
+  node *acc = NULL;
+  for (int k = 0; k < p->n; k++) {
+    term *t = arr[k];
+    node *body = atoms_node(m, t->mono);
+    if (t->mono && !body)
+      return NULL;
+    int neg = rat_neg(t->coef);
+    rat_t mag = {i128_abs(t->coef.n), t->coef.d};
+    node *tn;
+    if (!body) {
+      tn = num_node(m, mag);
+    } else if (rat_one(mag)) {
+      tn = body;
+    } else {
+      node *c = num_node(m, mag);
+      tn = c ? bin_node(m, N_MUL, c, body) : NULL;
+    }
+    if (!tn)
+      return NULL;
+    if (neg)
+      tn = un_node(m, N_NEG, tn);
+    if (!tn)
+      return NULL;
+    acc = acc ? bin_node(m, N_ADD, acc, tn) : tn;
+    if (!acc)
+      return NULL;
+  }
+  return acc;
+}
+
+static node *canon_node(cst_math_t *m, node *n) {
+  poly p;
+  if (poly_from_node(m, n, &p) != 0)
+    return NULL;
+  if (poly_combine(m, &p) != 0)
+    return NULL;
+  return poly_to_node(m, &p);
+}
+
+static char *render(cst_math_t *m, node *n) {
+  cst_buf_t b = {0};
+  print_node(m, n, 0, &b);
+  return cst_buf_steal(&b);
+}
+
+static char *render_latex(cst_math_t *m, node *n) {
+  cst_buf_t b = {0};
+  print_node_latex(m, n, 0, &b);
+  return cst_buf_steal(&b);
+}
+
+/* Rational-function cancellation: defined with the univariate core below. */
+static node *cancel_common_factor(cst_math_t *m, node *n, int var);
+
+static char *canon_text(cst_math_t *m, node *n) {
+  node *c = canon_node(m, n);
+  if (!c)
+    return NULL;
+  return render(m, c);
+}
+
+/* ---------- differentiation ---------- */
+
+static node *diff_node(cst_math_t *m, node *n, int var, int depth);
+
+static node *diff_func(cst_math_t *m, node *n, int var, int depth) {
+  node *g = n->a;
+  node *dg = diff_node(m, g, var, depth + 1);
+  if (!dg)
+    return NULL;
+  switch (n->fn) {
+  case F_SIN:
+    return bin_node(m, N_MUL, dg, func_node(m, F_COS, g));
+  case F_COS:
+    return bin_node(m, N_MUL, dg, un_node(m, N_NEG, func_node(m, F_SIN, g)));
+  case F_EXP:
+    return bin_node(m, N_MUL, dg, func_node(m, F_EXP, g));
+  case F_LN:
+    return bin_node(m, N_DIV, dg, g);
+  case F_SQRT:
+    return bin_node(m, N_DIV, dg,
+                    bin_node(m, N_MUL, int_node(m, 2), func_node(m, F_SQRT, g)));
+  case F_TAN: {
+    node *t = func_node(m, F_TAN, g);
+    node *t2 = pow_node(m, t, 2);
+    return bin_node(m, N_MUL, dg, bin_node(m, N_ADD, int_node(m, 1), t2));
+  }
+  case F_ATAN: {
+    node *g2 = pow_node(m, g, 2);
+    node *den = bin_node(m, N_ADD, int_node(m, 1), g2);
+    return bin_node(m, N_DIV, dg, den);
+  }
+  case F_ASIN:
+  case F_ACOS: {
+    node *g2 = pow_node(m, g, 2);
+    node *root = func_node(m, F_SQRT,
+                           bin_node(m, N_ADD, int_node(m, 1),
+                                    un_node(m, N_NEG, g2)));
+    node *r = bin_node(m, N_DIV, dg, root);
+    return n->fn == F_ASIN ? r : un_node(m, N_NEG, r);
+  }
+  default: {
+    char vn[MAX_NAME];
+    snprintf(vn, sizeof vn, "%s", m->vars[var]);
+    snprintf(m->err, sizeof m->err, "d/d%s of %s(..) is not implemented here",
+             vn, FN_NAME[n->fn]);
+    return NULL;
+  }
+  }
+}
+
+static node *diff_node(cst_math_t *m, node *n, int var, int depth) {
+  if (depth > MAX_DEPTH) {
+    snprintf(m->err, sizeof m->err, "derivative nested too deeply");
+    return NULL;
+  }
+  switch (n->kind) {
+  case N_NUM:
+    return int_node(m, 0);
+  case N_VAR:
+    return int_node(m, n->var == var ? 1 : 0);
+  case N_FUNC:
+    if (n->fn == F_PI || n->fn == F_E)
+      return int_node(m, 0);
+    return diff_func(m, n, var, depth);
+  case N_ADD:
+    return bin_node(m, N_ADD, diff_node(m, n->a, var, depth + 1),
+                    diff_node(m, n->b, var, depth + 1));
+  case N_NEG:
+    return un_node(m, N_NEG, diff_node(m, n->a, var, depth + 1));
+  case N_MUL: {
+    node *da = diff_node(m, n->a, var, depth + 1);
+    node *db = diff_node(m, n->b, var, depth + 1);
+    if (!da || !db)
+      return NULL;
+    return bin_node(m, N_ADD, bin_node(m, N_MUL, da, n->b),
+                    bin_node(m, N_MUL, n->a, db));
+  }
+  case N_DIV: {
+    node *da = diff_node(m, n->a, var, depth + 1);
+    node *db = diff_node(m, n->b, var, depth + 1);
+    if (!da || !db)
+      return NULL;
+    node *num = bin_node(m, N_ADD, bin_node(m, N_MUL, da, n->b),
+                         un_node(m, N_NEG, bin_node(m, N_MUL, n->a, db)));
+    return bin_node(m, N_DIV, num, pow_node(m, n->b, 2));
+  }
+  case N_POW: {
+    if (n->exp < 0) {
+      {
+        char vn[MAX_NAME];
+        snprintf(vn, sizeof vn, "%s", m->vars[var]);
+        snprintf(m->err, sizeof m->err,
+                 "d/d%s of a non-integer power is not implemented here", vn);
+      }
+      return NULL;
+    }
+    if (n->exp == 0)
+      return int_node(m, 0);
+    node *dg = diff_node(m, n->a, var, depth + 1);
+    if (!dg)
+      return NULL;
+    node *lower = n->exp == 1 ? int_node(m, 1) : pow_node(m, n->a, n->exp - 1);
+    return bin_node(m, N_MUL, bin_node(m, N_MUL, int_node(m, n->exp), lower),
+                    dg);
+  }
+  }
+  return NULL;
+}
+
+/* ---------- evaluation ---------- */
+
+typedef struct {
+  int set[MAX_VARS];
+  long double val[MAX_VARS];
+  rat_t exact[MAX_VARS];
+  int exact_ok;
+  int domain;
+  const char *why; /* first reason the value left its domain */
+} env_t;
+
+static long double eval_node(cst_math_t *m, node *n, env_t *e);
+
+static long double eval_func(cst_math_t *m, node *n, env_t *e) {
+  if (n->fn == F_PI)
+    return (long double)M_PI;
+  if (n->fn == F_E)
+    return (long double)M_E;
+  long double g = eval_node(m, n->a, e);
+  switch (n->fn) {
+  case F_SIN:
+    return sinl(g);
+  case F_COS:
+    return cosl(g);
+  case F_TAN:
+    return tanl(g);
+  case F_ASIN:
+    if (g < -1 || g > 1) {
+      e->domain = 1;
+      if (!e->why) e->why = "asin outside [-1, 1]";
+    }
+    return asinl(g);
+  case F_ACOS:
+    if (g < -1 || g > 1) {
+      e->domain = 1;
+      if (!e->why) e->why = "acos outside [-1, 1]";
+    }
+    return acosl(g);
+  case F_ATAN:
+    return atanl(g);
+  case F_SQRT:
+    if (g < 0) {
+      e->domain = 1;
+      if (!e->why) e->why = "sqrt of a negative";
+    }
+    return sqrtl(g);
+  case F_EXP:
+    return expl(g);
+  case F_LN:
+    if (g <= 0) {
+      e->domain = 1;
+      if (!e->why) e->why = "log of a non-positive number";
+    }
+    return logl(g);
+  case F_ABS:
+    return fabsl(g);
+  }
+  return NAN;
+}
+
+static long double eval_node(cst_math_t *m, node *n, env_t *e) {
+  switch (n->kind) {
+  case N_NUM:
+    return rat_ld(n->num);
+  case N_VAR:
+    if (!e->set[n->var]) {
+      e->domain = 1;
+      if (!e->why) e->why = "a free variable has no value";
+      return NAN;
+    }
+    return e->val[n->var];
+  case N_ADD:
+    return eval_node(m, n->a, e) + eval_node(m, n->b, e);
+  case N_NEG:
+    return -eval_node(m, n->a, e);
+  case N_MUL:
+    return eval_node(m, n->a, e) * eval_node(m, n->b, e);
+  case N_DIV: {
+    long double d = eval_node(m, n->b, e);
+    if (d == 0) {
+      e->domain = 1;
+      if (!e->why) e->why = "division by zero";
+    }
+    return eval_node(m, n->a, e) / d;
+  }
+  case N_POW: {
+    long double b = eval_node(m, n->a, e);
+    long double x = n->exp >= 0 ? (long double)n->exp : eval_node(m, n->b, e);
+    if (b == 0 && x < 0) {
+      e->domain = 1;
+      if (!e->why) e->why = "zero to a negative power";
+    }
+    if (b < 0 && x != floorl(x)) {
+      e->domain = 1;
+      if (!e->why) e->why = "a negative base needs an integer power";
+    }
+    return powl(b, x);
+  }
+  case N_FUNC:
+    return eval_func(m, n, e);
+  }
+  return NAN;
+}
+
+/* Replace `var` by v, recursively; used for exact substitution checks. */
+static node *subst_node(cst_math_t *m, node *n, int var, rat_t v, int depth) {
+  if (depth > MAX_DEPTH)
+    return NULL;
+  switch (n->kind) {
+  case N_NUM:
+  case N_VAR:
+  case N_FUNC:
+    if (n->kind == N_VAR && n->var == var)
+      return num_node(m, v);
+    if (n->kind == N_FUNC && n->fn != F_PI && n->fn != F_E) {
+      node *arg = subst_node(m, n->a, var, v, depth + 1);
+      return arg ? func_node(m, n->fn, arg) : NULL;
+    }
+    return n;
+  case N_ADD:
+  case N_MUL:
+    return bin_node(m, n->kind,
+                    subst_node(m, n->a, var, v, depth + 1),
+                    subst_node(m, n->b, var, v, depth + 1));
+  case N_NEG:
+    return un_node(m, N_NEG, subst_node(m, n->a, var, v, depth + 1));
+  case N_DIV:
+    return bin_node(m, N_DIV, subst_node(m, n->a, var, v, depth + 1),
+                    subst_node(m, n->b, var, v, depth + 1));
+  case N_POW: {
+    node *a = subst_node(m, n->a, var, v, depth + 1);
+    if (!a)
+      return NULL;
+    if (n->exp >= 0)
+      return pow_node(m, a, n->exp);
+    node *b = subst_node(m, n->b, var, v, depth + 1);
+    if (!b)
+      return NULL;
+    node *r = node_new(m, N_POW);
+    if (!r)
+      return NULL;
+    r->a = a;
+    r->b = b;
+    r->exp = -1;
+    return r;
+  }
+  }
+  return NULL;
+}
+
+/* Exact value of n with var = v, when the canonical form collapses to a
+ * single rational. Returns 1 on success. */
+static int exact_value(cst_math_t *m, node *n, int var, rat_t v, rat_t *out,
+                       int *had_overflow) {
+  node *s = subst_node(m, n, var, v, 0);
+  if (!s)
+    return 0;
+  poly p;
+  if (poly_from_node(m, s, &p) != 0) {
+    if (had_overflow)
+      *had_overflow = 1;
+    return 0;
+  }
+  if (poly_combine(m, &p) != 0) {
+    if (had_overflow)
+      *had_overflow = 1;
+    return 0;
+  }
+  if (p.n == 0) { /* every term cancelled: the value is exactly 0 */
+    *out = rat_i(0);
+    return 1;
+  }
+  if (p.n == 1 && !p.head->mono) {
+    *out = p.head->coef;
+    return 1;
+  }
+  return 0;
+}
+
+/* ---------- public API ---------- */
+
+cst_math_t *cst_math_new(void) {
+  cst_math_t *m = (cst_math_t *)calloc(1, sizeof *m);
+  return m;
+}
+
+void cst_math_free(cst_math_t *m) {
+  if (!m)
+    return;
+  for (size_t i = 0; i < m->narena; i++)
+    free(m->arena[i]);
+  free(m->arena);
+  free(m);
+}
+
+const char *cst_math_error(const cst_math_t *m) {
+  return m ? m->err : "no kernel";
+}
+
+/* Conservative: this many significant digits is what the evaluator really
+ * carries, not what LDBL_DIG advertises. */
+int cst_math_digits(void) {
+  int d = LDBL_DIG - 2;
+  return d < 6 ? 6 : d;
+}
+
+static int resolve_var(cst_math_t *m, const char *var) {
+  if (!var || !*var)
+    var = "x";
+  int v = var_index(m, var, strlen(var));
+  if (v < 0)
+    snprintf(m->err, sizeof m->err, "bad variable name '%.20s'", var);
+  return v;
+}
+
+/* The best canonical form the kernel can produce for n: the expanded,
+ * like-term-combined polynomial, or — when that leaves a division in place —
+ * a cancelled rational function if that is shorter. One decision, used by
+ * both the text and the LaTeX printers, so what you see typeset is what
+ * `simplify` would have returned. NULL when neither exists; the error says
+ * why. */
+static node *canon_best(cst_math_t *m, node *n) {
+  node *plain = canon_node(m, n);
+  char *ptext = plain ? render(m, plain) : NULL;
+  /* (x^2-1)/(x-1) has no polynomial canonical form: the quotient stays opaque
+   * unless a common factor is cancelled. Only try that when the cheap path
+   * left a division in place, and keep the cheap answer if cancellation is
+   * refused or finds nothing — a cancelled form is not worth fabricating. */
+  if (ptext && !strchr(ptext, '/')) {
+    free(ptext);
+    return plain;
+  }
+  if (!plain && m->err[0] && !strstr(m->err, "overflow")) {
+    free(ptext);
+    return NULL;
+  }
+  int v = var_index(m, "x", 1);
+  node *cancelled = v >= 0 ? cancel_common_factor(m, n, v) : NULL;
+  node *best = plain;
+  if (cancelled) {
+    node *cn = canon_node(m, cancelled);
+    char *ctext = cn ? render(m, cn) : NULL;
+    if (ctext && (!ptext || strlen(ctext) < strlen(ptext)))
+      best = cn;
+    free(ctext);
+  }
+  free(ptext);
+  if (best)
+    m->err[0] = 0; /* a cancellation attempt that refused is not a failure */
+  return best;
+}
+
+char *cst_math_simplify(cst_math_t *m, const char *expr) {
+  m->err[0] = 0;
+  node *n = parse_all(m, expr);
+  if (!n)
+    return NULL;
+  node *best = canon_best(m, n);
+  return best ? render(m, best) : NULL;
+}
+
+char *cst_math_diff(cst_math_t *m, const char *expr, const char *var) {
+  m->err[0] = 0;
+  node *n = parse_all(m, expr);
+  if (!n)
+    return NULL;
+  int v = resolve_var(m, var);
+  if (v < 0)
+    return NULL;
+  node *d = diff_node(m, n, v, 0);
+  if (!d)
+    return NULL;
+  char *out = canon_text(m, d);
+  if (!out && !m->err[0])
+    snprintf(m->err, sizeof m->err, "derivative did not simplify");
+  return out;
+}
+
+/* LaTeX for display. The canonical form is the honest thing to typeset when
+ * the kernel can produce one; when it refuses (a coefficient that outgrows
+ * 128 bits) the expression as parsed is still worth showing, and the header
+ * says so: this is a display copy, not a claim of simplification. */
+char *cst_math_to_latex(cst_math_t *m, const char *expr) {
+  m->err[0] = 0;
+  node *n = parse_all(m, expr);
+  if (!n)
+    return NULL;
+  node *c = canon_best(m, n);
+  if (c)
+    return render_latex(m, c);
+  /* it was the canonical form that refused; the display copy does not */
+  m->err[0] = 0;
+  return render_latex(m, n);
+}
+
+/* "x=1.3,y=-2/3" -> env. Exact when every value is rational. */
+static int parse_subs(cst_math_t *m, const char *subs, env_t *e) {
+  memset(e, 0, sizeof *e);
+  e->exact_ok = 1;
+  if (!subs || !*subs)
+    return 0;
+  const char *p = subs;
+  for (;;) {
+    while (*p == ' ' || *p == '\t' || *p == ',' || *p == ';')
+      p++;
+    if (!*p)
+      return 0;
+    const char *eq = strchr(p, '=');
+    if (!eq) {
+      snprintf(m->err, sizeof m->err, "bad substitution '%.20s' (want name=value)",
+               p);
+      return -1;
+    }
+    char name[MAX_NAME];
+    size_t len = (size_t)(eq - p);
+    while (len && (p[len - 1] == ' ' || p[len - 1] == '\t'))
+      len--;
+    while (len && (*p == ' ' || *p == '\t')) {
+      p++;
+      len--;
+    }
+    if (len == 0 || len >= sizeof name) {
+      snprintf(m->err, sizeof m->err, "bad substitution name");
+      return -1;
+    }
+    memcpy(name, p, len);
+    name[len] = 0;
+    int v = var_index(m, name, len);
+    if (v < 0) {
+      snprintf(m->err, sizeof m->err, "too many variables");
+      return -1;
+    }
+    const char *vs = eq + 1;
+    while (*vs == ' ')
+      vs++;
+    /* exact: an integer, decimal, fraction or a small power expression */
+    lex_t L;
+    memset(&L, 0, sizeof L);
+    L.s = vs;
+    L.m = m;
+    node *val = parse_expr(&L, 0);
+    if (!val) {
+      snprintf(m->err, sizeof m->err, "bad value for '%s'", name);
+      return -1;
+    }
+    /* the value must be a plain number: anything left over is an error */
+    const char *after = vs + L.i;
+    while (*after == ' ' || *after == '\t')
+      after++;
+    if (*after && *after != ',' && *after != ';') {
+      snprintf(m->err, sizeof m->err, "bad substitution near '%.12s'", after);
+      return -1;
+    }
+    if (val->kind == N_NUM) {
+      e->exact[v] = val->num;
+      e->val[v] = rat_ld(val->num);
+    } else if (val->kind == N_NEG && val->a && val->a->kind == N_NUM) {
+      rat_t r = val->a->num;
+      r.n = -r.n;
+      e->exact[v] = r;
+      e->val[v] = rat_ld(r);
+    } else {
+      e->exact_ok = 0;
+      env_t tmp;
+      memset(&tmp, 0, sizeof tmp);
+      e->val[v] = eval_node(m, val, &tmp);
+      if (tmp.domain) {
+        snprintf(m->err, sizeof m->err,
+                 "substitution '%s=%s' could not be evaluated as a number",
+                 name, vs);
+        return -1;
+      }
+    }
+    e->set[v] = 1;
+    p = after;
+  }
+}
+
+int cst_math_eval_num(cst_math_t *m, const char *expr, const char *subs,
+                      long double *out) {
+  m->err[0] = 0;
+  node *n = parse_all(m, expr);
+  if (!n)
+    return -1;
+  env_t e;
+  if (parse_subs(m, subs, &e) != 0)
+    return -1;
+  long double v = eval_node(m, n, &e);
+  if (e.domain) {
+    snprintf(m->err, sizeof m->err, "domain error: %s",
+             e.why ? e.why : "the expression has no value there");
+    return -1;
+  }
+  *out = v;
+  return 0;
+}
+
+char *cst_math_eval_text(cst_math_t *m, const char *expr, const char *subs) {
+  m->err[0] = 0;
+  node *n = parse_all(m, expr);
+  if (!n)
+    return NULL;
+  env_t e;
+  if (parse_subs(m, subs, &e) != 0)
+    return NULL;
+  cst_buf_t b = {0};
+  /* Exact path: substitute rational values and let the canonical form decide.
+   * Only the variables the expression actually uses have to be bound. */
+  int exact_done = 0;
+  int seen[MAX_VARS] = {0}, maxv = 0;
+  collect_vars(n, seen, &maxv);
+  int all_set = e.exact_ok;
+  for (int i = 0; i < maxv && all_set; i++)
+    if (seen[i] && !e.set[i])
+      all_set = 0;
+  if (all_set) {
+    node *sub = n;
+    for (int i = 0; i < maxv && sub; i++)
+      if (seen[i])
+        sub = subst_node(m, sub, i, e.exact[i], 0);
+    poly p;
+    if (sub && poly_from_node(m, sub, &p) == 0 && poly_combine(m, &p) == 0 &&
+        p.n == 0) {
+      /* everything cancelled: exactly zero, not "no exact value" */
+      cst_buf_puts(&b, "exact: 0");
+      exact_done = 1;
+    } else if (sub && p.n == 1 && !p.head->mono) {
+      char t[96];
+      rat_text(p.head->coef, t, sizeof t);
+      cst_buf_printf(&b, "exact: %s", t);
+      if (!rat_integer(p.head->coef) || fabsl(rat_ld(p.head->coef)) > 1e15L)
+        cst_buf_printf(&b, "\ndecimal: %.*Lg", cst_math_digits(),
+                       rat_ld(p.head->coef));
+      exact_done = 1;
+    }
+  }
+  if (!exact_done) {
+    env_t ev = e;
+    long double v = eval_node(m, n, &ev);
+    if (ev.domain) {
+      snprintf(m->err, sizeof m->err, "no numeric value: %s",
+               ev.why ? ev.why : "the expression has no value there");
+      cst_buf_free(&b);
+      return NULL;
+    }
+    cst_buf_printf(&b, "decimal: %.*Lg (no exact rational value: it involves "
+                       "a transcendental)", cst_math_digits(), v);
+  }
+  return cst_buf_steal(&b);
+}
+
+static void collect_vars(node *n, int *seen, int *maxv) {
+  if (!n)
+    return;
+  if (n->kind == N_VAR && n->var >= 0 && n->var < MAX_VARS) {
+    seen[n->var] = 1;
+    if (n->var + 1 > *maxv)
+      *maxv = n->var + 1;
+  }
+  collect_vars(n->a, seen, maxv);
+  collect_vars(n->b, seen, maxv);
+}
+
+/* Worst scaled deviation of a-b over a fixed set of sample points. Returns
+ * the deviation; *usable counts points where both sides were in a domain. */
+static long double sample_diff(cst_math_t *m, node *na, node *nb, int *usable) {
+  int seen[MAX_VARS] = {0}, maxv = 0;
+  collect_vars(na, seen, &maxv);
+  collect_vars(nb, seen, &maxv);
+  int vs[MAX_VARS], nv = 0;
+  for (int i = 0; i < maxv; i++)
+    if (seen[i])
+      vs[nv++] = i;
+  long double worst = 0;
+  *usable = 0;
+  for (int s = 0; s < NUM_SAMPLES; s++) {
+    env_t e;
+    memset(&e, 0, sizeof e);
+    for (int i = 0; i < nv; i++) {
+      /* deterministic scatter over (-1.7, 1.7), never exactly 0 or ±1 */
+      int q = (s * 37 + i * 91 + 13) % 100;
+      long double x = (long double)q * 3.4L / 100.0L - 1.7L;
+      if (fabsl(x) < 0.05L)
+        x += 0.37L;
+      e.val[vs[i]] = x;
+      e.set[vs[i]] = 1;
+    }
+    long double va = eval_node(m, na, &e);
+    long double vb = eval_node(m, nb, &e);
+    if (e.domain || isnan((double)va) || isnan((double)vb) ||
+        isinf((double)va) || isinf((double)vb))
+      continue;
+    (*usable)++;
+    long double d = fabsl(va - vb);
+    long double sc = fabsl(va) > fabsl(vb) ? fabsl(va) : fabsl(vb);
+    if (sc > 1)
+      d /= sc;
+    if (d > worst)
+      worst = d;
+  }
+  return worst;
+}
+
+char *cst_math_equiv_text(cst_math_t *m, const char *a, const char *b) {
+  m->err[0] = 0;
+  node *na = parse_all(m, a);
+  if (!na)
+    return NULL;
+  node *nb = parse_all(m, b);
+  if (!nb)
+    return NULL;
+  char *sa = canon_text(m, na);
+  char *sb = canon_text(m, nb);
+  cst_buf_t out = {0};
+  if (sa && sb && strcmp(sa, sb) == 0) {
+    cst_buf_printf(&out, "IDENTICAL: both sides normalise to `%s`", sa);
+    free(sa);
+    free(sb);
+    return cst_buf_steal(&out);
+  }
+  int usable = 0;
+  long double worst = sample_diff(m, na, nb, &usable);
+  if (sa && sb)
+    cst_buf_printf(&out, "NOT IDENTICAL as polynomial form:\n  A: %s\n  B: %s\n",
+                   sa, sb);
+  else
+    cst_buf_printf(&out, "canonical form unavailable: %s\n",
+                   m->err[0] ? m->err : "unknown reason");
+  if (!usable)
+    cst_buf_puts(&out, "numeric sampling: no point where both sides are in "
+                       "domain — no verdict");
+  else if (worst < 1e-13L)
+    cst_buf_printf(&out,
+                   "numeric check: agree on all %d sample points (worst scaled "
+                   "gap %.2Le). Necessary, not proof.",
+                   usable, worst);
+  else
+    cst_buf_printf(&out,
+                   "numeric check: DISAGREE, worst scaled gap %.3Le on %d "
+                   "sample points",
+                   worst, usable);
+  free(sa);
+  free(sb);
+  return cst_buf_steal(&out);
+}
+
+char *cst_math_check_text(cst_math_t *m, const char *f, const char *F,
+                          const char *var) {
+  m->err[0] = 0;
+  const char *v = (var && *var) ? var : "x";
+  char *dF = cst_math_diff(m, F, v);
+  cst_buf_t b = {0};
+  if (!dF) {
+    cst_buf_printf(&b, "CANNOT CHECK: differentiating F failed: %s",
+                   m->err[0] ? m->err : "unknown reason");
+    return cst_buf_steal(&b);
+  }
+  char *verdict = cst_math_equiv_text(m, f, dF);
+  cst_buf_printf(&b, "d/d%s(F) = %s\n%s", v, dF, verdict ? verdict : "(none)");
+  free(dF);
+  free(verdict);
+  return cst_buf_steal(&b);
+}
+
+/* ---------- univariate polynomials in one variable ---------- */
+
+/* A dense univariate polynomial: coef[i] is the coefficient of x^i. Kept
+ * separate from the sparse `poly` above because gcd and long division want
+ * indexable coefficients and a well-defined degree. */
+typedef struct {
+  rat_t c[MAX_UPOLY_DEG + 1];
+  int deg; /* -1 is the zero polynomial */
+} upoly_t;
+
+static void up_init(upoly_t *p) {
+  memset(p, 0, sizeof *p);
+  /* The rat_t invariant is d == 1 for zero; a memset leaves d == 0, which is
+   * not a rational at all and silently poisons the first rat_add. */
+  for (int i = 0; i <= MAX_UPOLY_DEG; i++)
+    p->c[i].d = 1;
+  p->deg = -1;
+}
+
+static void up_trim(upoly_t *p) {
+  while (p->deg >= 0 && rat_zero(p->c[p->deg]))
+    p->deg--;
+}
+
+/* Pull the coefficients of `var` out of an expanded sparse poly. Fails when
+ * a term carries any other symbol (a function, another variable, 1/x). */
+static int up_from_node(cst_math_t *m, node *n, int var, upoly_t *out) {
+  poly p;
+  up_init(out);
+  if (poly_from_node(m, n, &p) != 0 || poly_combine(m, &p) != 0)
+    return -1;
+  for (term *t = p.head; t; t = t->next) {
+    int d = 0;
+    for (atom *a = t->mono; a; a = a->next) {
+      if (a->base->kind == N_NUM) {
+        /* a numeric atom can only appear with exponent 1 (constants fold) */
+        return -1;
+      }
+      if (a->base->kind != N_VAR || a->base->var != var)
+        return -1;
+      d += a->exp;
+    }
+    if (d > MAX_UPOLY_DEG) {
+      snprintf(m->err, sizeof m->err,
+               "degree %d exceeds what this kernel handles (%d)", d,
+               MAX_UPOLY_DEG);
+      return -1;
+    }
+    rat_t sum;
+    if (rat_add(out->c[d], t->coef, &sum) != 0) {
+      snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+      return -1;
+    }
+    out->c[d] = sum;
+    if (!rat_zero(sum) && d > out->deg)
+      out->deg = d;
+  }
+  return 0;
+}
+
+/* out = a * b */
+static int up_mul(cst_math_t *m, const upoly_t *a, const upoly_t *b,
+                  upoly_t *out) {
+  up_init(out);
+  if (a->deg < 0 || b->deg < 0)
+    return 0;
+  if (a->deg + b->deg > MAX_UPOLY_DEG) {
+    snprintf(m->err, sizeof m->err, "product degree exceeds %d",
+             MAX_UPOLY_DEG);
+    return -1;
+  }
+  for (int i = 0; i <= a->deg; i++) {
+    if (rat_zero(a->c[i]))
+      continue;
+    for (int j = 0; j <= b->deg; j++) {
+      if (rat_zero(b->c[j]))
+        continue;
+      rat_t t, sum;
+      if (rat_mul(a->c[i], b->c[j], &t) != 0 ||
+          rat_add(out->c[i + j], t, &sum) != 0) {
+        snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+        return -1;
+      }
+      out->c[i + j] = sum;
+    }
+  }
+  out->deg = a->deg + b->deg;
+  up_trim(out);
+  return 0;
+}
+
+/* out = a - b*scale */
+static int up_sub_scaled(cst_math_t *m, upoly_t *a, const upoly_t *b,
+                         rat_t scale, upoly_t *out) {
+  *out = *a;
+  for (int i = 0; i <= b->deg; i++) {
+    rat_t t, sum;
+    if (rat_mul(b->c[i], scale, &t) != 0 ||
+        rat_sub(out->c[i], t, &sum) != 0) {
+      snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+      return -1;
+    }
+    out->c[i] = sum;
+  }
+  up_trim(out);
+  return 0;
+}
+
+/* Long division: a = q*b + r. 0 on success, -1 on overflow or a zero divisor. */
+static int up_divmod(cst_math_t *m, const upoly_t *a, const upoly_t *b,
+                     upoly_t *q, upoly_t *r) {
+  if (b->deg < 0) {
+    snprintf(m->err, sizeof m->err, "polynomial division by zero");
+    return -1;
+  }
+  up_init(q);
+  *r = *a;
+  while (r->deg >= b->deg && r->deg >= 0) {
+    rat_t lead;
+    if (rat_div(r->c[r->deg], b->c[b->deg], &lead) != 0)
+      return -1;
+    int shift = r->deg - b->deg;
+    if (shift > MAX_UPOLY_DEG)
+      return -1;
+    rat_t sum;
+    if (rat_add(q->c[shift], lead, &sum) != 0)
+      return -1;
+    q->c[shift] = sum;
+    if (shift > q->deg)
+      q->deg = shift;
+
+    upoly_t scaled;
+    up_init(&scaled);
+    for (int i = 0; i <= b->deg; i++) {
+      rat_t t;
+      if (rat_mul(b->c[i], lead, &t) != 0)
+        return -1;
+      scaled.c[i + shift] = t;
+    }
+    scaled.deg = b->deg + shift;
+    up_trim(&scaled);
+    upoly_t next;
+    if (up_sub_scaled(m, r, &scaled, rat_i(1), &next) != 0)
+      return -1;
+    *r = next;
+    if (r->deg >= b->deg && rat_zero(r->c[r->deg]))
+      up_trim(r);
+  }
+  up_trim(q);
+  return 0;
+}
+
+/* Monic normal form: divide through by the leading coefficient, scaled so the
+ * result stays exact. Used to compare two gcds that may differ by a unit. */
+static int up_monic(upoly_t *p) {
+  if (p->deg < 0)
+    return 0;
+  rat_t lead = p->c[p->deg];
+  if (rat_one(lead))
+    return 0;
+  for (int i = 0; i <= p->deg; i++) {
+    rat_t t;
+    if (rat_div(p->c[i], lead, &t) != 0)
+      return -1;
+    p->c[i] = t;
+  }
+  return 0;
+}
+
+/* gcd(a,b) over Q, monic. Returns -1 on overflow. */
+static int up_gcd(cst_math_t *m, const upoly_t *a0, const upoly_t *b0,
+                  upoly_t *out) {
+  upoly_t a = *a0, b = *b0;
+  /* Euclidean algorithm; each remainder is made monic so coefficients cannot
+   * explode into a size the 128-bit rationals cannot hold. */
+  int guard = 0;
+  while (b.deg >= 0) {
+    upoly_t q, r;
+    if (up_divmod(m, &a, &b, &q, &r) != 0)
+      return -1;
+    if (up_monic(&r) != 0) {
+      snprintf(m->err, sizeof m->err,
+               "gcd intermediate coefficients overflowed exact arithmetic");
+      return -1;
+    }
+    a = b;
+    b = r;
+    if (++guard > 4 * (MAX_UPOLY_DEG + 2)) {
+      snprintf(m->err, sizeof m->err, "gcd did not converge");
+      return -1;
+    }
+  }
+  if (up_monic(&a) != 0) {
+    snprintf(m->err, sizeof m->err,
+             "gcd coefficients overflowed exact arithmetic");
+    return -1;
+  }
+  *out = a;
+  return 0;
+}
+
+static node *up_to_node(cst_math_t *m, const upoly_t *p, int var) {
+  if (p->deg < 0)
+    return int_node(m, 0);
+  poly sp;
+  poly_init(&sp);
+  for (int i = 0; i <= p->deg; i++) {
+    if (rat_zero(p->c[i]))
+      continue;
+    atom *a = NULL;
+    if (i > 0) {
+      atom *v = atom_new(m, var_node(m, var), i);
+      if (!v)
+        return NULL;
+      a = v;
+    }
+    term *t = term_new(m, p->c[i], a);
+    if (!t)
+      return NULL;
+    poly_push(&sp, t);
+  }
+  return poly_to_node(m, &sp);
+}
+
+/* Collect the numerator/denominator of a tree as A/B with B a non-zero
+ * polynomial in var. Nested divisions are folded: (a/b)/c -> a/(b*c). */
+static int up_rational(cst_math_t *m, node *n, int var, upoly_t *num,
+                       upoly_t *den, int depth) {
+  if (depth > MAX_DEPTH) {
+    snprintf(m->err, sizeof m->err, "expression nested too deeply");
+    return -1;
+  }
+  switch (n->kind) {
+  case N_DIV: {
+    upoly_t an, ad, bn, bd, t;
+    if (up_rational(m, n->a, var, &an, &ad, depth + 1) != 0)
+      return -1;
+    if (up_rational(m, n->b, var, &bn, &bd, depth + 1) != 0)
+      return -1;
+    if (bn.deg < 0) {
+      snprintf(m->err, sizeof m->err,
+               "the denominator cancels to exactly 0: the expression is "
+               "undefined there");
+      return -1;
+    }
+    /* (an/ad) / (bn/bd) = (an*bd) / (ad*bn) */
+    if (up_mul(m, &an, &bd, num) != 0)
+      return -1;
+    if (up_mul(m, &ad, &bn, &t) != 0)
+      return -1;
+    *den = t;
+    return 0;
+  }
+  case N_POW:
+    if (n->exp < 0) {
+      /* x^-3 is 1/x^3: handle via the general opaque path below */
+      break;
+    }
+    break;
+  default:
+    break;
+  }
+  /* Everything else: expand it as one polynomial. */
+  if (up_from_node(m, n, var, num) != 0)
+    return -1;
+  up_init(den);
+  den->c[0] = rat_i(1);
+  den->deg = 0;
+  return 0;
+}
+
+/* Cancel the gcd of numerator and denominator. Returns NULL when there is
+ * nothing to cancel, when the expression is not a rational function in var,
+ * or when exact arithmetic overflowed — the caller then keeps the original
+ * form, which is always a safe answer. */
+static node *cancel_common_factor(cst_math_t *m, node *n, int var) {
+  upoly_t num, den;
+  char saved[256];
+  snprintf(saved, sizeof saved, "%s", m->err);
+  m->err[0] = 0;
+  /* Walk the numerator/denominator split first: by the time a division reaches
+   * up_from_node it has become an opaque atom and the two halves can no longer
+   * be recovered. Side branches are expanded on the way down. */
+  if (up_rational(m, n, var, &num, &den, 0) != 0)
+    goto give_up;
+  if (den.deg <= 0) { /* already a polynomial: nothing to cancel */
+    goto give_up;
+  }
+  if (num.deg < 0) { /* 0 / B is 0 wherever B is non-zero */
+    return int_node(m, 0);
+  }
+  upoly_t g, qn, qd, r;
+  if (up_gcd(m, &num, &den, &g) != 0)
+    goto give_up;
+  if (g.deg <= 0) /* coprime: the quotient is already in lowest terms */
+    goto give_up;
+  if (up_divmod(m, &num, &g, &qn, &r) != 0 || r.deg >= 0)
+    goto give_up;
+  if (up_divmod(m, &den, &g, &qd, &r) != 0 || r.deg >= 0)
+    goto give_up;
+  /* Normalise the sign so the leading denominator coefficient is positive:
+   * (x-1)/(-x+1) should read -1, not (x-1)/(-x+1). */
+  if (qd.deg >= 0 && rat_neg(qd.c[qd.deg])) {
+    for (int i = 0; i <= qd.deg; i++)
+      qd.c[i].n = -qd.c[i].n;
+    for (int i = 0; i <= qn.deg; i++)
+      qn.c[i].n = -qn.c[i].n;
+  }
+  node *nn = up_to_node(m, &qn, var);
+  node *dd = up_to_node(m, &qd, var);
+  if (!nn || !dd)
+    goto give_up;
+  if (qd.deg == 0 && rat_one(qd.c[0]))
+    return nn;
+  node *out = bin_node(m, N_DIV, nn, dd);
+  if (!out)
+    goto give_up;
+  m->err[0] = 0;
+  return out;
+
+give_up:
+  snprintf(m->err, sizeof m->err, "%s", saved);
+  return NULL;
+}
+
+/* Read the coefficients of var^0..var^2 out of an expanded poly. Returns the
+ * degree, or -1 when some term carries another variable. */
+static int poly_coeffs(node *f, int var, rat_t c[3], int *other_vars,
+                       cst_math_t *m) {
+  poly p;
+  if (poly_from_node(m, f, &p) != 0 || poly_combine(m, &p) != 0)
+    return -1;
+  int deg = 0; /* an empty polynomial is the identity 0 = 0 */
+  *other_vars = 0;
+  for (term *t = p.head; t; t = t->next) {
+    int d = 0;
+    for (atom *a = t->mono; a; a = a->next) {
+      int is_var = a->base->kind == N_VAR && a->base->var == var;
+      int is_num = a->base->kind == N_NUM;
+      if (is_var) {
+        d += a->exp;
+      } else if (!is_num) {
+        *other_vars = 1;
+      }
+    }
+    if (*other_vars)
+      return -1;
+    if (d > deg)
+      deg = d;
+    if (d > 2)
+      return d; /* caller reports "degree d": no closed form here */
+    rat_t sum;
+    if (rat_add(c[3 > d ? d : 0], t->coef, &sum) != 0)
+      return -1;
+    c[d] = sum;
+  }
+  return deg;
+}
+
+#include "math_kernel_extra.inc"
+
+char *cst_math_solve_text(cst_math_t *m, const char *eq, const char *var) {
+  m->err[0] = 0;
+  const char *v = (var && *var) ? var : "x";
+  const char *sign = strchr(eq, '=');
+  node *lhs, *rhs;
+  if (sign) {
+    size_t n = (size_t)(sign - eq);
+    char *left = (char *)malloc(n + 1);
+    if (!left)
+      return NULL;
+    memcpy(left, eq, n);
+    left[n] = 0;
+    lhs = parse_all(m, left);
+    free(left);
+    if (!lhs)
+      return NULL;
+    rhs = parse_all(m, sign + 1);
+    if (!rhs)
+      return NULL;
+  } else {
+    lhs = parse_all(m, eq);
+    if (!lhs)
+      return NULL;
+    rhs = int_node(m, 0);
+  }
+  int vi = resolve_var(m, v);
+  if (vi < 0)
+    return NULL;
+  node *f = bin_node(m, N_ADD, lhs, un_node(m, N_NEG, rhs));
+  if (!f)
+    return NULL;
+  /* opaque atoms (sin(x), 1/x, e^x) are not a polynomial in v: refuse */
+  {
+    poly probe;
+    if (poly_from_node(m, f, &probe) != 0)
+      return NULL;
+    for (term *t = probe.head; t; t = t->next)
+      for (atom *a = t->mono; a; a = a->next) {
+        if (a->base->kind == N_FUNC || a->base->kind == N_DIV ||
+            (a->base->kind == N_POW && a->base->exp < 0)) {
+          int uses_v = 0;
+          int seen[MAX_VARS] = {0}, maxv = 0;
+          collect_vars(a->base, seen, &maxv);
+          uses_v = seen[vi];
+          if (uses_v) {
+            cst_buf_t b = {0};
+            cst_buf_printf(&b,
+                           "non-polynomial in %s: `%s` cannot be cleared. "
+                           "Not attempted — solve it numerically or by hand.",
+                           v, a->key);
+            return cst_buf_steal(&b);
+          }
+        }
+      }
+  }
+  rat_t c[3] = {{0, 1}, {0, 1}, {0, 1}};
+  int other = 0;
+  int deg = poly_coeffs(f, vi, c, &other, m);
+  cst_buf_t b = {0};
+  if (deg < 0) {
+    cst_buf_printf(&b, "cannot solve: the equation is not a polynomial in %s "
+                       "(other symbols or a non-polynomial term remain)", v);
+    return cst_buf_steal(&b);
+  }
+  if (deg == 3) {
+    upoly_t cubic;
+    if (up_from_node(m, f, vi, &cubic) != 0) {
+      cst_buf_free(&b);
+      return NULL;
+    }
+    cst_buf_free(&b);
+    return solve_cubic(m, &cubic, vi);
+  }
+  if (deg > 3) {
+    cst_buf_printf(&b, "degree %d in %s: no closed form in this kernel "
+                       "(it solves degree 1-2 exactly and degree 3 only when "
+                       "it factors over the rationals). Not attempted.",
+                   deg, v);
+    return cst_buf_steal(&b);
+  }
+  if (deg <= 0) {
+    if (rat_zero(c[0]))
+      cst_buf_printf(&b, "IDENTITY: every %s satisfies it", v);
+    else
+      cst_buf_printf(&b, "NO SOLUTION: it reduces to the false statement "
+                         "c = 0 with c != 0");
+    return cst_buf_steal(&b);
+  }
+  if (deg == 1) {
+    if (rat_zero(c[1])) {
+      cst_buf_printf(&b, "NO SOLUTION: the %s coefficient is 0 but the "
+                         "constant is not", v);
+      return cst_buf_steal(&b);
+    }
+    rat_t x;
+    if (rat_div(c[0], c[1], &x) != 0 || rat_mul(x, rat_i(-1), &x) != 0) {
+      cst_buf_printf(&b, "coefficient overflow; not solved");
+      return cst_buf_steal(&b);
+    }
+    char t[96];
+    rat_text(x, t, sizeof t);
+    cst_buf_printf(&b, "%s = %s (exact, linear)", v, t);
+    if (!rat_integer(x))
+      cst_buf_printf(&b, "\n%s = %.*Lg", v, cst_math_digits(), rat_ld(x));
+    rat_t back;
+    int ovf = 0;
+    if (exact_value(m, f, vi, x, &back, &ovf) && rat_zero(back))
+      cst_buf_printf(&b, "\ncheck: substituting back gives exactly 0");
+    else if (ovf)
+      cst_buf_printf(&b, "\ncheck: substitution overflowed exact arithmetic — "
+                         "verify numerically");
+    return cst_buf_steal(&b);
+  }
+  /* quadratic: a v^2 + b v + c0 = 0 */
+  rat_t a = c[2], bq = c[1], c0 = c[0];
+  rat_t b2, four_ac, disc;
+  if (rat_mul(bq, bq, &b2) != 0 || rat_mul(a, c0, &four_ac) != 0 ||
+      rat_mul(four_ac, rat_i(4), &four_ac) != 0 ||
+      rat_sub(b2, four_ac, &disc) != 0) {
+    cst_buf_printf(&b, "quadratic coefficients overflow exact arithmetic; "
+                       "not solved here");
+    return cst_buf_steal(&b);
+  }
+  if (rat_neg(disc)) {
+    cst_buf_printf(&b, "no real solution: the discriminant %s is negative",
+                   (rat_text(disc, (char[64]){0}, 64), "b^2-4ac"));
+    return cst_buf_steal(&b);
+  }
+  i128 sn = 0, sd = 0;
+  int perfect = !rat_neg(disc) && i128_sqrt(disc.n, &sn) == 0 &&
+                i128_sqrt(disc.d, &sd) == 0 && sn * sn == disc.n &&
+                sd * sd == disc.d;
+  rat_t two_a;
+  if (rat_mul(a, rat_i(2), &two_a) != 0) {
+    cst_buf_printf(&b, "coefficient overflow; not solved");
+    return cst_buf_steal(&b);
+  }
+  if (perfect) {
+    rat_t sq;
+    rat_norm(&sq, sn, sd);
+    rat_t r1, r2;
+    if (rat_add(rat_i(-1), rat_i(0), &r1) != 0 || rat_div(bq, two_a, &r1) != 0 ||
+        rat_div(sq, two_a, &r2) != 0) {
+      cst_buf_printf(&b, "coefficient overflow; not solved");
+      return cst_buf_steal(&b);
+    }
+    /* roots are -b/(2a) ± sq/(2a) */
+    rat_t mid;
+    if (rat_mul(r1, rat_i(-1), &mid) != 0) {
+      cst_buf_printf(&b, "coefficient overflow; not solved");
+      return cst_buf_steal(&b);
+    }
+    rat_t x1, x2;
+    if (rat_add(mid, r2, &x1) != 0 || rat_sub(mid, r2, &x2) != 0) {
+      cst_buf_printf(&b, "coefficient overflow; not solved");
+      return cst_buf_steal(&b);
+    }
+    char t1[96], t2[96];
+    rat_text(x1, t1, sizeof t1);
+    rat_text(x2, t2, sizeof t2);
+    if (rat_zero(disc))
+      cst_buf_printf(&b, "%s = %s (exact, double root: discriminant 0)", v, t1);
+    else
+      cst_buf_printf(&b, "%s = %s or %s = %s (exact, quadratic)", v, t1, v, t2);
+    rat_t v1, v2;
+    int o1 = 0, o2 = 0;
+    int k1 = exact_value(m, f, vi, x1, &v1, &o1);
+    int k2 = exact_value(m, f, vi, x2, &v2, &o2);
+    if (k1 && k2 && rat_zero(v1) && rat_zero(v2))
+      cst_buf_printf(&b, "\ncheck: both roots substitute to exactly 0");
+    return cst_buf_steal(&b);
+  }
+  /* irrational roots: give the exact surd form plus decimals */
+  char bs[96], acs[96], ds[96];
+  rat_text(bq, bs, sizeof bs);
+  rat_text(four_ac, acs, sizeof acs);
+  rat_text(disc, ds, sizeof ds);
+  cst_buf_printf(&b,
+                 "%s = (-(%s) ± sqrt(%s)) / (%s)   [b^2-4ac = %s, not a "
+                 "perfect square]\n",
+                 v, bs, ds, (rat_text(two_a, (char[96]){0}, 96), "2a"), ds);
+  long double dd = sqrtl(rat_ld(disc));
+  long double lb = rat_ld(bq), la = rat_ld(a);
+  if (la != 0) {
+    cst_buf_printf(&b, "%s = %.*Lg or %.*Lg", v, cst_math_digits(),
+                   (-lb + dd) / (2 * la), cst_math_digits(),
+                   (-lb - dd) / (2 * la));
+    cst_buf_printf(&b, "\ncheck: substitute numerically; the decimals are not "
+                       "exact");
+  }
+  return cst_buf_steal(&b);
+}
+
+#include "math_present.inc"

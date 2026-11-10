@@ -1,0 +1,194 @@
+# math_eval: what the agent's own checker can and cannot decide.
+#
+# Format: id | op | input | args... | expected
+# A line starting with `#` is a comment. `!reason` in the expected column
+# asserts a REFUSAL (exit 2) whose message contains `reason` — a correct
+# refusal is a pass, because a tool that guesses is worse than one that says
+# "I cannot decide this".
+#
+# Every case here is one a derivation would actually need to re-check.
+
+# ---------- exact arithmetic: the point is that these are exact ----------
+arith-001 | simplify | 0.1 + 0.2 | 3/10
+arith-002 | simplify | 1/3 + 1/6 | 1/2
+arith-003 | simplify | (1/3)*3 | 1
+arith-004 | simplify | 2/6 | 1/3
+arith-005 | simplify | 2^64 | 18446744073709551616
+arith-006 | simplify | 2^100 | 1267650600228229401496703205376
+arith-007 | simplify | 1/7 + 2/7 | 3/7
+arith-008 | simplify | 0.0001*10000 | 1
+arith-009 | eval | 2^10 | | exact: 1024
+arith-010 | eval | 1/3 | exact: 1/3
+
+# ---------- expansion and like terms ----------
+alg-001 | simplify | (x+1)^2 | x^2 + 2*x + 1
+alg-002 | simplify | (x+1)*(x-1) | x^2 - 1
+alg-003 | simplify | (x+1)^3 | x^3 + 3*x^2 + 3*x + 1
+alg-004 | simplify | (x+y)^2 | x^2 + 2*x*y + y^2
+alg-005 | simplify | (x+y)*(x-y) | x^2 - y^2
+alg-006 | simplify | x + x + x | 3*x
+alg-007 | simplify | x - x | 0
+alg-008 | simplify | 2*x*3 | 6*x
+alg-009 | simplify | (2*x)^3 | 8*x^3
+alg-010 | simplify | x^2*x^3 | x^5
+alg-011 | simplify | 3x + 2x | 5*x
+alg-012 | simplify | 2(x+1) | 2*x + 2
+# simplify now cancels the common factor and returns the polynomial
+alg-013 | simplify | (x^2 - 1)/(x - 1) | x + 1
+alg-014 | simplify | (a+b+c)^2 | a^2 + 2*a*b + 2*a*c + b^2 + 2*b*c + c^2
+
+# ---------- differentiation ----------
+diff-001 | diff | x^2 | 2*x
+diff-002 | diff | x^3 | 3*x^2
+diff-003 | diff | sin(x) | cos(x)
+diff-004 | diff | cos(x) | -sin(x)
+diff-005 | diff | exp(x) | exp(x)
+diff-006 | diff | ln(x) | 1/x
+diff-007 | diff | x^2 sin(x) | x^2*cos(x) + 2*x*sin(x)
+diff-008 | diff | x*exp(x) | x*exp(x) + exp(x)
+diff-009 | diff | sin(x)^2 + cos(x)^2 | 0
+diff-010 | diff | (x^2+3*x+1)^2 | 4*x^3 + 18*x^2 + 22*x + 6
+diff-011 | diff | y^2 | 0
+diff-012 | diff | sqrt(x) | 1/(2*sqrt(x))
+diff-013 | diff | tan(x) | tan(x)^2 + 1
+diff-014 | diff | abs(x) | !not implemented
+diff-015 | diff | 1/x | -1/x^2
+diff-016 | diff | x | 1
+
+# ---------- numeric evaluation (values the agent would substitute back) ----------
+eval-001 | eval | x^2 + 2*x + 1 | x=3 | exact: 16
+eval-002 | eval | x^2 - 5*x + 6 | x=2 | exact: 0
+eval-003 | eval | x^2 - 5*x + 6 | x=3 | exact: 0
+eval-004 | eval | 1/3 + 1/6 | | exact: 1/2
+eval-005 | eval | sqrt(2) | | 1.41421
+eval-006 | eval | pi | | 3.14159
+eval-007 | eval | exp(1) | | 2.71828
+eval-008 | eval | x + 1 | | !free variable
+eval-009 | eval | x + 1 | y=2 | !free variable
+eval-010 | eval | 1/0 | | !division by zero
+eval-011 | eval | sqrt(-1) | | !sqrt of a negative
+eval-012 | eval | ln(0) | | !log of a non-positive
+eval-013 | eval | sin(0) | | exact: 0
+
+# ---------- equivalence: the substitute-back check ----------
+equiv-001 | equiv | (x+1)^2 | x^2 + 2*x + 1 | IDENTICAL
+equiv-002 | equiv | (x+1)*(x-1) | x^2 - 1 | IDENTICAL
+equiv-003 | equiv | (x+1)^2 | x^2 + 2*x + 2 | DISAGREE
+equiv-004 | equiv | (x+1)^2 | x^2 + 2*x + 2 | DISAGREE
+equiv-005 | equiv | x + x | 2*x | IDENTICAL
+equiv-006 | equiv | sin(x)^2 + cos(x)^2 | 1 | NOT_IDENTICAL
+# exp(ln x) = x only on x > 0; the sampler cannot see the boundary, so the
+# honest verdict is "agrees numerically, not proven" — and that is what it says.
+equiv-007 | equiv | exp(ln(x)) | x | NOT_IDENTICAL
+equiv-008 | equiv | 2*x | x + x + 1 | DISAGREE
+equiv-009 | equiv | (a+b)^2 | a^2 + 2*a*b + b^2 | IDENTICAL
+
+# ---------- the substitution check the math mode leans on ----------
+check-001 | check | 2*x | x^2 | IDENTICAL
+check-002 | check | 3*x^2 | x^3 | IDENTICAL
+check-003 | check | cos(x) | sin(x) | IDENTICAL
+check-004 | check | 2*x + 1 | x^2 | DISAGREE
+check-005 | check | sin(x) | cos(x) | DISAGREE
+check-006 | check | 1/x | ln(x) | IDENTICAL
+check-007 | check | -x*sin(x) + cos(x) | x*cos(x) | IDENTICAL
+
+# ---------- solving: exact where it claims exactness ----------
+solve-001 | solve | 2*x + 6 = 0 | x = -3
+solve-002 | solve | x^2 - 5*x + 6 = 0 | x = 3
+solve-003 | solve | x^2 - 5*x + 6 = 0 | x = 2
+solve-004 | solve | x^2 - 4 = 0 | x = 2
+solve-005 | solve | x^2 + 1 = 0 | no real solution
+solve-006 | solve | x = x | IDENTITY
+solve-007 | solve | x + 1 = x | NO SOLUTION
+# degree 3 is now solved exactly when it factors over the rationals
+solve-008 | solve | x^3 - 1 = 0 | x = 1
+solve-009 | solve | sin(x) = 0 | non-polynomial
+solve-010 | solve | 3*x - 2 = 7 | x = 3
+solve-011 | solve | 2*x^2 + 3*x + 1 = 0 | x = -1/2
+solve-012 | solve | 2*x^2 + 3*x + 1 = 0 | x = -1
+solve-013 | solve | x^2 - 2 = 0 | not a perfect square
+
+# ---------- refusals: the honesty half of the contract ----------
+refuse-001 | simplify | x + | !end of the expression
+refuse-002 | simplify | (x+1 | !expected ')'
+refuse-003 | simplify | 2 @ 3 | !trailing input
+# 2^(2^(2^(2^2))) is 2^65536: an exact integer too large for 128 bits. The
+# kernel keeps it as a power rather than printing a rounded number.
+refuse-004 | simplify | 2^2^2^2^2 | 2^(2^(2^4))
+# exp(x) has no polynomial expansion: it stays an opaque atom, unchanged
+refuse-005 | simplify | exp(x) | exp(x)
+# a transcendental stays itself, and never gets "simplified" to something else
+refuse-006 | simplify | sin(x) | sin(x)
+# degree 3+ is refused, not approximated
+refuse-007 | solve | x^3 - 2*x + 1 = 0 | degree 3
+
+# ---------- rational cancellation: the quotient in lowest terms ----------
+cancel-001 | cancel | (x^2-1)/(x-1) | x + 1
+cancel-002 | cancel | (x^2+2*x+1)/(x+1) | x + 1
+cancel-003 | cancel | (x^3-1)/(x-1) | x^2 + x + 1
+cancel-004 | cancel | (x^2-1)/(x^2+2*x+1) | (x - 1)/(x + 1)
+cancel-005 | cancel | (2*x^2-2)/(2*x-2) | x + 1
+cancel-006 | cancel | (x^4-1)/(x^2-1) | x^2 + 1
+cancel-007 | cancel | (x^2-4)/(x-2) | x + 2
+cancel-008 | cancel | (x-1)/(-x+1) | -1
+# already in lowest terms: nothing to cancel is a refusal, not a fake success
+cancel-009 | cancel | x/(x+1) | !not a rational function
+cancel-010 | cancel | 1/x | !not a rational function
+# simplify now cancels too, not just cancel:
+sym-001 | simplify | (x^2-1)/(x-1) | x + 1
+sym-002 | simplify | (x^2-1)/(x^2+2*x+1) | (x - 1)/(x + 1)
+
+# ---------- integration: every answer is verified by differentiating back ----
+int-001 | integrate | x^2 | 1/3*x^3
+int-002 | integrate | x | 1/2*x^2
+int-003 | integrate | 1 | x
+int-004 | integrate | 3*x^2 + 2*x + 1 | x^3 + x^2 + x
+int-005 | integrate | 1/x | ln(x)
+int-006 | integrate | cos(x) | sin(x)
+int-007 | integrate | sin(x) | -cos(x)
+int-008 | integrate | exp(x) | exp(x)
+int-009 | integrate | ln(x) | x*ln(x) - x
+int-010 | integrate | 1/(x+1) | ln(x + 1)
+int-011 | integrate | 5 | 5*x
+# product of two x-dependent factors needs parts: refused, not guessed
+int-012 | integrate | x*exp(x) | !integration by parts
+int-013 | integrate | sin(x)*cos(x) | !integration by parts
+# compound argument needs substitution: refused
+int-014 | integrate | sin(2*x) | !substitution
+int-015 | integrate | exp(x^2) | !substitution
+
+# ---------- cubic: exact only when it fully factors ----------
+cubic-001 | solve | x^3 - 6*x^2 + 11*x - 6 = 0 | x = 1 or 2 or 3
+cubic-002 | solve | x^3 - 1 = 0 | x = 1
+cubic-003 | solve | x^3 = 0 | x = 0
+# one rational root, irrational pair: refused as a partial result. solve()
+# always returns explanatory text (a refusal is information, not an error), so
+# these assert on the reason rather than on a NULL return.
+cubic-004 | solve | x^3 - 2*x + 1 = 0 | not a perfect square
+# no rational root at all: needs Cardano
+cubic-005 | solve | x^3 + x + 1 = 0 | Cardano
+cubic-006 | solve | x^4 - 5*x^2 + 4 = 0 | degree 4
+# a negative discriminant leaves only the real roots found: a real answer
+cubic-007 | solve | x^3 - 1 = 0 | no further real root
+
+# ---------- latex: the presentation copy of the same tree ----------
+# Exact string match: KaTeX renders a well-formed input or a red error, so
+# "roughly right" LaTeX is a failure, not a near miss.
+latex-001 | latex | (x+1)^2 | x^{2} + 2x + 1
+latex-002 | latex | 1/3*x^2 | \frac{1}{3}x^{2}
+latex-003 | latex | 1/(x+1) | \frac{1}{x + 1}
+latex-004 | latex | sqrt(x) | \sqrt{x}
+# abs(x) gives "\left|x\right|", which this file cannot carry: '|' is its
+# field separator. tests/test_math_kernel.c asserts that one instead.
+latex-005 | latex | sqrt(x^2+1) | \sqrt{x^{2} + 1}
+latex-006 | latex | exp(x) | e^{x}
+latex-007 | latex | sin(x) | \sin\left(x\right)
+latex-008 | latex | asin(x) | \arcsin\left(x\right)
+latex-009 | latex | pi | \pi
+latex-010 | latex | -1/2 | -\frac{1}{2}
+latex-011 | latex | e^x*ln(x) | e^{x} \cdot \ln\left(x\right)
+latex-012 | latex | abc | \mathrm{abc}
+# a rational function is typeset in the cancelled form
+latex-013 | latex | (x^2-1)/(x-1) | x + 1
+# nothing to typeset: the parser refused, and to_latex says so
+latex-014 | latex | x + | !end of the expression

@@ -42,6 +42,7 @@ static int nfail;
 
 static atomic_int g_child_active, g_child_max, g_child_reqs;
 static atomic_int g_child_saw_task, g_child_saw_write, g_child_role_prompt;
+static atomic_int g_verify_prompt, g_verify_saw_calc, g_verify_readonly;
 static atomic_int g_parent_saw_task;
 static atomic_int g_worker_model_seen, g_worker_history_seen;
 static atomic_int g_worker_key_seen;
@@ -208,6 +209,16 @@ static void handle(test_sock_t fd, const char *body_txt) {
       atomic_store(&g_child_saw_write, 1);
     if (strstr(sys->valuestring, "Role instructions:\nYou only read."))
       atomic_store(&g_child_role_prompt, 1);
+    /* the verify role: it must be told not to read the first derivation, and
+     * it must be handed calc so it can re-check its own steps. */
+    if (strstr(sys->valuestring, "an answer you arrived at after reading")) {
+      atomic_store(&g_verify_prompt, 1);
+      if (has_tool(body, "calc"))
+        atomic_store(&g_verify_saw_calc, 1);
+    }
+    if (strstr(sys->valuestring, "an answer you arrived at after reading") &&
+        !has_tool(body, "write_file") && !has_tool(body, "run_shell"))
+      atomic_store(&g_verify_readonly, 1);
     if (strstr(user, "Slow")) {
       test_sleep_ms(4000); /* cancelled before this ends */
     } else {
@@ -227,7 +238,13 @@ static void handle(test_sock_t fd, const char *body_txt) {
   } else {
     if (has_tool(body, "task"))
       atomic_store(&g_parent_saw_task, 1);
-    if (strcmp(last_role, "user") == 0 && strstr(user, "cancel test")) {
+    if (strcmp(last_role, "user") == 0 && strstr(user, "second opinion")) {
+      /* the verify case: give it the problem only, never a derivation */
+      const char *calls[] = {
+          "task", "{\"description\":\"re-solve\",\"prompt\":\"Solve problem C\","
+                  "\"agent\":\"verify\"}"};
+      reply_calls(fd, calls, 1);
+    } else if (strcmp(last_role, "user") == 0 && strstr(user, "cancel test")) {
       const char *calls[] = {
           "task", "{\"description\":\"slow one\",\"prompt\":\"Slow\","
                   "\"agent\":\"explore\"}"};
@@ -407,14 +424,19 @@ int main(void) {
   /* roles */
   cst_agent_role_t roles[CST_ROLES_MAX];
   int nr = cst_roles_list(ws, roles, CST_ROLES_MAX);
-  CHECK(nr == 4, "three built-ins + reviewer (explore overridden)");
-  CHECK(nr == 4 && strcmp(roles[0].name, "general") == 0 &&
-            strcmp(roles[3].name, "reviewer") == 0 &&
-            strcmp(roles[3].tools, ",read_file,grep,") == 0 &&
-            roles[3].read_only && roles[3].max_steps == 4 &&
-            strcmp(roles[3].prompt, "Review carefully.\n") == 0,
+  CHECK(nr == 5, "four built-ins + reviewer (explore overridden)");
+  CHECK(nr == 5 && strcmp(roles[0].name, "general") == 0 &&
+            strcmp(roles[4].name, "reviewer") == 0 &&
+            strcmp(roles[4].tools, ",read_file,grep,") == 0 &&
+            roles[4].read_only && roles[4].max_steps == 4 &&
+            strcmp(roles[4].prompt, "Review carefully.\n") == 0,
         "custom role parsed");
-  CHECK(nr == 4 && strcmp(roles[1].name, "explore") == 0 &&
+  /* verify is a built-in review role: read-only, or it could "check" the
+   * first derivation by quietly editing it. */
+  CHECK(nr == 5 && strcmp(roles[3].name, "verify") == 0 && roles[3].read_only &&
+            strcmp(roles[3].source, "builtin") == 0,
+        "verify is a built-in read-only role");
+  CHECK(nr == 5 && strcmp(roles[1].name, "explore") == 0 &&
             strcmp(roles[1].source, "workspace") == 0 &&
             strcmp(roles[1].desc, "Custom explorer.") == 0,
         "workspace overrides a built-in");
@@ -512,7 +534,7 @@ int main(void) {
   memset(&r, 0, sizeof(r));
   cst_tool_run(&ctx, &c, &r);
   CHECK(r.exit_code == 1 && r.out &&
-            strstr(r.out, "available: general, explore, plan, reviewer"),
+            strstr(r.out, "available: general, explore, plan, verify, reviewer"),
         "unknown role lists the roles");
   cst_tool_result_free(&r);
   cst_agent_config_mut(a)->depth = 1;
@@ -526,6 +548,21 @@ int main(void) {
   CHECK(!cst_tool_active(cst_agent_config(a), td), "task hidden at depth 1");
   cst_agent_config_mut(a)->depth = 0;
 
+  /* The verify role end to end: it is handed the problem and calc, and it is
+   * never handed the first derivation — the whole point is that its answer is
+   * independent. */
+  atomic_store(&g_verify_prompt, 0);
+  atomic_store(&g_verify_saw_calc, 0);
+  atomic_store(&g_verify_readonly, 0);
+  rc = cst_agent_run_turn_ex(a, "second opinion", &h, err, sizeof(err));
+  CHECK(rc == 0, err);
+  CHECK(atomic_load(&g_verify_prompt),
+        "verify role instructions reached a child");
+  CHECK(atomic_load(&g_verify_saw_calc), "verify child can use calc");
+  CHECK(atomic_load(&g_verify_readonly),
+        "verify child is read-only: it cannot edit the derivation it checks");
+  CHECK(strstr(last_assistant(a), "child report C"), "verify report returned");
+
   /* cancelling the parent stops the child */
   pthread_t cth;
   pthread_create(&cth, NULL, cancel_later, a);
@@ -535,7 +572,8 @@ int main(void) {
   pthread_join(cth, NULL);
   CHECK(rc != 0 && ms < 3500, "cancel reaches the child");
   nrec = cst_subagent_list(ws, "parent1", recs, 8);
-  CHECK(nrec == 3 && strcmp(recs[0].status, "cancelled") == 0,
+  CHECK(nrec == 4 && strcmp(recs[0].status, "cancelled") == 0 &&
+            strcmp(recs[0].role, "explore") == 0,
         "cancelled run recorded");
 
   /* Configuration validates bindings and never stores credentials. */
@@ -567,7 +605,22 @@ int main(void) {
   memset(&r, 0, sizeof(r));
   cst_tool_run(&ctx, &c, &r);
   if (r.exit_code != 0) fprintf(stderr, "worker profile result: %s\n", r.out ? r.out : "empty");
-  CHECK(r.exit_code == 0 && r.out && strstr(r.out, "worker_id=sub-4") &&
+  /* The number depends on how many children earlier cases started, so read it
+   * back instead of hard-coding sub-N. */
+  char resumed_id[64];
+  resumed_id[0] = 0;
+  if (r.out) {
+    const char *p = strstr(r.out, "worker_id=");
+    if (p) {
+      p += strlen("worker_id=");
+      size_t k = strcspn(p, "; \n");
+      if (k >= sizeof resumed_id)
+        k = sizeof resumed_id - 1;
+      memcpy(resumed_id, p, k);
+      resumed_id[k] = 0;
+    }
+  }
+  CHECK(r.exit_code == 0 && resumed_id[0] &&
         atomic_load(&g_worker_model_seen) && atomic_load(&g_worker_key_seen),
         "worker uses bound provider/model and its own credential");
   cst_tool_result_free(&r);
@@ -576,7 +629,8 @@ int main(void) {
   a = cst_agent_create(&cfg); ctx.agent = a;
   c.nargs = 4;
   snprintf(c.args[3].key, sizeof(c.args[3].key), "worker_id");
-  c.args[3].value = "sub-4"; c.args[3].value_len = 5;
+  c.args[3].value = resumed_id;
+  c.args[3].value_len = strlen(resumed_id);
   c.args[1].value = "Find D";
   memset(&r, 0, sizeof(r));
   cst_tool_run(&ctx, &c, &r);

@@ -150,6 +150,26 @@ static const cst_tool_def_t TOOLS[] = {
       {"ignore_case", B, 0, "case-insensitive"},
       {"context", I, 0, "lines of context around each match (max 5)"}},
      CST_TP_READ, 0, cst_tool_grep, NULL, NO_DYN, NO_META},
+    {"calc",
+     "Do a step of arithmetic or algebra outside your own head and get back a "
+     "verdict you can quote. op: simplify (expanded canonical form, exact "
+     "rational coefficients) | diff (d/d<var>) | eval (exact value when "
+     "rational, else a decimal; subs is \"x=1.3,y=-2/3\") | equiv (are `expr` "
+     "and `b` the same expression? IDENTICAL / NOT IDENTICAL / DISAGREE) | "
+     "check (is `expr` the derivative of `b`? the substitution check) | solve "
+     "(degree 1-2 exact; degree 3 when it factors, else refused) | integrate "
+     "(verified by differentiating back) | cancel (rational function to lowest "
+     "terms) | latex (the same expression as LaTeX, for a document) | mathml. "
+     "`refused: <reason>` means the kernel cannot "
+     "decide it — report that, do not fill the gap with a guess.",
+     NULL,
+     {{"expr", S, 1, "the expression, e.g. \"(x+1)^2\" or \"x^2 - 5*x + 6 = 0\""},
+      {"op", S, 0,
+       "simplify|latex|mathml|diff|eval|equiv|check|solve (default simplify)"},
+      {"b", S, 0, "second expression for equiv, or F for check"},
+      {"var", S, 0, "variable for diff/check/solve (default x)"},
+      {"subs", S, 0, "substitutions for eval, e.g. \"x=1.3\""}},
+     CST_TP_READ, 0, cst_tool_calc, NULL, NO_DYN, NO_META},
     {"delete_file",
      "Delete one file (not directories). Undoable with /undo.",
      NULL,
