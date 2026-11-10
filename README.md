@@ -77,7 +77,7 @@ hermit --headless --prompt '…'
 hermit -M math                      # derivations/proofs: steps on disk, checked
 ```
 
-三种模式（`/mode` 或 `-M`）：`coding`（默认，代码）、`general`（文档/数据/研究）、`math`（数学推导与证明）。`math` 把推导写进工作区根目录的 `derivation.md`（避免长链被会话压缩截断），要求每步给出依据、每个数值结论用 `run_shell` 独立验算，并把默认步数预算提到 80。TokenHub 的 `reasoning_effort` 不再无条件降为 `low`：先发用户要求的档位，只有在网关真的回 400 拒绝后才降级并记忆。
+三种模式（`/mode` 或 `-M`）：`coding`（默认，代码）、`general`（文档/数据/研究）、`math`（数学推导与证明）。`math` 把推导写进工作区根目录的 `derivation.md`（避免长链被会话压缩截断），要求每步给出依据、每个结论用 `calc` 工具独立验算，并把默认步数预算提到 80。`calc` 是内嵌的小型数学内核（`src/math_kernel.c`）：128 位精确有理数、符号求导、展开与同类项合并、等价判定、一次/二次方程精确求解，十个 op（`simplify`/`diff`/`integrate`/`eval`/`equiv`/`check`/`solve`/`cancel`/`latex`/`mathml`）。它能约分有理函数、对常见函数求积分（每个答案都用反向求导自验）、精确解一到二次方程和能完全分解的三次方程；它**拒绝**它做不到的事（分部积分、换元、部分分式、Cardano、高次方程、超越恒等式证明）并说明原因，而不是给出一个看着对的答案。同一棵表达式树有三个打印机：终端纯文本、LaTeX（`op=latex`，可粘进任何 TeX 文档）、MathML（`op=mathml`）。`md_to_html` 与 WebUI 用 MathML 排公式：浏览器原生支持，不需要 `<script>`、不需要下载字体，生成的 HTML 仍然是一个离线可开的文件。公式只认内核自己的语法，`$\frac{1}{2}$` 这类 LaTeX 排不出来就原样显示源码——呈现层不猜。`$5 and $6` 也不会被当成公式（两个裸词之间没有运算符就是散文）。`make test-math-eval` 跑 137 题基线。长链且答案重要时，math 模式会让 `task` 起一个 `verify` 子 agent（`read_only`，只给题目、不给推导）独立复算一遍：一致则可信度大增，不一致则分歧点就是嫌疑步骤。TokenHub 的 `reasoning_effort` 不再无条件降为 `low`：先发用户要求的档位，只有在网关真的回 400 拒绝后才降级并记忆。
 
 首页品牌 **HERMIT** 单行字标 + 居中输入框；色板：brand `#277F94`、crab `#F68042`、eye `#9957AD`。
 

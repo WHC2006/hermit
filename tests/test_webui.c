@@ -278,6 +278,54 @@ static void test_sanitize(void) {
     CHECK(strstr(g_md_out.buf, "noopener") != NULL);
     cst_buf_free(&g_md_out);
   }
+  {
+    /* formulas: the kernel parses the body, MathML comes out of its tree */
+    const char *src = "cost $x^2+1$ now";
+    char *h = cst_web_md_html(src, strlen(src));
+    CHECK(h && strstr(h, "<math") != NULL);
+    CHECK(h && strstr(h, "<msup><mi>x</mi><mn>2</mn></msup>") != NULL);
+    /* the text stays ahead of the formula, not behind it */
+    CHECK(h && strstr(h, "cost ") && strstr(h, "<math") &&
+          strstr(h, "cost ") < strstr(h, "<math"));
+    free(h);
+  }
+  {
+    /* money is not mathematics: two bare words are prose, left as written */
+    const char *src = "cost $5 and $6 today";
+    char *h = cst_web_md_html(src, strlen(src));
+    CHECK(h && strstr(h, "<math") == NULL);
+    CHECK(h && strstr(h, "$5 and $6") != NULL);
+    free(h);
+  }
+  {
+    /* a body the kernel cannot parse stays visible source, never a guess */
+    const char *src = "$\\frac{a}{b}$ x";
+    char *h = cst_web_md_html(src, strlen(src));
+    CHECK(h && strstr(h, "<math") == NULL);
+    CHECK(h && strstr(h, "\\frac{a}{b}") != NULL);
+    free(h);
+  }
+  {
+    /* a block formula keeps display="block" */
+    const char *src = "$$x^2$$\n";
+    char *h = cst_web_md_html(src, strlen(src));
+    CHECK(h && strstr(h, "display=\"block\"") != NULL);
+    free(h);
+  }
+  {
+    /* streamed one byte at a time: the formula is held, never half-rendered */
+    cst_buf_free(&g_md_out);
+    const char *src = "a $x^2$ b";
+    cst_web_md_t *md = cst_web_md_new(collect_md, NULL);
+    CHECK(md != NULL);
+    for (size_t i = 0; i < strlen(src); i++)
+      CHECK(cst_web_md_feed(md, src + i, 1) == 0);
+    CHECK(cst_web_md_finish(md) == 0);
+    cst_web_md_free(md);
+    CHECK(g_md_out.buf && strstr(g_md_out.buf, "<math") != NULL);
+    CHECK(g_md_out.buf && strstr(g_md_out.buf, "$") == NULL);
+    cst_buf_free(&g_md_out);
+  }
 }
 
 /* Streamed deltas cut anywhere must reach the browser as whole characters. */

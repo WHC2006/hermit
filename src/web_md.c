@@ -4,6 +4,7 @@
 
 #include "cst_web_md.h"
 
+#include "cst_math.h"
 #include "cst_util.h"
 #include "sashidown.h"
 
@@ -17,7 +18,133 @@ struct cst_web_md {
   void *ud;
   cst_buf_t in;    /* HTML from sashidown, waiting for a complete tag */
   int failed;
+  int math;        /* formulas on; off for the streaming transcript view */
 };
+
+/* --- math ------------------------------------------------------------------
+ *
+ * A formula reaches the page only as markup the kernel produced: sashidown
+ * hands over the `$…$` / `$$…$$` source, that source is parsed by the real
+ * parser, and MathML is printed from the resulting tree. Nothing invents
+ * notation, and nothing tries to render a formula the kernel did not
+ * understand — it stays visible as the source the author wrote, which is the
+ * honest outcome and, unlike a wrong picture, cannot be read as a claim.
+ *
+ * MathML is used rather than an embedded LaTeX renderer because it needs no
+ * script and no font download: the generated document keeps its promise of
+ * being one file that works offline, opening anywhere.
+ */
+
+/* "$\frac{…}$" in the HTML -> the body, or NULL when it is not a formula.
+ * sashidown escapes text, but a formula body goes through raw, so '<' and
+ * '&' can appear: the kernel's parser is what decides, and it refuses. */
+static char *math_body(const char *html, size_t len, const char *open,
+                       const char *close, int *display, size_t *consumed) {
+  size_t ol = strlen(open), cl = strlen(close);
+  if (len < ol + cl || strncmp(html, open, ol) != 0)
+    return NULL;
+  const char *body = html + ol;
+  size_t room = len - ol;
+  const char *end = NULL;
+  for (size_t i = 0; i + cl <= room; i++) {
+    /* the closing delimiter starts at or after the body: for "$$…$$" the
+     * first two dollars are the opener, not an empty formula */
+    if (i == 0 && ol > 1)
+      continue;
+    if (strncmp(body + i, close, cl) == 0) {
+      end = body + i;
+      break;
+    }
+  }
+  if (!end)
+    return NULL;
+  size_t blen = (size_t)(end - body);
+  char *s = malloc(blen + 1);
+  if (!s)
+    return NULL;
+  memcpy(s, body, blen);
+  s[blen] = 0;
+  *display = ol > 1; /* "$$" is a block formula */
+  *consumed = ol + blen + cl;
+  return s;
+}
+
+/* Is this prose that happens to sit between two dollar signs, or a formula?
+ *
+ * "cost $5 and $6" is the case that forces the question: the kernel reads
+ * `5 and` as 5 times the variable `and` — implicit multiplication, correct for
+ * a calculator and wrong for money. Rendering that as mathematics would put a
+ * confident picture of something the author never meant, which is exactly the
+ * failure this project refuses.
+ *
+ * The rule is narrow and checkable rather than clever: a formula is either one
+ * token (`x`, `0.5`, `x_1`), or it carries an operator somewhere. Two or more
+ * words with no operator between them is prose. `$5 and $6` fails the first
+ * part (two tokens) and the second (no operator), so it stays as written. */
+static int looks_like_prose(const char *body) {
+  int tokens = 0, in_token = 0;
+  for (const char *p = body; *p; p++) {
+    int space = (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r');
+    if (space) {
+      in_token = 0;
+      continue;
+    }
+    if (*p == '+' || *p == '-' || *p == '*' || *p == '/' || *p == '^' ||
+        *p == '(' || *p == ')' || *p == '\\' || *p == '=')
+      return 0; /* an operator: not prose */
+    if (!in_token) {
+      in_token = 1;
+      tokens++;
+    }
+  }
+  return tokens > 1;
+}
+
+static const struct {
+  const char *open;
+  const char *close;
+} MATH_DELIMS[] = {
+    {"$$", "$$"},
+    {"$", "$"},
+};
+
+/* Build the MathML for the formula at html[0]. Returns the markup (caller
+ * frees) and sets *consumed, or NULL when this is not a formula the kernel
+ * understands. Emitting is the caller's job: the text before the '$' has to
+ * reach the page first, or the formula lands ahead of its own sentence.
+ * *pending is set when a formula was opened but its closing delimiter has not
+ * arrived yet, so the caller must hold the bytes back rather than print the
+ * source and then replace it. */
+static char *math_markup(cst_web_md_t *s, const char *html, size_t len,
+                         int final, size_t *consumed, int *pending) {
+  (void)s;
+  *pending = 0;
+  for (size_t k = 0; k < sizeof MATH_DELIMS / sizeof MATH_DELIMS[0]; k++) {
+    size_t ol = strlen(MATH_DELIMS[k].open);
+    int display = 0;
+    size_t used = 0;
+    char *body = math_body(html, len, MATH_DELIMS[k].open, MATH_DELIMS[k].close,
+                           &display, &used);
+    if (!body) {
+      if (!final && len >= ol && strncmp(html, MATH_DELIMS[k].open, ol) == 0)
+        *pending = 1; /* opened and not closed: the rest is still coming */
+      continue;
+    }
+    if (looks_like_prose(body)) { /* "$5 and $6": money, not mathematics */
+      free(body);
+      continue;
+    }
+    cst_math_t *m = cst_math_new();
+    char *ml = m ? cst_math_to_mathml(m, body, display) : NULL;
+    cst_math_free(m);
+    free(body);
+    if (!ml)
+      continue; /* not something the kernel understands: leave it as written */
+    *consumed = used;
+    return ml;
+  }
+  return NULL;
+}
 
 /* --- sanitizer ------------------------------------------------------------ */
 
@@ -172,13 +299,43 @@ static int sanitize_tag(const char *tag, size_t len, cst_buf_t *out) {
   return 0;
 }
 
-/* Emit the text before every '<' and every tag through the sanitizer. */
+/* Emit the text before every '<' and every tag through the sanitizer.
+ * Text also runs through the formula recogniser, because that is where a
+ * `$…$` body lands: it is text to sashidown, not markup. */
 static void scan_chunk(cst_web_md_t *s, int final) {
   if (!s->emit || s->failed)
     return;
   size_t i = 0, emitted = 0;
   while (i < s->in.len) {
-    if (s->in.buf[i] != '<') {
+    const char *p = s->in.buf + i;
+    size_t avail = s->in.len - i;
+    if (s->math && p[0] == '$') {
+      size_t used = 0;
+      int pending = 0;
+      char *ml = math_markup(s, p, avail, final, &used, &pending);
+      if (!ml && pending) {
+        /* the formula is not complete yet: emit up to it and hold the rest */
+        if (i > emitted && s->emit(s->in.buf + emitted, i - emitted, s->ud) != 0)
+          s->failed = 1;
+        emitted = i;
+        break;
+      }
+      if (ml) {
+        /* the text before the formula goes first, then the math: order in the
+         * document has to match order in the source */
+        if (i > emitted && s->emit(s->in.buf + emitted, i - emitted, s->ud) != 0)
+          s->failed = 1;
+        if (!s->failed && s->emit(ml, strlen(ml), s->ud) != 0)
+          s->failed = 1;
+        free(ml);
+        i += used;
+        emitted = i;
+        if (s->failed)
+          break;
+        continue;
+      }
+    }
+    if (p[0] != '<') {
       i++;
       continue;
     }
@@ -235,6 +392,7 @@ char *cst_web_md_sanitize(const char *html, size_t len) {
     return NULL;
   tmp.emit = collect_emit;
   tmp.ud = &col;
+  tmp.math = 1;
   scan_chunk(&tmp, 1);
   cst_buf_free(&tmp.in);
   if (col.failed) {
@@ -271,6 +429,9 @@ cst_web_md_t *cst_web_md_new(cst_web_md_emit_fn emit, void *ud) {
   }
   s->emit = emit;
   s->ud = ud;
+  /* formulas are on by default: the WebUI transcript has always shown `$…$`
+   * as magenta source, and a typed formula is an improvement there */
+  s->math = 1;
   return s;
 }
 
@@ -361,6 +522,10 @@ char *cst_web_md_document(const char *md, size_t len, const char *title) {
       "solid rgba(127, 127, 127, .4); }\n"
       "  img { max-width: 100%; height: auto; }\n"
       "  hr { border: 0; border-top: 1px solid rgba(127, 127, 127, .35); }\n"
+      /* MathML: the browser's own layout, plus what a page needs around it */
+      "  math { font-size: 1.05em; }\n"
+      "  math[display=\"block\"] { display: block; margin: 1em 0; "
+      "text-align: center; }\n"
       "</style>\n</head>\n<body>\n";
   static const char tail[] = "\n</body>\n</html>\n";
   cst_buf_t b = {0};

@@ -16,7 +16,16 @@
  * The streaming form renders confirmed HTML as the model talks, which is
  * the CST property the project is built on: nothing is emitted before it
  * is safe to emit. A tag split across two deltas is held back until its
- * '>' arrives. */
+ * '>' arrives.
+ *
+ * Formulas: `$…$` and `$$…$$` are not rendered as markup by sashidown, so the
+ * text they produce is picked up here and handed to the math kernel, which
+ * prints MathML from the tree it parsed. MathML needs no script and no font
+ * download, so a generated document is still one file that opens anywhere,
+ * offline. A body the kernel cannot parse (LaTeX such as \frac{1}{2} is not
+ * its syntax) stays visible as source: the page never shows a picture of
+ * something the kernel did not understand, and prose between dollars
+ * ("$5 and $6") is left alone. */
 
 #include <stddef.h>
 

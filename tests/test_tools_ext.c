@@ -110,6 +110,30 @@ static void test_md_to_html(cst_tool_ctx_t *ctx) {
   }
   cst_tool_result_free(&r);
 
+  /* a formula becomes MathML: the browser typesets it itself, so the page
+   * still carries no script and no font to download */
+  c = mk("md_to_html", "markdown", "Cost is $x^2+1$ now.\n\n$$\\sqrt{2}$$\n",
+         "out", "formula.html", NULL);
+  EXPECT(run(ctx, c, &r) == 0, "a document with formulas renders");
+  cst_tool_result_free(&r);
+  html = rfile("formula.html");
+  EXPECT(html && strstr(html, "<math") != NULL, "the formula is MathML");
+  EXPECT(html && strstr(html, "<msup><mi>x</mi><mn>2</mn></msup>") != NULL,
+         "the tree is printed, not the source echoed");
+  EXPECT(html && strstr(html, "<script") == NULL,
+         "and still no script: MathML needs none");
+  EXPECT(html && strstr(html, "math[display") != NULL,
+         "a block formula has a rule to center it");
+  /* a body the kernel cannot parse (LaTeX is not its syntax) stays source */
+  c = mk("md_to_html", "markdown", "$\\frac{a}{b}$\n", "out", "raw.html", NULL);
+  EXPECT(run(ctx, c, &r) == 0, "an unparseable formula still renders a page");
+  cst_tool_result_free(&r);
+  html = rfile("raw.html");
+  EXPECT(html && strstr(html, "<math") == NULL,
+         "the kernel did not understand it, so nothing was typeset");
+  EXPECT(html && strstr(html, "\\frac{a}{b}") != NULL,
+         "and the author's source is still on the page");
+
   /* a title that is markup stays text in the <title>, and a title with a
    * path separator in it does not escape the directory */
   c = mk("md_to_html", "markdown", "body\n", "title",
