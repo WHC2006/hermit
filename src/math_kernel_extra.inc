@@ -144,6 +144,16 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth) {
              "1/x, k/(a*x+b) and table entries only");
     return NULL;
   }
+  case N_MOD: {
+    /* A remainder is piecewise: integrating it means summing over the jumps,
+     * which this kernel deliberately does not attempt. */
+    char vn[64];
+    snprintf(vn, sizeof vn, "%s", m->vars[var]);
+    snprintf(m->err, sizeof m->err,
+             "integration of a remainder (a mod b) is not implemented: it is "
+             "piecewise in %s", vn);
+    return NULL;
+  }
   case N_POW: {
     if (n->exp < 0) {
       /* f(x)^-k: only the bare x^-k case */

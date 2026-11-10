@@ -192,3 +192,28 @@ latex-012 | latex | abc | \mathrm{abc}
 latex-013 | latex | (x^2-1)/(x-1) | x + 1
 # nothing to typeset: the parser refused, and to_latex says so
 latex-014 | latex | x + | !end of the expression
+
+# ---------- remainders ----------
+# `mod` is a keyword with the precedence of * and /, so a power binds first
+# and the exact integer case folds during canonicalisation. A derivation
+# checks "2^100 mod 1000" constantly and needs the exact answer, not 3.76e29.
+mod-001 | simplify | 2^100 mod 1000 | 376
+mod-002 | simplify | -1 mod 7 | 6
+mod-003 | simplify | -7 mod 3 | 2
+mod-004 | simplify | 17 mod 5 | 2
+# a symbolic remainder stays symbolic: x mod 7 has no expanded form
+mod-005 | simplify | x mod 7 | x mod 7
+mod-006 | simplify | 2x mod 7 | 2*x mod 7
+mod-007 | simplify | (x+1) mod 3 | (x + 1) mod 3
+# keyword matching is word-boundary based: these stay variable names
+mod-008 | simplify | modulo + model | modulo + model
+# a zero divisor is refused rather than carried forward
+mod-009 | simplify | 5 mod 0 | !needs a non-zero divisor
+mod-010 | eval | 2^100 mod 1000 | exact: 376
+mod-011 | eval | x mod 7 | x=23 | exact: 2
+mod-012 | latex | x mod 7 | x\bmod 7
+mod-013 | equiv | 2^100 mod 1000 | 376 | IDENTICAL
+# a remainder is a step function: differentiating or integrating it is
+# refused by name instead of being silently approximated
+mod-014 | diff | x mod 7 | x | !step function
+mod-015 | integrate | x mod 7 | x | !piecewise

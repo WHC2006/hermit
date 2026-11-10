@@ -153,6 +153,13 @@ static void print_mathml(cst_math_t *m, node *n, cst_buf_t *b) {
     print_mathml(m, n->b, b);
     cst_buf_puts(b, "</mfrac>");
     return;
+  case N_MOD:
+    cst_buf_puts(b, "<mrow>");
+    print_mathml(m, n->a, b);
+    cst_buf_puts(b, "<mo>mod</mo>");
+    print_mathml(m, n->b, b);
+    cst_buf_puts(b, "</mrow>");
+    return;
   case N_POW:
     cst_buf_puts(b, "<msup>");
     ml_base(m, n->a, b);

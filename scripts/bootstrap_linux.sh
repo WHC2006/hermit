@@ -184,9 +184,26 @@ main() {
     --release) mode=release ;;
     --source) mode=source ;;
     --rebuilt) changed=1 ;; # internal: re-exec after a pull
+    --version)
+      # A flag this script does not know used to fall through to `dir="$arg"`
+      # below: `hermit-update --version` cloned into a directory literally
+      # named `--version`. Anything starting with a dash is a mistake, never
+      # a checkout path.
+      if [[ -x "$prefix/bin/hermit" ]]; then
+        "$prefix/bin/hermit" --version
+      else
+        printf 'hermit (not installed under %s)\n' "$prefix"
+      fi
+      return 0
+      ;;
     -h | --help)
       sed -n '2,16p' "$0"
       return 0
+      ;;
+    -*)
+      printf 'unknown option: %s\n' "$arg" >&2
+      printf 'usage: %s [DIR] [--no-pull] [--release] [--source]\n' "$0" >&2
+      return 2
       ;;
     *) dir="$arg" ;;
     esac

@@ -202,7 +202,11 @@ static long double rat_ld(rat_t a) {
 
 /* ---------- nodes ---------- */
 
-enum { N_NUM, N_VAR, N_ADD, N_MUL, N_NEG, N_POW, N_DIV, N_FUNC };
+/* N_MOD is `a mod b`: the one operator a derivation reaches for constantly
+ * and a plain expression printer has no symbol for. It is a node of its own
+ * rather than sugar for a - b*floor(a/b), so the exact integer case folds in
+ * the canonical form (2^100 mod 1000 = 376, exactly, not approximately). */
+enum { N_NUM, N_VAR, N_ADD, N_MUL, N_NEG, N_POW, N_DIV, N_MOD, N_FUNC };
 
 enum {
   F_SIN,
@@ -358,6 +362,7 @@ static int node_prec(const node *n) {
     return 1;
   case N_MUL:
   case N_DIV:
+  case N_MOD:
     return 2;
   case N_NEG:
     return 3;
@@ -446,6 +451,15 @@ static void print_node(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
       cst_buf_puts(b, "(");
     print_node(m, n->a, node_prec(n), b);
     cst_buf_puts(b, "/");
+    print_node(m, n->b, node_prec(n) + 1, b);
+    if (par)
+      cst_buf_puts(b, ")");
+    return;
+  case N_MOD:
+    if (par)
+      cst_buf_puts(b, "(");
+    print_node(m, n->a, node_prec(n), b);
+    cst_buf_puts(b, " mod ");
     print_node(m, n->b, node_prec(n) + 1, b);
     if (par)
       cst_buf_puts(b, ")");
@@ -612,6 +626,15 @@ static void print_node_latex(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
     cst_buf_puts(b, "}{");
     print_node_latex(m, n->b, 0, b);
     cst_buf_puts(b, "}");
+    if (par)
+      cst_buf_puts(b, "\\right)");
+    return;
+  case N_MOD:
+    if (par)
+      cst_buf_puts(b, "\\left(");
+    print_node_latex(m, n->a, node_prec(n), b);
+    cst_buf_puts(b, "\\bmod ");
+    print_node_latex(m, n->b, node_prec(n), b);
     if (par)
       cst_buf_puts(b, "\\right)");
     return;
@@ -857,8 +880,17 @@ static node *parse_power(lex_t *L, int depth) {
   return n;
 }
 
+/* `mod` ends an implicit product: "2x mod 7" is (2x) mod 7, not 2*x*mod*7.
+ * Seen from parse_unary, the keyword has to look like a stop, not a factor. */
+static int at_mod_keyword(lex_t *L) {
+  skip_ws(L);
+  return word_at(L->s + L->i, "mod");
+}
+
 static int starts_primary(lex_t *L) {
   int c = peek(L);
+  if (at_mod_keyword(L))
+    return 0;
   return isdigit(c) || c == '.' || c == '(' || isalpha(c) || c == '_';
 }
 
@@ -880,6 +912,17 @@ static node *parse_term(lex_t *L, int depth) {
   if (!left)
     return NULL;
   for (;;) {
+    /* `mod` is a keyword, not a variable: it binds like * and / so that
+     * "2^100 mod 1000" parses as (2^100) mod 1000, the way it is written. */
+    skip_ws(L); /* word_at() looks at the raw buffer, not through peek() */
+    if (word_at(L->s + L->i, "mod")) {
+      L->i += 3;
+      node *r = parse_unary(L, depth);
+      if (!r)
+        return NULL;
+      left = bin_node(L->m, N_MOD, left, r);
+      continue;
+    }
     int c = peek(L);
     if (c != '*' && c != '/')
       return left;
@@ -1170,6 +1213,9 @@ static node *atom_base(cst_math_t *m, node *n) {
   switch (n->kind) {
   case N_DIV:
     return bin_node(m, N_DIV, a, b);
+  case N_MOD:
+    /* Keep the operands canonical so "x mod (1+1)" keys as "x mod 2". */
+    return bin_node(m, N_MOD, a, b);
   case N_POW: {
     node *p = node_new(m, N_POW);
     if (!p)
@@ -1371,6 +1417,44 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
           snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
           return -1;
         }
+      return 0;
+    }
+    term *t = opaque_term(m, n);
+    if (!t)
+      return -1;
+    poly_push(out, t);
+    return 0;
+  }
+  case N_MOD: {
+    /* Exact only when both sides are integer constants; anything else stays
+     * symbolic, because "x mod 7" has no expanded polynomial form. */
+    poly x, y;
+    if (poly_from_node(m, n->a, &x) != 0)
+      return -1;
+    if (poly_from_node(m, n->b, &y) != 0)
+      return -1;
+    /* A constant zero divisor is an error, not a symbolic expression worth
+     * keeping: "5 mod 0" has no value and pretending otherwise would let a
+     * derivation carry it forward. */
+    if (y.n == 1 && !y.head->mono && rat_integer(y.head->coef) &&
+        y.head->coef.n == 0) {
+      snprintf(m->err, sizeof m->err,
+               "a remainder needs a non-zero divisor (mod 0)");
+      return -1;
+    }
+    if (x.n == 1 && y.n == 1 && !x.head->mono && !y.head->mono &&
+        rat_integer(x.head->coef) && rat_integer(y.head->coef) &&
+        y.head->coef.n != 0) {
+      i128 a = x.head->coef.n, b = y.head->coef.n;
+      if (b < 0)
+        b = -b; /* modulo keeps the sign of the divisor-free remainder */
+      i128 r = a % b;
+      if (r < 0)
+        r += b;
+      term *t = term_new(m, rat_i(r), NULL);
+      if (!t)
+        return -1;
+      poly_push(out, t);
       return 0;
     }
     term *t = opaque_term(m, n);
@@ -1632,6 +1716,17 @@ static node *diff_node(cst_math_t *m, node *n, int var, int depth) {
                          un_node(m, N_NEG, bin_node(m, N_MUL, n->a, db)));
     return bin_node(m, N_DIV, num, pow_node(m, n->b, 2));
   }
+  case N_MOD: {
+    /* a mod b is a step function, not a differentiable expression: say so
+     * instead of silently differentiating the remainder as if it were a
+     * quotient. */
+    char vn[MAX_NAME];
+    snprintf(vn, sizeof vn, "%s", m->vars[var]);
+    snprintf(m->err, sizeof m->err,
+             "d/d%s of a remainder (a mod b) is not defined here: it is a "
+             "step function", vn);
+    return NULL;
+  }
   case N_POW: {
     if (n->exp < 0) {
       {
@@ -1740,6 +1835,17 @@ static long double eval_node(cst_math_t *m, node *n, env_t *e) {
     }
     return eval_node(m, n->a, e) / d;
   }
+  case N_MOD: {
+    long double a = eval_node(m, n->a, e);
+    long double b = eval_node(m, n->b, e);
+    if (b == 0) {
+      e->domain = 1;
+      if (!e->why) e->why = "a remainder needs a non-zero divisor";
+      return NAN;
+    }
+    long double r = fmodl(a, fabsl(b));
+    return r < 0 ? r + fabsl(b) : r;
+  }
   case N_POW: {
     long double b = eval_node(m, n->a, e);
     long double x = n->exp >= 0 ? (long double)n->exp : eval_node(m, n->b, e);
@@ -1783,6 +1889,9 @@ static node *subst_node(cst_math_t *m, node *n, int var, rat_t v, int depth) {
     return un_node(m, N_NEG, subst_node(m, n->a, var, v, depth + 1));
   case N_DIV:
     return bin_node(m, N_DIV, subst_node(m, n->a, var, v, depth + 1),
+                    subst_node(m, n->b, var, v, depth + 1));
+  case N_MOD:
+    return bin_node(m, N_MOD, subst_node(m, n->a, var, v, depth + 1),
                     subst_node(m, n->b, var, v, depth + 1));
   case N_POW: {
     node *a = subst_node(m, n->a, var, v, depth + 1);
