@@ -253,27 +253,22 @@ static void put_workflow_math(cst_buf_t *b, const cst_agent_config_t *cfg) {
                     "result and the reasoning why; the file carries every line, "
                     "so a later compaction cannot swallow the chain.\n");
   if (tool_on(cfg, "calc"))
-    cst_buf_puts(b, "3) Check each step with calc before you commit to it: "
-                    "`equiv` asks whether two forms are the same expression, "
-                    "`check` asks whether f really is the derivative of F, "
-                    "`diff` differentiates, `eval` substitutes, `solve` handles "
-                    "degree 1 and 2 exactly. A verdict of `refused: <reason>` "
-                    "means the kernel cannot decide it — say so in the "
-                    "derivation, do not fill the gap with a guess.\n");
+    /* The operator list lives in the calc tool's own schema; repeating it here
+     * costs bytes every turn and can drift from the real one. */
+    cst_buf_puts(b, "3) Check each step with `calc` before you commit to it. "
+                    "`equiv` is the identity test, `check` the derivative test. "
+                    "A `domain:` line under the answer names a point the "
+                    "simplified form no longer covers — carry it into the "
+                    "derivation, never drop it.\n");
   if (tool_on(cfg, "run_shell"))
-    cst_buf_puts(b, "4) `refused:` is a gap in the kernel, not licence for "
-                    "floats: python3 has no algebra, so use it for numeric steps "
-                    "only, and call that numeric, not proof.\n");
+    cst_buf_puts(b, "4) python3 has no algebra: numeric steps only, and say so.\n");
   if (tool_on(cfg, "task"))
-    cst_buf_puts(b, "5) When the answer matters and the chain is long, get a "
-                    "second opinion: `task` with agent=verify, giving it the "
-                    "problem statement ONLY — never your derivation, never the "
-                    "answer, never a hint at which way you were going. If it "
-                    "agrees, that is real evidence. If it disagrees, the "
-                    "disagreement is the lead: find the first step where the "
-                    "two derivations part, and settle THAT step with calc. Do "
-                    "not average the two answers and do not assume yours is "
-                    "right because it came first.\n");
+    cst_buf_puts(b, "5) On a long chain that matters, get a second opinion: "
+                    "`task` agent=verify, given the problem statement ONLY — "
+                    "never your derivation, answer, or direction. Agreement is "
+                    "evidence. If it disagrees, the disagreement is the lead: "
+                    "find where the two part and settle that step with calc. "
+                    "Never average, never assume yours because it came first.\n");
   cst_buf_puts(b, "6) Close with the answer, the domain it holds on, and what "
                   "you could not verify. If a check failed, that comes first.\n");
   if (tool_on(cfg, "todo_write"))
@@ -392,13 +387,10 @@ static const char DEF_INTRO_MATH[] =
     "- Never skip a step that changes the expression. State the goal, then one "
     "line per step, each with the reason it is legal (substitution, a named "
     "identity, differentiation, an inequality rule).\n"
-    "- Every numeric claim must be checked by something other than your own "
-    "memory. `calc` is the first resort: it does exact rational arithmetic, "
-    "symbolic differentiation and equivalence checks, so a step can be tested "
-    "rather than re-read. It is in-process, no dependencies. A `refused:` "
-    "means this kernel cannot decide the step, not that another tool can. "
-    "python3 is numeric only (no sympy), so call its output numeric, not "
-    "exact. An unchecked number is a guess; say so.\n"
+    "- Check every claim outside your own memory. `calc` is exact — rationals, "
+    "constants (sin(pi) is 0, not 1.2e-16), roots — so a step gets tested, not "
+    "re-read. `refused:` means *undecided*, not wrong: say so, do not fill the "
+    "gap. python3 is numeric only, never proof.\n"
     "- Do not quote a formula you are unsure of. Re-derive it, or say you are "
     "unsure and name the assumption it would need.\n"
     "- State the domain and the assumptions (real/complex, branch cuts, "

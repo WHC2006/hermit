@@ -89,6 +89,31 @@ int main(void) {
   /* an unknown name is a variable product, never an invented function */
   CHECK_TEXT(cst_math_simplify(k, "foo(x)"), "x*foo");
 
+  /* ---- a radical is x^(1/2), not an opaque atom ----
+   * Keeping sqrt(x) as a function atom made it a different symbol from
+   * x^(1/2): the quotient could not cancel, and d/dx x^(-1/2) came back as a
+   * nested fraction nothing could flatten. */
+  CHECK_TEXT(cst_math_simplify(k, "sqrt(x)/sqrt(x)"), "1");
+  CHECK_TEXT(cst_math_simplify(k, "sqrt(x^2 + 1)"), "sqrt(x^2 + 1)");
+  CHECK_TEXT(cst_math_simplify(k, "sqrt(4)"), "2");
+  /* Multiplication of a reciprocal is symmetric: these two are the same
+   * expression and used to give "x*1/x" and "1" depending on the order. */
+  CHECK_TEXT(cst_math_simplify(k, "x*1/x"), "1");
+  /* Folding the quotient hides the divisor, so the restriction it implied is
+   * reported — same contract as an explicit cancellation. (Checked without
+   * CHECK_HAS: cst_math_conditions returns the kernel's own buffer, not an
+   * allocation the caller owns.) */
+  CHECK_TEXT(cst_math_simplify(k, "1/x*x"), "1");
+  ok(strstr(cst_math_conditions(k), "x != 0") != NULL,
+     "contains x != 0", cst_math_conditions(k));
+  CHECK_TEXT(cst_math_simplify(k, "1/(2*x^2)"), "1/(2*x^2)");
+  CHECK_TEXT(cst_math_simplify(k, "3/(2*x^3)"), "3/(2*x^3)");
+
+  /* ---- d/dx of a fractional power ---- */
+  CHECK_TEXT(cst_math_diff(k, "x^(-1/2)", "x"), "-1/(2*sqrt(x)^3)");
+  CHECK_TEXT(cst_math_diff(k, "sqrt(x)", "x"), "1/(2*sqrt(x))");
+  CHECK_TEXT(cst_math_diff(k, "1/x^2", "x"), "-2/x^3");
+
   /* ---- differentiation ---- */
   CHECK_TEXT(cst_math_diff(k, "x^3", "x"), "3*x^2");
   CHECK_TEXT(cst_math_diff(k, "x^2 sin(x)", "x"),
@@ -188,9 +213,53 @@ int main(void) {
   /* the constant is always named, never silently dropped */
   CHECK_HAS(cst_math_integrate_text(k, "x", "x"), "+ C");
   /* needs parts or substitution: refused by name, not guessed */
-  CHECK_REFUSED(cst_math_integrate_text(k, "x*exp(x)", "x"),
-                "integration by parts");
   CHECK_REFUSED(cst_math_integrate_text(k, "sin(2*x)", "x"), "substitution");
+
+  /* ---- one round of by parts, LIATE choosing u ----
+   * The remaining integral has to be a table entry: the recursion is allowed
+   * once, so every one of these is finished by the ordinary path. */
+  CHECK_HAS(cst_math_integrate_text(k, "x*exp(x)", "x"), "x*exp(x) - exp(x)");
+  CHECK_HAS(cst_math_integrate_text(k, "x*sin(x)", "x"), "-x*cos(x) + sin(x)");
+  CHECK_HAS(cst_math_integrate_text(k, "x*cos(x)", "x"), "x*sin(x) + cos(x)");
+  /* logarithmic outranks algebraic, so u = ln(x) */
+  CHECK_HAS(cst_math_integrate_text(k, "x*ln(x)", "x"),
+            "1/2*x^2*ln(x) - 1/4*x^2");
+  /* What one round cannot reach is refused by name, never iterated:
+   * x^2*e^x needs two rounds, e^x*sin(x) needs the reappearance trick, and
+   * x*atan(x) reduces to a product the second round may not take. */
+  CHECK_REFUSED(cst_math_integrate_text(k, "x^2*exp(x)", "x"),
+                "integration by parts");
+  CHECK_REFUSED(cst_math_integrate_text(k, "exp(x)*sin(x)", "x"),
+                "integration by parts");
+  CHECK_REFUSED(cst_math_integrate_text(k, "x*atan(x)", "x"),
+                "integration by parts");
+
+  /* ---- partial fractions ----
+   * A proper rational function splits into logs and arctans against exact
+   * coefficients; every answer is still checked by differentiating back. */
+  CHECK_TEXT(cst_math_integrate_text(k, "1/(x^2+1)", "x"),
+             "atan(x)  (+ C, dropped: any constant differentiates away)");
+  CHECK_HAS(cst_math_integrate_text(k, "1/(x^2-1)", "x"), "ln(x - 1)");
+  /* The poles travel as a domain restriction: the answer no longer shows the
+   * denominator, so dropping them would silently widen where it holds. */
+  (void)cst_math_integrate_text(k, "1/(x^2-1)", "x");
+  ok(strstr(cst_math_conditions(k), "x != 1") != NULL,
+     "integral of 1/(x^2-1) reports x != 1", cst_math_conditions(k));
+  ok(strstr(cst_math_conditions(k), "x != -1") != NULL,
+     "integral of 1/(x^2-1) reports x != -1", cst_math_conditions(k));
+  /* numerator is the derivative of the quadratic: pure log, no arctan */
+  CHECK_HAS(cst_math_integrate_text(k, "x/(x^2+1)", "x"), "ln(x^2 + 1)");
+  /* a^2 = 4 scales the arctan argument */
+  CHECK_HAS(cst_math_integrate_text(k, "1/(x^2+4)", "x"), "atan(1/2*x)");
+  /* deg(num) >= deg(den): the polynomial part is divided out first */
+  CHECK_HAS(cst_math_integrate_text(k, "x^2/(x^2+1)", "x"), "x - atan(x)");
+  /* Refusals name the shape: repeated factor, irrational pole, and a quartic
+   * that is neither all-linear nor linear-times-one-quadratic. */
+  CHECK_REFUSED(cst_math_integrate_text(k, "1/(x-1)^2", "x"),
+                "repeated linear factor");
+  CHECK_REFUSED(cst_math_integrate_text(k, "1/(x^2-2)", "x"), "irrational");
+  CHECK_REFUSED(cst_math_integrate_text(k, "1/(x^4+x+1)", "x"),
+                "does not factor it");
 
   /* ---- cubic: exact only when it factors completely ---- */
   CHECK_HAS(cst_math_solve_text(k, "x^3 - 6*x^2 + 11*x - 6 = 0", "x"),
@@ -202,14 +271,63 @@ int main(void) {
   /* one rational root, irrational pair: partial result is refused */
   CHECK_HAS(cst_math_solve_text(k, "x^3 - 2*x + 1 = 0", "x"),
             "not a perfect square");
-  /* nothing rational: Cardano is not implemented, and it says so */
-  CHECK_HAS(cst_math_solve_text(k, "x^3 + x + 1 = 0", "x"), "Cardano");
-  CHECK_HAS(cst_math_solve_text(k, "x^4 - 5*x^2 + 4 = 0", "x"), "degree 4");
+  /* Nothing rational and D > 0 but irrational: the closed form exists and is
+   * a nested radical, which this kernel cannot simplify. Named, not guessed. */
+  CHECK_HAS(cst_math_solve_text(k, "x^3 + x + 1 = 0", "x"), "nested radical");
+  /* Three real roots (D < 0): casus irreducibilis, refused by name. */
+  CHECK_HAS(cst_math_solve_text(k, "x^3 - 3*x + 1 = 0", "x"),
+            "casus irreducibilis");
+  /* D > 0 and a perfect square of a rational: the one exact Cardano case. */
+  CHECK_HAS(cst_math_solve_text(k, "x^3 - 6*x - 6 = 0", "x"),
+            "x = 2^(1/3) + 4^(1/3)");
+  /* The check is an exact rational identity, not a sample. */
+  CHECK_HAS(cst_math_solve_text(k, "x^3 - 6*x - 6 = 0", "x"),
+            "u^3 + v^3 = -q and (u*v)^3 = -p^3/27");
+  /* p = 0: a vanishing radicand is a zero term, not `0^(1/3)`. */
+  CHECK_HAS(cst_math_solve_text(k, "x^3 - 2 = 0", "x"), "x = 2^(1/3)");
+  /* A negative radicand keeps its sign outside the cube root. */
+  CHECK_HAS(cst_math_solve_text(k, "x^3 + 6*x + 2 = 0", "x"),
+            "x = 2^(1/3) - 4^(1/3)");
+  /* Roots do not depend on scaling: the same equation with a rescaled leading
+   * coefficient must give the same answer, not a "search space too large"
+   * refusal. That refusal was correct about the search and wrong about the
+   * equation, so the fix was monic normalisation, not a bigger bound. */
+  CHECK_HAS(cst_math_solve_text(k, "1000000*x^3 - 6000000*x - 6000000 = 0",
+                                "x"),
+            "x = 2^(1/3) + 4^(1/3)");
+
+  /* ---- biquadratic: degree 4 in x, quadratic in y = x^2 ----
+   * Four rational roots, all checked by substitution. */
+  CHECK_HAS(cst_math_solve_text(k, "x^4 - 5*x^2 + 4 = 0", "x"),
+            "x = -2 or -1 or 1 or 2");
+  CHECK_HAS(cst_math_solve_text(k, "x^4 - 5*x^2 + 4 = 0", "x"), "biquadratic");
+  /* A negative y root is an empty branch, not a reason to refuse the other
+   * one: x^4 = 16 is x = +/-2 with x^2 = -4 named as empty. */
+  CHECK_HAS(cst_math_solve_text(k, "x^4 = 16", "x"), "x = -2 or 2");
+  CHECK_HAS(cst_math_solve_text(k, "x^4 = 16", "x"), "no real x satisfies");
+  CHECK_HAS(cst_math_solve_text(k, "x^4 + 5*x^2 + 4 = 0", "x"),
+            "no real solution");
+  /* A non-square y root stays an exact surd, never a decimal. */
+  CHECK_HAS(cst_math_solve_text(k, "x^4 - 5*x^2 + 6 = 0", "x"),
+            "x = -sqrt(3) or -sqrt(2) or sqrt(2) or sqrt(3)");
+  /* A non-square discriminant in y would need nested radicals: refused, and
+   * the refusal names that instead of pretending the shape was wrong. */
+  CHECK_HAS(cst_math_solve_text(k, "x^4 - x^2 - 1 = 0", "x"),
+            "nested radicals");
+  /* Degree 6 is not biquadratic: only even powers, but cubic in y. */
+  CHECK_HAS(cst_math_solve_text(k, "x^6 - x^3 + 2 = 0", "x"), "degree 6");
+  /* An odd power survives: the substitution must not be applied at all. */
+  CHECK_HAS(cst_math_solve_text(k, "x^4 - 5*x + 4 = 0", "x"), "degree 4");
 
   /* ---- LaTeX: the display copy of the same tree ----
    * Exact text, because KaTeX either gets a well-formed string or shows a red
    * error: there is no "close enough" here. */
   CHECK_TEXT(cst_math_to_latex(k, "(x+1)^2"), "x^{2} + 2x + 1");
+  /* A rational power base keeps its parentheses: 27/8^(1/3) would parse back
+   * as 27/(8^(1/3)), a different number. */
+  CHECK_TEXT(cst_math_simplify(k, "(27/8)^(1/3)"), "(27/8)^(1/3)");
+  CHECK_TEXT(cst_math_to_latex(k, "(27/8)^(1/3)"),
+             "\\left(\\frac{27}{8}\\right)^{\\frac{1}{3}}");
   CHECK_TEXT(cst_math_to_latex(k, "1/3*x^2"), "\\frac{1}{3}x^{2}");
   CHECK_TEXT(cst_math_to_latex(k, "1/(x+1)"), "\\frac{1}{x + 1}");
   CHECK_TEXT(cst_math_to_latex(k, "sqrt(x)"), "\\sqrt{x}");

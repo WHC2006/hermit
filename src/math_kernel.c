@@ -308,7 +308,10 @@ struct node {
 
 typedef struct atom {
   node *base;
-  int exp;
+  /* A rational exponent, not an int: sqrt(x) is x^(1/2) and x^(-3/2) is one
+   * atom, otherwise the two spellings of the same radical never meet and a
+   * quotient of them cannot cancel. */
+  rat_t exp;
   struct atom *next;
   const char *key;
 } atom;
@@ -483,7 +486,17 @@ static void print_node(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
   case N_POW:
     if (par)
       cst_buf_puts(b, "(");
-    print_node(m, n->a, node_prec(n), b);
+    /* A rational number as a power base needs parentheses. `27/8^(1/3)` reads
+     * back as 27/(8^(1/3)) = 27/2, so printing (27/8)^(1/3) without them made
+     * the kernel's own output parse into a different expression — the one bug
+     * a text printer must never have, since every downstream check (round
+     * trip, equivalence, a reader copying the answer) trusts that text. */
+    if (n->a && n->a->kind == N_NUM && n->a->num.d != 1) {
+      cst_buf_puts(b, "(");
+      print_node(m, n->a, 0, b);
+      cst_buf_puts(b, ")");
+    } else
+      print_node(m, n->a, node_prec(n), b);
     cst_buf_puts(b, "^");
     if (n->exp >= 0)
       cst_buf_printf(b, "%d", n->exp);
@@ -648,7 +661,13 @@ static void print_node_latex(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
     if (par)
       cst_buf_puts(b, "\\left(");
     /* a fraction or a power base needs braces, not parentheses */
-    if (n->a && (n->a->kind == N_ADD || n->a->kind == N_NEG))
+    if (n->a && n->a->kind == N_NUM && n->a->num.d != 1) {
+      /* same reason as the text printer: \frac{27}{8}^{\frac{1}{3}} is
+       * ambiguous to a reader even when KaTeX binds it the way we mean */
+      cst_buf_puts(b, "\\left(");
+      print_node_latex(m, n->a, 0, b);
+      cst_buf_puts(b, "\\right)");
+    } else if (n->a && (n->a->kind == N_ADD || n->a->kind == N_NEG))
       print_node_latex(m, n->a, node_prec(n) + 1, b);
     else if (n->a && n->a->kind == N_DIV) {
       cst_buf_puts(b, "\\left(");
@@ -1120,7 +1139,7 @@ static node *parse_all(cst_math_t *m, const char *text) {
 
 static void poly_init(poly *p) { memset(p, 0, sizeof *p); }
 
-static atom *atom_new(cst_math_t *m, node *base, int exp) {
+static atom *atom_new(cst_math_t *m, node *base, rat_t exp) {
   atom *a = (atom *)m_get(m, sizeof *a);
   if (!a)
     return NULL;
@@ -1164,8 +1183,10 @@ static atom *atom_mul(cst_math_t *m, atom *x, atom *y) {
     else
       take_a = atom_cmp_key(a, b) <= 0;
     if (take_a && b && a && atom_same(a, b)) {
-      int e = a->exp + b->exp;
-      if (e) {
+      rat_t e;
+      if (rat_add(a->exp, b->exp, &e) != 0)
+        return NULL;
+      if (!rat_zero(e)) {
         atom *c = atom_new(m, a->base, e);
         if (!c)
           return NULL;
@@ -1190,9 +1211,94 @@ static atom *atom_mul(cst_math_t *m, atom *x, atom *y) {
   return head;
 }
 
+/* The same monomial with every exponent divided out: what a divisor
+ * contributes to a quotient. NULL means the exponent arithmetic overflowed. */
+static atom *neg_exps(cst_math_t *m, atom *a) {
+  atom *head = NULL, **tail = &head;
+  for (; a; a = a->next) {
+    rat_t e;
+    e.n = -a->exp.n;
+    e.d = a->exp.d;
+    atom *c = atom_new(m, a->base, e);
+    if (!c)
+      return NULL;
+    *tail = c;
+    tail = &c->next;
+  }
+  return head;
+}
+
+/* True when the product of two monomials really is the empty monomial, i.e.
+ * every exponent cancels. Only called after atom_mul has returned NULL,
+ * because that NULL means either "nothing left" or "allocation failed" and the
+ * two need different answers from the caller. Exponents ADD: x^(1/2) and
+ * x^(-1/2) meet to give zero. */
+static int mono_cancels(atom *x, atom *y) {
+  for (atom *a = x; a; a = a->next) {
+    rat_t sum = a->exp;
+    for (atom *b = y; b; b = b->next)
+      if (atom_same(a, b)) {
+        if (rat_add(sum, b->exp, &sum) != 0)
+          return 0;
+        break;
+      }
+    if (!rat_zero(sum))
+      return 0;
+  }
+  for (atom *b = y; b; b = b->next) {
+    int seen = 0;
+    for (atom *a = x; a; a = a->next)
+      if (atom_same(a, b)) {
+        seen = 1;
+        break;
+      }
+    if (!seen)
+      return 0;
+  }
+  return 1;
+}
+
+/* Monomial product, distinguishing the empty product (out = NULL, returns 0)
+ * from an allocation failure (returns -1). */
+static int mono_mul(cst_math_t *m, atom *x, atom *y, atom **out) {
+  *out = atom_mul(m, x, y);
+  if (*out)
+    return 0;
+  return mono_cancels(x, y) ? 0 : -1;
+}
+
+/* x^a * x^-b: the numerator's exponents minus the divisor's. */
+static int mono_divide(cst_math_t *m, atom *num, atom *den, atom **out) {
+  atom *neg = neg_exps(m, den);
+  if (den && !neg)
+    return -1;
+  return mono_mul(m, num, neg, out);
+}
+
+/* Append a domain restriction, skipping one that is already recorded: the
+ * same division is reached from several internal passes over one expression,
+ * and "x != 0; x != 0" reads like two holes instead of one. */
+static void cond_note(cst_math_t *m, const char *text) {
+  if (!text || !*text || strstr(m->cond, text))
+    return;
+  size_t used = strlen(m->cond);
+  if (!used)
+    snprintf(m->cond, sizeof m->cond, "%s", text);
+  else if (used + 3 < sizeof m->cond)
+    snprintf(m->cond + used, sizeof m->cond - used, "; %s", text);
+}
+
+/* Dividing by a power of v is only legal where v != 0. Folding the quotient
+ * into negative exponents hides that, so record it on the way through. */
+static void record_div_condition(cst_math_t *m, int var) {
+  char t[MAX_NAME + 8];
+  snprintf(t, sizeof t, "%s != 0", m->vars[var]);
+  cond_note(m, t);
+}
+
 static int atom_equal(const atom *x, const atom *y) {
   while (x && y) {
-    if (x->exp != y->exp || !atom_same(x, y))
+    if (x->exp.n != y->exp.n || x->exp.d != y->exp.d || !atom_same(x, y))
       return 0;
     x = x->next;
     y = y->next;
@@ -1200,22 +1306,33 @@ static int atom_equal(const atom *x, const atom *y) {
   return !x && !y;
 }
 
-static int mono_degree(const atom *a);
+/* Exact order on rationals; the long-double fallback only fires when the
+ * cross multiplication overflows, where it still orders consistently. */
+static int rat_cmp(rat_t a, rat_t b) {
+  i128 l, r;
+  if (i128_mul(a.n, b.d, &l) == 0 && i128_mul(b.n, a.d, &r) == 0)
+    return l < r ? -1 : l > r;
+  long double la = rat_ld(a), lb = rat_ld(b);
+  return la < lb ? -1 : la > lb;
+}
+
+static rat_t mono_degree(const atom *a);
 
 /* Graded lexicographic: higher total degree first, and at equal degree the
  * higher power of the earliest variable first — so x^2, x*y, y^2 instead of
  * an order that depends on how the product happened to be built. */
 static int mono_cmp(const atom *a, const atom *b) {
-  int da = mono_degree(a), db = mono_degree(b);
-  if (da != db)
-    return db - da;
+  int c0 = rat_cmp(mono_degree(b), mono_degree(a));
+  if (c0)
+    return c0;
   const atom *x = a, *y = b;
   while (x && y) {
     int c = atom_cmp_key(x, y);
     if (c)
       return c;
-    if (x->exp != y->exp)
-      return y->exp - x->exp;
+    int ce = rat_cmp(y->exp, x->exp);
+    if (ce)
+      return ce;
     x = x->next;
     y = y->next;
   }
@@ -1226,10 +1343,11 @@ static int mono_cmp(const atom *a, const atom *b) {
   return 0;
 }
 
-static int mono_degree(const atom *a) {
-  int d = 0;
+static rat_t mono_degree(const atom *a) {
+  rat_t d = rat_i(0);
   for (; a; a = a->next)
-    d += a->exp;
+    if (rat_add(d, a->exp, &d) != 0)
+      return rat_i(0); /* overflow: this value only orders terms */
   return d;
 }
 
@@ -1330,8 +1448,11 @@ static int poly_mul(cst_math_t *m, poly *x, poly *y, poly *out) {
                  "exact coefficients overflowed in a product");
         return -1;
       }
-      t->mono = atom_mul(m, a->mono, b->mono);
-      if ((a->mono || b->mono) && !t->mono)
+      /* mono_mul, not atom_mul: when x^(1/2) meets x^(-1/2) the product is the
+       * empty monomial, which is a real answer, not an allocation failure.
+       * Reading it as failure is what made `x*1/x` simplify to 1 while
+       * `1/x*x` refused to decide. */
+      if (mono_mul(m, a->mono, b->mono, &t->mono) != 0)
         return -1;
       poly_push(out, t);
       if (out->n > MAX_TERMS) {
@@ -1380,7 +1501,7 @@ static term *opaque_term(cst_math_t *m, node *n) {
   node *base = atom_base(m, n);
   if (!base)
     return NULL;
-  atom *a = atom_new(m, base, 1);
+  atom *a = atom_new(m, base, rat_i(1));
   if (!a)
     return NULL;
   return term_new(m, rat_i(1), a);
@@ -1519,7 +1640,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
     return 0;
   }
   case N_VAR: {
-    atom *a = atom_new(m, n, 1);
+    atom *a = atom_new(m, n, rat_i(1));
     term *t = a ? term_new(m, rat_i(1), a) : NULL;
     if (!t)
       return -1;
@@ -1617,7 +1738,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
         node *base = func_node(m, n->fn, arg);
         if (!base)
           return -1;
-        atom *a = atom_new(m, base, 1);
+        atom *a = atom_new(m, base, rat_i(1));
         term *t = a ? term_new(m, rat_i(1), a) : NULL;
         if (!t)
           return -1;
@@ -1626,7 +1747,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
       }
     }
     if (n->fn == F_PI || n->fn == F_E) {
-      atom *a = atom_new(m, n, 1);
+      atom *a = atom_new(m, n, rat_i(1));
       term *t = a ? term_new(m, rat_i(1), a) : NULL;
       if (!t)
         return -1;
@@ -1636,10 +1757,24 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
     node *arg = canon_node(m, n->a);
     if (!arg)
       return -1;
+    /* sqrt(g) is g^(1/2) — one factor, one exponent. Keeping it as a function
+     * atom made sqrt(x) and x^(1/2) two different symbols, so sqrt(x)/sqrt(x)
+     * could not cancel and d/dx x^(-1/2) came back as a nested fraction that
+     * nothing could flatten. The two agree over the reals wherever g >= 0,
+     * which is the domain this kernel works on; the square root of a negative
+     * is refused by the evaluator rather than rewritten here. */
+    if (n->fn == F_SQRT) {
+      atom *s = atom_new(m, arg, (rat_t){1, 2});
+      term *st = s ? term_new(m, rat_i(1), s) : NULL;
+      if (!st)
+        return -1;
+      poly_push(out, st);
+      return 0;
+    }
     node *base = func_node(m, n->fn, arg);
     if (!base)
       return -1;
-    atom *a = atom_new(m, base, 1);
+    atom *a = atom_new(m, base, rat_i(1));
     term *t = a ? term_new(m, rat_i(1), a) : NULL;
     if (!t)
       return -1;
@@ -1716,19 +1851,48 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
         }
       return 0;
     }
-    /* A/i where the numerator is the constant 1 and both sides are monomials:
-     * fold n->a into the atom's exponent so 2*1/x^2 and 2/x^2 land on the same
-     * term. Without this they are two atoms that print differently and compare
-     * as UNDECIDED even though they are one expression. */
-    if (num.n == 1 && !num.head->mono && rat_one(num.head->coef)) {
-      node *inv = n->b;
-      if (inv->kind == N_POW && inv->exp > 0) {
-        node *base = atom_base(m, inv->a);
-        atom *a = base ? atom_new(m, base, -inv->exp) : NULL;
-        term *t = a ? term_new(m, rat_i(1), a) : NULL;
-        if (!t)
+    /* Division as a factored bag: a monomial numerator over a monomial
+     * divisor is one term whose atom exponents are subtracted, so
+     *
+     *     sqrt(x) / sqrt(x)   ->  x^(1/2) * x^(-1/2)  =  1
+     *     sqrt(x) * 1/sqrt(x) ->  x^(1/2) * x^(-1/2)  =  1
+     *
+     * arrive at the same place. Without this both sides stayed opaque atoms:
+     * the quotient could not cancel, and 1/x*x printed as "x*1/x" while
+     * x*1/x printed as "1" — the same expression with two answers depending on
+     * which side of a '*' it was written. */
+    if (num.n == 1 && d.n == 1) {
+      term *nt = num.head, *dt = d.head;
+      /* A plain numeric coefficient is the one non-monomial content a term can
+       * carry, so the divisor must be a monomial and the numerator either a
+       * monomial or a constant: that covers 1/sqrt(x) and 3/x^2 as well as
+       * sqrt(x)/sqrt(x). */
+      if (nt && dt && dt->mono) {
+        rat_t coef;
+        atom *mono = NULL;
+        if (rat_div(nt->coef, dt->coef, &coef) != 0)
           return -1;
-        poly_push(out, t);
+        if (nt->mono) {
+          if (mono_divide(m, nt->mono, dt->mono, &mono) != 0)
+            return -1;
+        } else {
+          mono = neg_exps(m, dt->mono);
+          if (!mono)
+            return -1;
+        }
+        if (rat_zero(coef))
+          poly_init(out);
+        else {
+          term *t = term_new(m, coef, mono);
+          if (!t)
+            return -1;
+          poly_init(out);
+          poly_push(out, t);
+        }
+        /* A quotient folded into negative exponents no longer shows the
+         * divisor, so the restriction it implied has to be recorded here. */
+        if (dt->mono->base->kind == N_VAR)
+          record_div_condition(m, dt->mono->base->var);
         return 0;
       }
     }
@@ -1792,7 +1956,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
       int real_neg = b_is_neg_int;
       if (real_neg) {
         node *base = atom_base(m, n->a);
-        atom *a = base ? atom_new(m, base, n->exp) : NULL;
+        atom *a = base ? atom_new(m, base, rat_i(n->exp)) : NULL;
         term *t = a ? term_new(m, rat_i(1), a) : NULL;
         if (!t)
           return -1;
@@ -1965,11 +2129,34 @@ static node *atoms_node(cst_math_t *m, atom *a) {
    * denominator are collected separately and joined once at the end. */
   node *num = NULL, *den = NULL;
   for (atom *x = a; x; x = x->next) {
-    int e = x->exp < 0 ? -x->exp : x->exp;
-    node *piece = e == 1 ? x->base : pow_node(m, x->base, e);
+    int neg = rat_neg(x->exp);
+    rat_t e = neg ? (rat_t){-x->exp.n, x->exp.d} : x->exp;
+    node *piece;
+    if (rat_one(e))
+      piece = x->base;
+    else if (rat_integer(e))
+      piece = pow_node(m, x->base, (int)e.n);
+    else if (e.n == 1 && e.d == 2) {
+      /* Half power: print the radical notation the reader expects, so
+       * sqrt(x^2+1) does not come back as (x^2 + 1)^(1/2). Internally they are
+       * the same atom; only the spelling differs. */
+      piece = func_node(m, F_SQRT, x->base);
+    } else {
+      /* A fractional exponent cannot be a pow_node (its exp field is an int):
+       * spell it x^(p/q) so x^(3/2) prints as itself instead of as x^(1). */
+      node *p = int_node(m, e.n);
+      node *q = int_node(m, e.d);
+      node *pw = node_new(m, N_POW);
+      if (!p || !q || !pw)
+        return NULL;
+      pw->a = x->base;
+      pw->b = bin_node(m, N_DIV, p, q);
+      pw->exp = -1;
+      piece = pw;
+    }
     if (!piece)
       return NULL;
-    if (x->exp < 0) {
+    if (neg) {
       den = den ? bin_node(m, N_MUL, den, piece) : piece;
       if (!den)
         return NULL;
@@ -1989,9 +2176,9 @@ static node *atoms_node(cst_math_t *m, atom *a) {
 
 static int term_cmp_print(const void *pa, const void *pb) {
   const term *a = *(term *const *)pa, *b = *(term *const *)pb;
-  int da = mono_degree(a->mono), db = mono_degree(b->mono);
-  if (da != db)
-    return db - da; /* higher degree first */
+  int c0 = rat_cmp(mono_degree(b->mono), mono_degree(a->mono));
+  if (c0)
+    return c0; /* higher degree first */
   int c = mono_cmp(a->mono, b->mono);
   if (c)
     return c;
@@ -2024,12 +2211,26 @@ static node *poly_to_node(cst_math_t *m, poly *p) {
     } else if (body->kind == N_DIV) {
       /* The coefficient belongs in the numerator: "2 * (1/x^2)" is 2/x^2, and
        * printing the product of a number and a quotient is how the same
-       * expression ends up with two spellings that compare as undecided. */
-      node *c = num_node(m, mag);
-      node *up = (body->a->kind == N_NUM && rat_one(body->a->num))
-                     ? c
-                     : (c ? bin_node(m, N_MUL, c, body->a) : NULL);
-      tn = up ? bin_node(m, N_DIV, up, body->b) : NULL;
+       * expression ends up with two spellings that compare as undecided.
+       *
+       * A fractional coefficient splits across the division: the term
+       * (1/2) * (1/x^3) is written 1/(2*x^3). Printing it 1/2/x^3 would read
+       * as ((1/2)/x)^3-ish and parse back into a different tree. */
+      node *num = body->a && body->a->kind == N_NUM && rat_one(body->a->num)
+                      ? NULL /* the quotient's numerator was the constant 1 */
+                      : body->a;
+      node *den = body->b;
+      if (mag.n != 1) {
+        node *c = int_node(m, mag.n);
+        num = num ? bin_node(m, N_MUL, c, num) : c;
+      }
+      if (!num)
+        num = int_node(m, 1);
+      if (mag.d != 1) {
+        node *q = int_node(m, mag.d);
+        den = den ? bin_node(m, N_MUL, q, den) : q;
+      }
+      tn = (num && den) ? bin_node(m, N_DIV, num, den) : NULL;
     } else {
       node *c = num_node(m, mag);
       tn = c ? bin_node(m, N_MUL, c, body) : NULL;
@@ -2869,7 +3070,12 @@ static int up_from_node(cst_math_t *m, node *n, int var, upoly_t *out) {
       }
       if (a->base->kind != N_VAR || a->base->var != var)
         return -1;
-      d += a->exp;
+      /* This is the polynomial extractor: a fractional exponent is not a
+       * polynomial term at all, so refuse instead of truncating it to an
+       * integer and silently answering a different question. */
+      if (!rat_integer(a->exp))
+        return -1;
+      d += (int)a->exp.n;
     }
     if (d > MAX_UPOLY_DEG) {
       snprintf(m->err, sizeof m->err,
@@ -3040,7 +3246,7 @@ static node *up_to_node(cst_math_t *m, const upoly_t *p, int var) {
       continue;
     atom *a = NULL;
     if (i > 0) {
-      atom *v = atom_new(m, var_node(m, var), i);
+      atom *v = atom_new(m, var_node(m, var), rat_i(i));
       if (!v)
         return NULL;
       a = v;
@@ -3257,7 +3463,11 @@ static int poly_coeffs(node *f, int var, rat_t c[3], int *other_vars,
       int is_var = a->base->kind == N_VAR && a->base->var == var;
       int is_num = a->base->kind == N_NUM;
       if (is_var) {
-        d += a->exp;
+        /* A fractional power of the variable is not a polynomial term; say so
+         * rather than reading x^(1/2) as x^0. */
+        if (!rat_integer(a->exp))
+          return -1;
+        d += (int)a->exp.n;
       } else if (!is_num) {
         *other_vars = 1;
       }
@@ -3274,6 +3484,251 @@ static int poly_coeffs(node *f, int var, rat_t c[3], int *other_vars,
     c[d] = sum;
   }
   return deg;
+}
+
+/* True when only even powers of the variable carry a non-zero coefficient.
+ * That check is the whole safety of the y = v^2 substitution: x^4 - 5x^2 + 4
+ * has it, x^4 - 5x + 4 does not and must not be touched. */
+static int up_even_only(const upoly_t *p) {
+  for (int i = 1; i <= p->deg; i += 2)
+    if (!rat_zero(p->c[i]))
+      return 0;
+  return 1;
+}
+
+/* One real root of the biquadratic: either the rational r, or sign*sqrt(y).
+ * The two spellings are kept apart instead of being flattened to a decimal,
+ * because sqrt(3) is an answer and 1.7320508 is not. */
+typedef struct {
+  rat_t r;  /* the value, when surd == 0 */
+  rat_t y;  /* the radicand, when surd != 0 */
+  int sign;
+  int surd;
+} bq_root;
+
+/* Display order only — never a value, never a verdict. Roots of the same
+ * equation can only be compared by their approximation anyway (2 against
+ * sqrt(3)), so the text is sorted on long doubles and nothing else depends on
+ * it. */
+static long double bq_value(const bq_root *r) {
+  if (!r->surd)
+    return rat_ld(r->r);
+  return (long double)r->sign * sqrtl(rat_ld(r->y));
+}
+
+static void bq_sort(bq_root *r, int n) {
+  for (int i = 0; i < n; i++)
+    for (int j = i + 1; j < n; j++)
+      if (bq_value(&r[j]) < bq_value(&r[i])) {
+        bq_root t = r[i];
+        r[i] = r[j];
+        r[j] = t;
+      }
+}
+
+/* cst_math_solve_text's biquadratic path: an even-degree polynomial carrying
+ * only even powers is a quadratic in y = v^2, so it is solvable exactly
+ * without Cardano. Each y root is driven back through v = +/-sqrt(y):
+ *   - a perfect square y gives two rational roots, checked by substitution;
+ *   - a non-square positive y gives v = +/-sqrt(y), an exact surd;
+ *   - a negative y has no real v, and that branch is named as empty rather
+ *     than swallowed — swallowing it made x^4 = 16 refuse to answer at all,
+ *     because the y = -4 branch took the x = +/-2 branch down with it.
+ * Returns NULL when the equation is not of this shape or when a y root is not
+ * exactly nameable (an irrational y would need a nested radical); *why then
+ * says which, so the caller's refusal can distinguish "wrong shape, never
+ * tried" from "right shape, out of reach" — a reader cannot tell those apart
+ * otherwise, and the difference is the whole claim. */
+static char *solve_biquadratic(cst_math_t *m, node *f, int var,
+                               const char *vname, const char **why) {
+  *why = NULL;
+  upoly_t p;
+  if (up_from_node(m, f, var, &p) != 0)
+    return NULL;
+  if (p.deg < 4 || p.deg % 2 != 0)
+    return NULL; /* odd degree cannot be even-only */
+  if (!up_even_only(&p))
+    return NULL;
+  /* Build the polynomial in y = v^2: y^k has coefficient p.c[2k]. */
+  upoly_t q;
+  up_init(&q);
+  for (int k = 0; 2 * k <= p.deg && k <= MAX_UPOLY_DEG; k++)
+    q.c[k] = p.c[2 * k];
+  q.deg = p.deg / 2;
+  up_trim(&q);
+  if (q.deg != 2) {
+    /* p.deg >= 4, so q.deg >= 2: anything else means degree 6 or more, which
+     * gives a cubic (or worse) in y and needs Cardano. */
+    *why = "only even powers appear, but the substituted equation in y is "
+           "cubic or worse";
+    return NULL;
+  }
+  rat_t a = q.c[2], bq = q.c[1], c0 = q.c[0];
+  rat_t b2, four_ac, disc;
+  if (rat_mul(bq, bq, &b2) != 0 || rat_mul(a, c0, &four_ac) != 0 ||
+      rat_mul(four_ac, rat_i(4), &four_ac) != 0 ||
+      rat_sub(b2, four_ac, &disc) != 0)
+    return NULL;
+  cst_buf_t out = {0};
+  /* A negative discriminant in y means the y-equation has no real root at
+   * all, so neither does f. That is an answer, not a refusal. */
+  if (disc.n < 0) {
+    char dt[96];
+    rat_text(disc, dt, sizeof dt);
+    cst_buf_printf(&out,
+                   "no real solution: with y = %s^2 the equation becomes a "
+                   "quadratic in y whose discriminant b^2-4ac = %s is negative",
+                   vname, dt);
+    return cst_buf_steal(&out);
+  }
+  rat_t yroot[2];
+  int ny = 0;
+  if (rat_zero(disc)) {
+    rat_t two_a, nb = bq;
+    nb.n = -nb.n;
+    if (rat_mul(rat_i(2), a, &two_a) != 0 ||
+        rat_div(nb, two_a, &yroot[0]) != 0)
+      return NULL;
+    ny = 1; /* a double root in y still gives two v values */
+  } else {
+    /* A rational y root needs the discriminant to be a perfect square of an
+     * integer; a non-square one would put a nested radical (sqrt of sqrt)
+     * into the answer, so it is refused instead of approximated. */
+    i128 sq = 0;
+    if (disc.d != 1 || i128_sqrt(disc.n, &sq) != 0 || sq * sq != disc.n) {
+      /* An irrational y means v = sqrt((b +/- sqrt(D)) / 2a): a nested
+       * radical. That is a real closed form, and this kernel does not have
+       * one, so it says so rather than printing a decimal. */
+      *why = "the y-equation's discriminant is not a perfect square, so the "
+             "roots would need nested radicals";
+      return NULL;
+    }
+    rat_t two_a, nb = bq, p1, p2, s1 = {sq, 1}, s2 = {-sq, 1};
+    nb.n = -nb.n;
+    if (rat_mul(rat_i(2), a, &two_a) != 0 ||
+        rat_add(nb, s1, &p1) != 0 || rat_add(nb, s2, &p2) != 0 ||
+        rat_div(p1, two_a, &yroot[0]) != 0 ||
+        rat_div(p2, two_a, &yroot[1]) != 0)
+      return NULL;
+    ny = 2;
+  }
+  bq_root roots[4];
+  int n = 0;
+  rat_t no_real[2];
+  int nnr = 0;
+  for (int i = 0; i < ny; i++) {
+    rat_t y = yroot[i];
+    if (rat_zero(y)) {
+      roots[n].r = rat_i(0);
+      roots[n].sign = 1;
+      roots[n].surd = 0;
+      n++;
+      continue;
+    }
+    if (y.n < 0) { /* this kernel is real-only: no complex pair is invented */
+      no_real[nnr++] = y;
+      continue;
+    }
+    i128 sn = 0, sd = 0;
+    if (i128_sqrt(y.n, &sn) == 0 && sn * sn == y.n && i128_sqrt(y.d, &sd) == 0 &&
+        sd * sd == y.d) {
+      rat_t r, rn;
+      rat_norm(&r, sn, sd);
+      rn = r;
+      rn.n = -rn.n;
+      roots[n].r = rn;
+      roots[n].sign = 1;
+      roots[n].surd = 0;
+      n++;
+      roots[n].r = r;
+      roots[n].sign = 1;
+      roots[n].surd = 0;
+      n++;
+    } else {
+      roots[n].y = y;
+      roots[n].sign = -1;
+      roots[n].surd = 1;
+      n++;
+      roots[n].y = y;
+      roots[n].sign = 1;
+      roots[n].surd = 1;
+      n++;
+    }
+  }
+  if (!n) {
+    /* every branch had y < 0, so every branch is empty: again an answer */
+    cst_buf_printf(&out, "no real solution: %s^2 = ", vname);
+    for (int i = 0; i < nnr; i++) {
+      char yt[96];
+      rat_text(no_real[i], yt, sizeof yt);
+      cst_buf_printf(&out, "%s%s", i ? " and " : "", yt);
+    }
+    cst_buf_printf(&out,
+                   nnr > 1 ? " are negative, and a square is never negative"
+                           : " is negative, and a square is never negative");
+    return cst_buf_steal(&out);
+  }
+  /* Verify before printing. A rational root substitutes into f and must give
+   * exactly 0. A surd root cannot be substituted as a rational, but f(sqrt(y))
+   * *is* a*y^2 + b*y + c0 because y = v^2 by definition — so checking that
+   * identity exactly is the substitution, not a shortcut around it. */
+  int surds = 0;
+  for (int i = 0; i < n; i++) {
+    if (!roots[i].surd) {
+      rat_t back;
+      int ovf = 0;
+      if (!exact_value(m, f, var, roots[i].r, &back, &ovf) ||
+          !rat_zero(back)) {
+        cst_buf_free(&out);
+        return NULL; /* a root that does not substitute back is not a root */
+      }
+      continue;
+    }
+    surds = 1;
+    rat_t y2, t1, t2, sum;
+    if (rat_mul(roots[i].y, roots[i].y, &y2) != 0 ||
+        rat_mul(a, y2, &t1) != 0 || rat_mul(bq, roots[i].y, &t2) != 0 ||
+        rat_add(t1, t2, &sum) != 0 || rat_add(sum, c0, &sum) != 0 ||
+        !rat_zero(sum)) {
+      cst_buf_free(&out);
+      return NULL;
+    }
+  }
+  bq_sort(roots, n);
+  cst_buf_printf(&out, "%s = ", vname);
+  for (int i = 0; i < n; i++) {
+    if (i)
+      cst_buf_puts(&out, " or ");
+    char t[96];
+    if (!roots[i].surd) {
+      rat_text(roots[i].r, t, sizeof t);
+      cst_buf_printf(&out, "%s", t);
+    } else {
+      rat_text(roots[i].y, t, sizeof t);
+      cst_buf_printf(&out, "%ssqrt(%s)", roots[i].sign < 0 ? "-" : "", t);
+    }
+  }
+  cst_buf_printf(&out, " (exact, biquadratic: y = %s^2)", vname);
+  if (surds)
+    cst_buf_printf(&out,
+                   "\ncheck: each rational root substitutes to exactly 0, and "
+                   "each sqrt root squares to an exact root of the "
+                   "y-equation");
+  else
+    cst_buf_printf(&out, "\ncheck: every root substitutes to exactly 0");
+  if (nnr) {
+    cst_buf_printf(&out, "\nnote: the substitution also asks for %s^2 = ", vname);
+    for (int i = 0; i < nnr; i++) {
+      char yt[96];
+      rat_text(no_real[i], yt, sizeof yt);
+      cst_buf_printf(&out, "%s%s", i ? " and " : "", yt);
+    }
+    cst_buf_printf(&out,
+                   ", which no real %s satisfies: that branch adds no root "
+                   "(the complex pair is not reported)",
+                   vname);
+  }
+  return cst_buf_steal(&out);
 }
 
 #include "math_kernel_extra.inc"
@@ -3353,10 +3808,28 @@ char *cst_math_solve_text(cst_math_t *m, const char *eq, const char *var) {
     return solve_cubic(m, &cubic, vi);
   }
   if (deg > 3) {
-    cst_buf_printf(&b, "degree %d in %s: no closed form in this kernel "
-                       "(it solves degree 1-2 exactly and degree 3 only when "
-                       "it factors over the rationals). Not attempted.",
-                   deg, v);
+    /* A biquadratic is a quadratic in disguise: x^4 - 5x^2 + 4 = 0 is
+     * y^2 - 5y + 4 = 0 with y = x^2, and the existing exact solver already
+     * handles that. Refusing it as "degree 4" was a false limit — the worst
+     * kind, because a correct refusal and an unnecessary one look the same to
+     * whatever is reading the answer. */
+    const char *why = NULL;
+    char *bq = solve_biquadratic(m, f, vi, v, &why);
+    if (bq)
+      return bq;
+    if (why)
+      cst_buf_printf(&b, "degree %d in %s: %s. The kernel solves degree 1-2 "
+                         "exactly, degree 3 when it factors over the "
+                         "rationals, and degree 4 when only even powers "
+                         "appear and the substituted quadratic has rational "
+                         "roots. Not attempted.",
+                     deg, v, why);
+    else
+      cst_buf_printf(&b, "degree %d in %s: no closed form in this kernel "
+                         "(it solves degree 1-2 exactly, degree 3 when it "
+                         "factors over the rationals, and degree 4 when only "
+                         "even powers appear). Not attempted.",
+                     deg, v);
     return cst_buf_steal(&b);
   }
   if (deg <= 0) {
@@ -3403,8 +3876,10 @@ char *cst_math_solve_text(cst_math_t *m, const char *eq, const char *var) {
     return cst_buf_steal(&b);
   }
   if (rat_neg(disc)) {
+    char dt[64];
+    rat_text(disc, dt, sizeof dt);
     cst_buf_printf(&b, "no real solution: the discriminant %s is negative",
-                   (rat_text(disc, (char[64]){0}, 64), "b^2-4ac"));
+                   dt);
     return cst_buf_steal(&b);
   }
   i128 sn = 0, sd = 0;
@@ -3456,10 +3931,12 @@ char *cst_math_solve_text(cst_math_t *m, const char *eq, const char *var) {
   rat_text(bq, bs, sizeof bs);
   rat_text(four_ac, acs, sizeof acs);
   rat_text(disc, ds, sizeof ds);
+  char tas[96];
+  rat_text(two_a, tas, sizeof tas);
   cst_buf_printf(&b,
                  "%s = (-(%s) ± sqrt(%s)) / (%s)   [b^2-4ac = %s, not a "
                  "perfect square]\n",
-                 v, bs, ds, (rat_text(two_a, (char[96]){0}, 96), "2a"), ds);
+                 v, bs, ds, tas, ds);
   long double dd = sqrtl(rat_ld(disc));
   long double lb = rat_ld(bq), la = rat_ld(a);
   if (la != 0) {

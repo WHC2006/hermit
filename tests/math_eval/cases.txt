@@ -95,7 +95,13 @@ diff-008 | diff | x*exp(x) | x*exp(x) + exp(x)
 diff-009 | diff | sin(x)^2 + cos(x)^2 | 0
 diff-010 | diff | (x^2+3*x+1)^2 | 4*x^3 + 18*x^2 + 22*x + 6
 diff-011 | diff | y^2 | 0
+# A radical is x^(1/2) internally, so the derivative lands on one fraction
+# instead of a nested one. d/dx x^(-1/2) = -1/(2*x^(3/2)); before the exponent
+# was rational this came back as -1/(2*sqrt(x))/sqrt(x)^2.
 diff-012 | diff | sqrt(x) | 1/(2*sqrt(x))
+diff-012b | diff | x^(-1/2) | -1/(2*sqrt(x)^3)
+diff-012c | diff | 1/sqrt(x) | -1/(2*sqrt(x)^3)
+diff-012d | diff | x^(1/2) | 1/(2*sqrt(x))
 diff-013 | diff | tan(x) | tan(x)^2 + 1
 diff-014 | diff | abs(x) | !not implemented
 diff-015 | diff | 1/x | -1/x^2
@@ -213,12 +219,61 @@ int-008 | integrate | exp(x) | exp(x)
 int-009 | integrate | ln(x) | x*ln(x) - x
 int-010 | integrate | 1/(x+1) | ln(x + 1)
 int-011 | integrate | 5 | 5*x
-# product of two x-dependent factors needs parts: refused, not guessed
-int-012 | integrate | x*exp(x) | !integration by parts
+# a product of two x-dependent factors is handled by one round of parts
+# (see the bp-* group below); sin(x)*cos(x) is a substitution and stays out
+int-012 | integrate | x*exp(x) | x*exp(x) - exp(x)
 int-013 | integrate | sin(x)*cos(x) | !integration by parts
 # compound argument needs substitution: refused
 int-014 | integrate | sin(2*x) | !substitution
 int-015 | integrate | exp(x^2) | !substitution
+
+# ---------- integration by parts, one round ----------
+# LIATE picks u; the remaining integral must be a table entry, because the
+# recursion is allowed exactly once. These five are the shapes a single round
+# covers, and each is verified by differentiating back.
+bp-001 | integrate | x*exp(x) | x*exp(x) - exp(x)
+bp-002 | integrate | x*sin(x) | -x*cos(x) + sin(x)
+bp-003 | integrate | x*cos(x) | x*sin(x) + cos(x)
+# u = ln(x) (logarithmic outranks algebraic), dv = x dx
+bp-004 | integrate | x*ln(x) | 1/2*x^2*ln(x) - 1/4*x^2
+bp-005 | integrate | x^2*ln(x) | 1/3*x^3*ln(x) - 1/9*x^3
+# What one round cannot do is refused by name, not attempted twice:
+#   x^2*e^x needs two rounds
+bp-006 | integrate | x^2*exp(x) | !integration by parts
+#   e^x*sin(x) needs the two-round trick where the integral reappears
+bp-007 | integrate | exp(x)*sin(x) | !integration by parts
+#   sin(x)*cos(x) is a substitution, not a part-by-parts candidate
+bp-008 | integrate | sin(x)*cos(x) | !integration by parts
+#   x*atan(x) reduces to a rational function the second round cannot reach
+bp-009 | integrate | x*atan(x) | !integration by parts
+
+# ---------- partial fractions: the integrand never hides a pole ----------
+# The headline case: 1/(x^2+1) is the table entry every derivation wants and
+# no substitution or part-by-parts rule produces.
+pf-001 | integrate | 1/(x^2+1) | atan(x)
+# Distinct rational poles give logs; the poles are published as a domain
+# restriction rather than dropped, because the answer no longer shows them.
+pf-002 | integrate | 1/(x^2-1) | -1/2*ln(x + 1) + 1/2*ln(x - 1) @@ x != 1; x != -1
+pf-003 | integrate | 1/(x-1) | ln(x - 1) @@ x != 1
+# The x in the numerator is the derivative of the quadratic: pure log, no atan.
+pf-005 | integrate | x/(x^2+1) | 1/2*ln(x^2 + 1)
+pf-006 | integrate | x/(x^2-1) | 1/2*ln(x + 1) + 1/2*ln(x - 1) @@ x != 1; x != -1
+# a^2 = 4 is not 1, so the arctan comes out scaled: (1/a) atan(x/a).
+pf-007 | integrate | 1/(x^2+4) | 1/2*atan(1/2*x)
+# Both a linear and a quadratic piece in one integrand.
+pf-008 | integrate | (2*x+3)/(x^2+1) | 3*atan(x) + ln(x^2 + 1)
+# deg(num) >= deg(den): the polynomial part is divided out first.
+pf-009 | integrate | (x^2+1)/(x^2-1) | x - ln(x + 1) + ln(x - 1) @@ x != 1; x != -1
+pf-010 | integrate | x^2/(x^2+1) | x - atan(x)
+# Refusals name the shape, never approximate it:
+#   a repeated factor needs a different decomposition
+pf-011 | integrate | 1/(x-1)^2 | !repeated linear factor
+#   an irrational pole is not turned into an invented log
+pf-012 | integrate | 1/(x^2-2) | !irrational
+#   sqrt(3)/2 appears in the arctan argument: refused by name
+pf-013 | integrate | 1/(x^2+x+1) | !irrational
+#   a quartic that does not split into linears and one quadratic
+pf-014 | integrate | 1/(x^4+x+1) | !does not factor it
 
 # ---------- cubic: exact only when it fully factors ----------
 cubic-001 | solve | x^3 - 6*x^2 + 11*x - 6 = 0 | x = 1 or 2 or 3
@@ -228,17 +283,67 @@ cubic-003 | solve | x^3 = 0 | x = 0
 # always returns explanatory text (a refusal is information, not an error), so
 # these assert on the reason rather than on a NULL return.
 cubic-004 | solve | x^3 - 2*x + 1 = 0 | not a perfect square
-# no rational root at all: needs Cardano
-cubic-005 | solve | x^3 + x + 1 = 0 | Cardano
-cubic-006 | solve | x^4 - 5*x^2 + 4 = 0 | degree 4
+# No rational root, D = 31/108 is positive: Cardano applies but its radicands
+# are irrational, so the answer would be a nested radical. Refused by name —
+# this case used to assert only "Cardano", which was the excuse, not a result.
+cubic-005 | solve | x^3 + x + 1 = 0 | nested radical
+# Three real roots, D < 0: casus irreducibilis. Every radical form needs the
+# complex cube roots of unity, so this is refused rather than approximated.
+cubic-006 | solve | x^3 - 3*x + 1 = 0 | casus irreducibilis
+# D > 0 and D is a rational square: the one shape Cardano can answer exactly.
+# u^3 = 4, v^3 = 2, so x = 4^(1/3) + 2^(1/3); verified by exact identities.
+cubic-008 | solve | x^3 - 6*x - 6 = 0 | x = 2^(1/3) + 4^(1/3)
+cubic-009 | solve | x^3 - 6*x - 6 = 0 | Cardano
+cubic-010 | solve | x^3 - 6*x - 6 = 0 | u^3 + v^3 = -q and (u*v)^3 = -p^3/27
+# p = 0: one of u, v vanishes, and a zero radicand is a zero term, not
+# `0^(1/3)` printed beside the answer.
+cubic-011 | solve | x^3 - 2 = 0 | x = 2^(1/3)
+cubic-012 | solve | x^3 + 2 = 0 | x = -2^(1/3)
+# A negative radicand pulls its sign out of the cube root: cbrt is real, but
+# the evaluator refuses a negative base with a fractional exponent.
+cubic-013 | solve | x^3 + 6*x + 2 = 0 | x = 2^(1/3) - 4^(1/3)
+# The same equation written with a rescaled leading coefficient. Roots do not
+# depend on a non-zero scalar multiple, so this must not be a different answer:
+# before monic normalisation it was refused as "search space too large".
+cubic-014 | solve | 1000000*x^3 - 6000000*x - 6000000 = 0 | x = 2^(1/3) + 4^(1/3)
+cubic-015 | solve | 4*x^3 - 6*x - 6 = 0 | nested radical
 # a negative discriminant leaves only the real roots found: a real answer
 cubic-007 | solve | x^3 - 1 = 0 | no further real root
+
+# ---------- biquadratic: degree 4, quadratic in y = x^2 ----------
+# Four rational roots, every one checked by substituting back.
+bq-001 | solve | x^4 - 5*x^2 + 4 = 0 | x = -2 or -1 or 1 or 2
+bq-002 | solve | x^4 - 5*x^2 + 4 = 0 | biquadratic
+bq-003 | solve | 9*x^4 - 10*x^2 + 1 = 0 | x = -1 or -1/3 or 1/3 or 1
+# A negative y root is an empty branch, not grounds for refusing the other:
+# this used to be a flat "degree 4" refusal with x = +/-2 sitting right there.
+bq-004 | solve | x^4 = 16 | x = -2 or 2
+bq-005 | solve | x^4 = 16 | no real x satisfies
+bq-006 | solve | x^4 - 1 = 0 | x = -1 or 1
+# A zero root is a real root, and the other branch is still empty.
+bq-007 | solve | x^4 + x^2 = 0 | x = 0
+# No real root at all is an answer, not a refusal.
+bq-008 | solve | x^4 + 5*x^2 + 4 = 0 | no real solution
+bq-009 | solve | x^4 + 2*x^2 + 1 = 0 | no real solution
+# A non-square y root stays an exact surd: sqrt(3) is an answer, 1.732 is not.
+bq-010 | solve | x^4 - 5*x^2 + 6 = 0 | x = -sqrt(3) or -sqrt(2) or sqrt(2) or sqrt(3)
+bq-011 | solve | x^4 - 2*x^2 - 3 = 0 | x = -sqrt(3) or sqrt(3)
+# An irrational y would need nested radicals: refused, and said so by name.
+bq-012 | solve | x^4 - x^2 - 1 = 0 | nested radicals
+# Only even powers, but the equation in y is cubic: not a biquadratic.
+bq-013 | solve | x^6 - x^3 + 2 = 0 | degree 6
+# An odd power survives: the substitution must not be applied at all.
+bq-014 | solve | x^4 - 5*x + 4 = 0 | degree 4
 
 # ---------- latex: the presentation copy of the same tree ----------
 # Exact string match: KaTeX renders a well-formed input or a red error, so
 # "roughly right" LaTeX is a failure, not a near miss.
 latex-001 | latex | (x+1)^2 | x^{2} + 2x + 1
 latex-002 | latex | 1/3*x^2 | \frac{1}{3}x^{2}
+# A rational number as a power base travels with parentheses in both printers:
+# `27/8^(1/3)` is 27/(8^(1/3)) and parses back to a different expression.
+pow-001 | simplify | (27/8)^(1/3) | (27/8)^(1/3)
+latex-015 | latex | (27/8)^(1/3) | \left(\frac{27}{8}\right)^{\frac{1}{3}}
 latex-003 | latex | 1/(x+1) | \frac{1}{x + 1}
 latex-004 | latex | sqrt(x) | \sqrt{x}
 # abs(x) gives "\left|x\right|", which this file cannot carry: '|' is its

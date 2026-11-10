@@ -34,6 +34,13 @@ static int integrates_back(cst_math_t *m, node *F, node *f, int var) {
   return same;
 }
 
+/* Forward: the polynomial part of a rational function is integrated by the
+ * general path, which is defined further down. */
+static node *integ_node(cst_math_t *m, node *n, int var, int depth, int parts);
+static node *integrate_rational(cst_math_t *m, node *n, int var, int parts);
+static node *integrate_by_parts(cst_math_t *m, node *n, int var, int depth,
+                                int parts);
+
 /* Power rule: x^n -> x^(n+1)/(n+1), and 1/x -> ln|x|... which we report as
  * ln(x) plus a stated domain caveat, because this kernel has no abs atom. */
 static node *integrate_power(cst_math_t *m, node *base, int exp, int var) {
@@ -53,7 +60,8 @@ static node *integrate_power(cst_math_t *m, node *base, int exp, int var) {
 }
 
 /* Antiderivative of n; NULL with m->err naming the shape when not possible. */
-static node *integ_node(cst_math_t *m, node *n, int var, int depth) {
+static node *integ_node(cst_math_t *m, node *n, int var, int depth,
+                        int parts) {
   if (depth > MAX_DEPTH) {
     snprintf(m->err, sizeof m->err, "expression nested too deeply");
     return NULL;
@@ -66,14 +74,14 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth) {
       return bin_node(m, N_MUL, n, var_node(m, var));
     return integrate_power(m, n, 1, var);
   case N_ADD: {
-    node *a = integ_node(m, n->a, var, depth + 1);
-    node *b = integ_node(m, n->b, var, depth + 1);
+    node *a = integ_node(m, n->a, var, depth + 1, parts);
+    node *b = integ_node(m, n->b, var, depth + 1, parts);
     if (!a || !b)
       return NULL;
     return bin_node(m, N_ADD, a, b);
   }
   case N_NEG: {
-    node *a = integ_node(m, n->a, var, depth + 1);
+    node *a = integ_node(m, n->a, var, depth + 1, parts);
     return a ? un_node(m, N_NEG, a) : NULL;
   }
   case N_MUL: {
@@ -90,12 +98,41 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth) {
       depends_b = seen[var];
     }
     if (!depends_a && depends_b) {
-      node *b = integ_node(m, n->b, var, depth + 1);
+      node *b = integ_node(m, n->b, var, depth + 1, parts);
       return b ? bin_node(m, N_MUL, n->a, b) : NULL;
     }
     if (depends_a && !depends_b) {
-      node *a = integ_node(m, n->a, var, depth + 1);
+      node *a = integ_node(m, n->a, var, depth + 1, parts);
       return a ? bin_node(m, N_MUL, n->b, a) : NULL;
+    }
+    /* Both sides depend on the variable: try the rational-function path first.
+     * (x^3+x)/(x^2+1) and 1/2*x^2/(x^2+1) are products in the tree but single
+     * fractions algebraically, and by parts cannot see that: it would look at
+     * two factors that both depend on x and re-enter its own (spent) budget.
+     * The divmod in integrate_rational is the operation that actually makes
+     * the split, so it goes first. */
+    {
+      char saved2[256];
+      snprintf(saved2, sizeof saved2, "%s", m->err);
+      m->err[0] = 0;
+      node *rat = integrate_rational(m, n, var, parts);
+      if (rat)
+        return rat;
+      snprintf(m->err, sizeof m->err, "%s", saved2);
+    }
+    /* Both sides depend on the variable: one round of by parts, under the
+     * guards documented above. */
+    {
+      char saved[256];
+      snprintf(saved, sizeof saved, "%s", m->err);
+      m->err[0] = 0;
+      node *bp = integrate_by_parts(m, n, var, depth, parts);
+      if (bp)
+        return bp;
+      /* Keep a reason the guards gave, if they gave one. */
+      if (m->err[0])
+        return NULL;
+      snprintf(m->err, sizeof m->err, "%s", saved);
     }
     {
       char vn[64];
@@ -117,13 +154,13 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth) {
       depends_b = seen[var];
     }
     if (!depends_b) {
-      node *a = integ_node(m, n->a, var, depth + 1);
+      node *a = integ_node(m, n->a, var, depth + 1, parts);
       return a ? bin_node(m, N_DIV, a, n->b) : NULL;
     }
     /* cancel first: (x^2-1)/(x-1) integrates as x+1 */
     node *c = cancel_common_factor(m, n, var);
     if (c) {
-      node *r = integ_node(m, c, var, depth + 1);
+      node *r = integ_node(m, c, var, depth + 1, parts);
       if (r)
         return r;
     }
@@ -134,14 +171,37 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth) {
       rat_t k, scale;
       if (rat_div(num.c[0], den.c[1], &k) == 0) {
         scale = k;
+        /* The log is only valid off the pole, and the answer no longer shows
+         * the denominator: publish it the way cancellation does. */
+        rat_t pole;
+        if (rat_div(den.c[0], den.c[1], &pole) == 0) {
+          pole.n = -pole.n;
+          char pt[96], cond[MAX_NAME + 80];
+          rat_text(pole, pt, sizeof pt);
+          snprintf(cond, sizeof cond, "%s != %s", m->vars[var], pt);
+          cond_note(m, cond);
+        }
         node *ln = func_node(m, F_LN, up_to_node(m, &den, var));
         return bin_node(m, N_MUL, num_node(m, scale), ln);
       }
     }
+    /* Partial fractions: a proper rational function whose denominator splits
+     * into distinct rational linear factors and an irrational-less quadratic.
+     * Whatever it cannot split it refuses by name, so that message is kept:
+     * overwriting it with the generic one below would hide the one fact the
+     * reader needs (which shape was out of reach). */
+    char why[256];
+    snprintf(why, sizeof why, "%s", m->err);
+    node *pf = integrate_rational(m, n, var, parts);
+    if (pf)
+      return pf;
+    if (m->err[0])
+      return NULL; /* a specific refusal is more useful than the generic one */
     snprintf(m->err, sizeof m->err,
              "integration of a general rational function is not implemented "
              "(it needs partial fractions); this kernel handles polynomials, "
              "1/x, k/(a*x+b) and table entries only");
+    (void)why;
     return NULL;
   }
   case N_MOD: {
@@ -255,7 +315,7 @@ char *cst_math_integrate_text(cst_math_t *m, const char *expr, const char *var) 
   int vi = resolve_var(m, v);
   if (vi < 0)
     return NULL;
-  node *F = integ_node(m, n, vi, 0);
+  node *F = integ_node(m, n, vi, 0, 0);
   if (!F) {
     if (!m->err[0])
       snprintf(m->err, sizeof m->err, "integration is not implemented here");
@@ -393,9 +453,925 @@ static int up_rational_roots(cst_math_t *m, const upoly_t *p, rat_t *out,
   return n;
 }
 
+/* ---------- integration by parts, one round ----------
+ *
+ * ∫u dv = uv - ∫v du, with u chosen by LIATE and the recursion allowed
+ * exactly once (parts == 0 on entry, the re-entrant call gets parts == 1 and
+ * may not use this path again). The bound is deliberate:
+ *
+ *  - x*e^x, x*sin(x), x*cos(x), x*ln(x), x*atan(x) all finish in one round;
+ *    the inner integral is a table entry.
+ *  - x^2*e^x would need two rounds. Refusing it is better than a depth limit
+ *    that turns into a silent truncation: the requested answer and a partial
+ *    answer look identical in a derivation.
+ *  - e^x*sin(x) needs the two-round trick where the integral reappears and is
+ *    solved by moving it across. Not done here, and said so by name.
+ *
+ * Two guards keep it from being a way to loop:
+ *
+ *  1. dv must already be integrable on its own, checked by calling the
+ *     ordinary path before committing. If it is not, nothing is attempted.
+ *  2. The remaining integral must be *simpler* than the original: its
+ *     expression tree must be strictly smaller. Without this, a bad u/dv
+ *     choice re-enters with an equal-or-bigger tree and the depth counter
+ *     becomes the only thing ending the loop — which is how a CAS ends up
+ *     printing a refusal instead of the answer it almost had.
+ */
+
+/* LIATE rank: lower is a better u. Logarithmic beats inverse trig beats
+ * algebraic beats trig beats exponential, and a constant is only picked when
+ * there is nothing else. */
+static int liate_rank(const node *n) {
+  if (!n)
+    return 9;
+  switch (n->kind) {
+  case N_FUNC:
+    switch (n->fn) {
+    case F_LN:
+      return 0; /* L */
+    case F_ASIN:
+    case F_ACOS:
+    case F_ATAN:
+      return 1; /* I */
+    case F_SIN:
+    case F_COS:
+    case F_TAN:
+      return 3; /* T */
+    case F_EXP:
+      return 4; /* E */
+    default:
+      return 2; /* sqrt and anything else: algebraic-ish */
+    }
+  case N_VAR:
+  case N_POW:
+    return 2; /* A */
+  case N_MUL:
+  case N_DIV:
+    return 2;
+  case N_NUM:
+    return 8; /* a constant makes a poor u, a fine dv */
+  default:
+    return 2;
+  }
+}
+
+/* ∫ by parts, one round. Returns NULL without touching m->err when this path
+ * does not apply, so the caller can report the product refusal instead. */
+static node *integrate_by_parts(cst_math_t *m, node *n, int var, int depth,
+                                int parts) {
+  if (parts > 0)
+    return NULL; /* the one-round budget is spent */
+  node *u = NULL, *dv = NULL;
+  /* Try the two assignments in LIATE order. The split is asymmetric on
+   * purpose: only a product's own operands are considered, never a deeper
+   * regrouping, because regrouping is where the tree can grow. */
+  if (liate_rank(n->a) <= liate_rank(n->b)) {
+    u = n->a;
+    dv = n->b;
+  } else {
+    u = n->b;
+    dv = n->a;
+  }
+  /* Guard 1: dv must integrate on its own before anything is committed. */
+  char saved[256];
+  snprintf(saved, sizeof saved, "%s", m->err);
+  m->err[0] = 0;
+  node *v = integ_node(m, dv, var, depth + 1, parts + 1);
+  if (!v) {
+    snprintf(m->err, sizeof m->err, "%s", saved);
+    return NULL;
+  }
+  node *du = diff_node(m, u, var, 0);
+  if (!du) {
+    snprintf(m->err, sizeof m->err, "%s", saved);
+    return NULL;
+  }
+  /* du == 0 means u was a constant in var: the constant-factor path in the
+   * caller should have taken it, so this is not a parts problem. */
+  node *zero = int_node(m, 0);
+  char *dut = canon_text(m, du);
+  char *zt = zero ? canon_text(m, zero) : NULL;
+  int du_zero = dut && zt && strcmp(dut, zt) == 0;
+  free(dut);
+  free(zt);
+  if (du_zero) {
+    snprintf(m->err, sizeof m->err, "%s", saved);
+    return NULL;
+  }
+  /* No size comparison here. Termination is already guaranteed by the parts
+   * budget (a re-entrant call cannot use this path again) and by the depth
+   * cap, and a tree-size test would be a *wrong* proxy: x*atan(x) reduces to
+   * x^2/(2(1+x^2)), which is bigger but integrates through partial fractions.
+   * Rejecting it on size refused an answer the kernel could actually produce. */
+  /* No reshaping of the remainder. Two attempts at it (canon_best_in, then
+   * up_rational) both made things worse: canon_best_in prefers the shorter
+   * spelling and picks the product form, and up_rational rejects a product
+   * that nests a division. The plain canonical form is what the integrator
+   * reads, and a product of two variable-dependent factors simply is not
+   * handled in the second round — that is a stated limit, not a bug to paper
+   * over with a rewrite whose preconditions are not checked. */
+  node *rest = bin_node(m, N_MUL, v, du);
+  if (!rest) {
+    snprintf(m->err, sizeof m->err, "%s", saved);
+    return NULL;
+  }
+  node *restC = canon_node(m, rest);
+  if (restC)
+    rest = restC;
+  node *restF = integ_node(m, rest, var, depth + 1, parts + 1);
+  if (!restF) {
+    if (!m->err[0])
+      snprintf(m->err, sizeof m->err,
+               "by parts reduced the integrand to a form this kernel cannot "
+               "integrate: not attempted further");
+    return NULL;
+  }
+  m->err[0] = 0;
+  node *uv = bin_node(m, N_MUL, u, v);
+  if (!uv)
+    return NULL;
+  return bin_node(m, N_ADD, uv, un_node(m, N_NEG, restF));
+}
+
+/* ---------- partial fractions ----------
+ *
+ * A proper rational function whose denominator splits into distinct rational
+ * linear factors and irreducible quadratics integrates term by term:
+ *
+ *     A/(x-r)        ->  A ln(x - r)
+ *     (Bx+C)/(x^2+a^2) ->  ... ->  arctan(x/a)
+ *
+ * Three boundaries are held deliberately:
+ *
+ * 1. Degrees above 2 in the denominator are factored only as far as the
+ *    rational-root search and the quadratic formula take them. A quartic that
+ *    does not split that way (x^4 + x + 1) is REFUSED by name, never
+ *    approximated: a made-up factor would produce an antiderivative that
+ *    differentiates back to something else, and the acceptance test would
+ *    catch it only after the work was done.
+ * 2. Repeated factors are refused. 1/(x-1)^2 needs an A/(x-1) + B/(x-1)^2
+ *    split, and the log-only handler below would give the wrong answer for
+ *    the second one — so it says so instead.
+ * 3. Complex (irrational or negative-discriminant-without-rational-part)
+ *    quadratics go to a stated refusal, not to an invented arctan.
+ */
+
+/* Evaluate a polynomial at a rational point, exactly. */
+static int up_eval_at(cst_math_t *m, const upoly_t *p, rat_t x, rat_t *out) {
+  rat_t acc = rat_i(0);
+  for (int i = p->deg; i >= 0; i--) {
+    rat_t t;
+    if (rat_mul(acc, x, &t) != 0 || rat_add(t, p->c[i], &acc) != 0) {
+      snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+      return -1;
+    }
+  }
+  (void)m;
+  *out = acc;
+  return 0;
+}
+
+/* Divide out one linear factor (x - r) and return the quotient. */
+static int up_deflate_linear(cst_math_t *m, const upoly_t *p, rat_t r,
+                             upoly_t *q) {
+  upoly_t f;
+  up_init(&f);
+  rat_t neg = r;
+  neg.n = -neg.n;
+  f.c[0] = neg;
+  f.c[1] = rat_i(1);
+  f.deg = 1;
+  upoly_t rem;
+  if (up_divmod(m, p, &f, q, &rem) != 0)
+    return -1;
+  if (rem.deg >= 0 && !rat_zero(rem.c[0]))
+    return -1; /* r was not a root after all */
+  return 0;
+}
+
+/* A term of the decomposition, already in integrable shape. */
+typedef struct {
+  rat_t coef;  /* the A in A/(x - r) or A/(x^2 + s), or the B when lin */
+  rat_t root;  /* the pole, when lin */
+  rat_t s;     /* x^2 + s, when !lin  (s > 0, so p^2 - 4q < 0 with p == 0) */
+  rat_t shift; /* (x + shift)^2 + s, when the quadratic was not centred */
+  int lin;
+} pf_term;
+
+#define MAX_PF_TERMS 16
+
+/* Split num/den into terms. Returns the number of terms, or -1 with m->err
+ * naming the shape it could not handle. Only proper fractions (deg num <
+ * deg den) are accepted; the caller divides out the polynomial part first. */
+static int partial_fractions(cst_math_t *m, const upoly_t *num,
+                             const upoly_t *den, int var, pf_term *out,
+                             int max, rat_t *rest) {
+  (void)num; /* the residues are solved later, from the whole denominator */
+  upoly_t cur = *den;
+  int n = 0;
+  /* Peel linear factors while the rational-root search finds them. */
+  while (cur.deg > 0) {
+    rat_t roots[MAX_RATIONAL_ROOTS];
+    int nr = up_rational_roots(m, &cur, roots, MAX_RATIONAL_ROOTS);
+    if (nr < 0) {
+      snprintf(m->err, sizeof m->err,
+               "the denominator is degree %d and its rational roots could not "
+               "be enumerated, so it cannot be split into partial fractions "
+               "here (no approximation is attempted)", cur.deg);
+      return -1;
+    }
+    if (nr == 0)
+      break; /* no more linear factors over the rationals */
+    rat_t r = roots[0];
+    /* The factor must actually divide; up_rational_roots already checked, but
+     * a non-monic leading coefficient can still leave a remainder. */
+    upoly_t q;
+    if (up_deflate_linear(m, &cur, r, &q) != 0)
+      break;
+    /* Repeated factor: (x-r) divides q too. Refuse by name rather than emit a
+     * log that is wrong for the repeated part. */
+    rat_t at;
+    if (up_eval_at(m, &q, r, &at) == 0 && rat_zero(at)) {
+      char rt[64];
+      rat_text(r, rt, sizeof rt);
+      snprintf(m->err, sizeof m->err,
+               "repeated linear factor (x - %s)^k: repeated factors need a "
+               "different decomposition and this kernel does not do it",
+               rt);
+      return -1;
+    }
+    if (n >= max) {
+      snprintf(m->err, sizeof m->err,
+               "the denominator splits into more than %d partial fractions",
+               max);
+      return -1;
+    }
+    out[n].lin = 1;
+    out[n].root = r;
+    n++;
+    cur = q;
+  }
+  /* What is left is either a constant (all factors found) or a quadratic that
+   * the rational search cannot touch. */
+  if (cur.deg == 2) {
+    rat_t a = cur.c[2], b = cur.c[1], c = cur.c[0];
+    rat_t disc, four_ac, b2;
+    if (rat_mul(b, b, &b2) != 0 || rat_mul(a, c, &four_ac) != 0 ||
+        rat_mul(four_ac, rat_i(4), &four_ac) != 0 ||
+        rat_sub(b2, four_ac, &disc) != 0) {
+      snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+      return -1;
+    }
+    if (!rat_neg(disc)) {
+      snprintf(m->err, sizeof m->err,
+               "the remaining quadratic has a non-negative discriminant but "
+               "no rational root, so its roots are irrational: this kernel "
+               "will not invent the surd form here");
+      return -1;
+    }
+    /* (b/(2a)) is the centre; complete the square exactly when it is nice and
+     * refuse otherwise, because arctan of a shifted argument is fine but a
+     * irrational shift is not something to guess. */
+    rat_t two_a, shift, s, t;
+    if (rat_mul(rat_i(2), a, &two_a) != 0 || rat_div(b, two_a, &shift) != 0 ||
+        rat_mul(shift, shift, &t) != 0 || rat_div(c, a, &s) != 0 ||
+        rat_sub(s, t, &s) != 0) {
+      snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+      return -1;
+    }
+    if (rat_neg(s)) {
+      snprintf(m->err, sizeof m->err,
+               "internal: completed square came out negative for a quadratic "
+               "with a negative discriminant");
+      return -1;
+    }
+    if (n >= max) {
+      snprintf(m->err, sizeof m->err, "too many partial-fraction terms");
+      return -1;
+    }
+    out[n].lin = 0;
+    out[n].s = s;
+    out[n].shift = shift;
+    n++;
+    cur.deg = 0;
+    cur.c[0] = rat_i(1);
+  }
+  if (cur.deg > 0) {
+    snprintf(m->err, sizeof m->err,
+             "the denominator is degree %d after removing every rational "
+             "linear factor, and what remains is not a quadratic: this kernel "
+             "does not factor it (x^4 + x + 1 has no decomposition here)",
+             cur.deg);
+    return -1;
+  }
+  *rest = cur.c[0]; /* the constant the factors were scaled by */
+  (void)var;
+  return n;
+}
+
+/* ---- the small polynomial algebra the residue solve needs ---- */
+
+static int up_add2(cst_math_t *m, const upoly_t *a, const upoly_t *b,
+                   upoly_t *out) {
+  up_init(out);
+  int d = a->deg > b->deg ? a->deg : b->deg;
+  for (int i = 0; i <= d; i++) {
+    rat_t x = i <= a->deg ? a->c[i] : rat_i(0);
+    rat_t y = i <= b->deg ? b->c[i] : rat_i(0);
+    if (rat_add(x, y, &out->c[i]) != 0) {
+      snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+      return -1;
+    }
+  }
+  out->deg = d;
+  up_trim(out);
+  return 0;
+}
+
+static int up_scale(cst_math_t *m, const upoly_t *a, rat_t k, upoly_t *out) {
+  up_init(out);
+  for (int i = 0; i <= a->deg; i++)
+    if (rat_mul(a->c[i], k, &out->c[i]) != 0) {
+      snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+      return -1;
+    }
+  out->deg = a->deg;
+  up_trim(out);
+  return 0;
+}
+
+static void up_deriv(const upoly_t *a, upoly_t *out) {
+  up_init(out);
+  for (int i = 1; i <= a->deg; i++) {
+    rat_t t;
+    rat_norm(&t, (i128)i, 1);
+    rat_mul(a->c[i], t, &out->c[i - 1]);
+  }
+  out->deg = a->deg - 1;
+  up_trim(out);
+}
+
+/* Exact residue solve.
+ *
+ * With den = k * L(x) * Q(x) (L the linear factors, Q the irreducible
+ * quadratic, either possibly absent) and a proper numerator num:
+ *
+ *     num/den = sum_i A_i/(x - r_i) + (B x + C)/Q(x)
+ *
+ * Evaluating the cleared equation at x = r_i gives the cover-up rule
+ * A_i = num(r_i)/den'(r_i), which is exact and needs no linear system. The
+ * quadratic part is then whatever is left over, obtained by exact polynomial
+ * division rather than by fitting coefficients. */
+static int pf_residues(cst_math_t *m, const upoly_t *num, const upoly_t *den,
+                       pf_term *t, int nt, int var, rat_t rest) {
+  upoly_t dp;
+  up_deriv(den, &dp);
+  int nq = -1;
+  for (int i = 0; i < nt; i++)
+    if (!t[i].lin)
+      nq = i;
+  /* The product of every linear factor, for the leftover division. */
+  upoly_t L;
+  up_init(&L);
+  L.c[0] = rat_i(1);
+  L.deg = 0;
+  for (int i = 0; i < nt; i++) {
+    if (!t[i].lin)
+      continue;
+    upoly_t f, r;
+    up_init(&f);
+    rat_t neg = t[i].root;
+    neg.n = -neg.n;
+    f.c[0] = neg;
+    f.c[1] = rat_i(1);
+    f.deg = 1;
+    if (up_mul(m, &L, &f, &r) != 0)
+      return -1;
+    L = r;
+  }
+  /* Accumulate sum_i A_i * L/(x - r_i) as one polynomial. */
+  upoly_t S;
+  up_init(&S);
+  S.c[0] = rat_i(0);
+  S.deg = -1;
+  for (int i = 0; i < nt; i++) {
+    if (!t[i].lin)
+      continue;
+    rat_t nr, dr, ai;
+    if (up_eval_at(m, num, t[i].root, &nr) != 0 ||
+        up_eval_at(m, &dp, t[i].root, &dr) != 0)
+      return -1;
+    if (rat_zero(dr)) {
+      snprintf(m->err, sizeof m->err,
+               "a pole of the denominator has a vanishing derivative: "
+               "repeated factors are not handled");
+      return -1;
+    }
+    if (rat_div(nr, dr, &ai) != 0) {
+      snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+      return -1;
+    }
+    t[i].coef = ai;
+    /* L/(x - r_i): divide L by that factor exactly. */
+    upoly_t f, q, rem;
+    up_init(&f);
+    rat_t neg = t[i].root;
+    neg.n = -neg.n;
+    f.c[0] = neg;
+    f.c[1] = rat_i(1);
+    f.deg = 1;
+    if (up_divmod(m, &L, &f, &q, &rem) != 0)
+      return -1;
+    upoly_t part;
+    if (up_scale(m, &q, ai, &part) != 0)
+      return -1;
+    upoly_t sum;
+    if (up_add2(m, &S, &part, &sum) != 0)
+      return -1;
+    S = sum;
+  }
+  if (nq < 0)
+    return 0; /* every factor was linear: the residues are the whole answer */
+  /* den = k*L*Q, so cleared: num = k*Q*S + k*L*(Bx+C).
+   * Hence k*L*(Bx+C) = num - k*Q*S, and dividing by k*L gives Bx+C. */
+  upoly_t qpoly;
+  up_init(&qpoly);
+  qpoly.c[0] = t[nq].s;
+  qpoly.c[2] = rat_i(1);
+  qpoly.deg = 2;
+  if (!rat_zero(t[nq].shift)) {
+    /* Q(x) = x^2 + 2*shift*x + (shift^2 + s): the completed square shifted. */
+    rat_t two;
+    rat_t s2, sq;
+    if (rat_mul(rat_i(2), t[nq].shift, &two) == 0)
+      qpoly.c[1] = two;
+    if (rat_mul(t[nq].shift, t[nq].shift, &sq) != 0 ||
+        rat_add(sq, t[nq].s, &s2) != 0) {
+      snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+      return -1;
+    }
+    qpoly.c[0] = s2;
+  }
+  upoly_t kQ, kQS, first;
+  if (up_scale(m, &qpoly, rest, &kQ) != 0 ||
+      up_mul(m, &kQ, &S, &kQS) != 0 ||
+      up_sub_scaled(m, (upoly_t *)num, &kQS, rat_i(1), &first) != 0)
+    return -1;
+  upoly_t kL, quotient, rem2;
+  if (up_scale(m, &L, rest, &kL) != 0 ||
+      up_divmod(m, &first, &kL, &quotient, &rem2) != 0)
+    return -1;
+  if (rem2.deg >= 0) {
+    snprintf(m->err, sizeof m->err,
+             "internal: the quadratic part did not divide out exactly, so the "
+             "decomposition is not trusted and is refused");
+    return -1;
+  }
+  if (quotient.deg > 1) {
+    snprintf(m->err, sizeof m->err,
+             "internal: the leftover numerator for the quadratic is degree %d, "
+             "expected at most 1",
+             quotient.deg);
+    return -1;
+  }
+  rat_t bco = quotient.deg >= 1 ? quotient.c[1] : rat_i(0);
+  rat_t cco = quotient.deg >= 0 ? quotient.c[0] : rat_i(0);
+  t[nq].coef = bco;    /* B: the x coefficient of the numerator */
+  t[nq].root = cco;    /* reused field: C, the constant term */
+  (void)var;
+  return 0;
+}
+
+/* Integrate one partial-fraction term.
+ *
+ *   A/(x - r)       -> A ln(x - r)
+ *   (Bx + C)/Q(x)   -> (B/2) ln(Q) + (C - B*shift)/sqrt(s) * atan((x+shift)/sqrt(s))
+ *
+ * The log is written ln(...) without bars because this kernel has no abs atom;
+ * the pole itself is published through cst_math_conditions(), so the caller
+ * sees "x != r" rather than a silently narrowed domain.
+ *
+ * Only the centred-free cases are produced: Q is written (x+shift)^2 + s with
+ * s > 0, so atan's argument is (x+shift)/sqrt(s). When s is not a perfect
+ * square, sqrt(s) is irrational and the answer would need it — refused, not
+ * approximated. */
+static node *integrate_pf_term(cst_math_t *m, const pf_term *t, int var) {
+  node *x = var_node(m, var);
+  if (t->lin) {
+    if (rat_zero(t->coef))
+      return int_node(m, 0);
+    /* x - r: the factor is written the way a reader expects, so the log's
+     * argument is the pole's own factor and the "x != r" condition lines up
+     * with what is printed. */
+    node *arg = bin_node(m, N_ADD, x, num_node(m, (rat_t){-t->root.n, t->root.d}));
+    if (!arg)
+      return NULL;
+    node *ln = func_node(m, F_LN, arg);
+    if (!ln)
+      return NULL;
+    if (rat_one(t->coef))
+      return ln;
+    return bin_node(m, N_MUL, num_node(m, t->coef), ln);
+  }
+  /* quadratic: split Bx + C into (B/2)*2(x+shift) + (C - B*shift). */
+  rat_t half, bshift, residual;
+  if (rat_div(t->coef, rat_i(2), &half) != 0 ||
+      rat_mul(t->coef, t->shift, &bshift) != 0 ||
+      rat_sub(t->root, bshift, &residual) != 0) {
+    snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+    return NULL;
+  }
+  node *acc = NULL;
+  if (!rat_zero(half)) {
+    /* (B/2) ln((x+shift)^2 + s) */
+    node *shifted = bin_node(m, N_ADD, x, num_node(m, t->shift));
+    node *sq = shifted ? pow_node(m, shifted, 2) : NULL;
+    node *plus = sq ? bin_node(m, N_ADD, sq, num_node(m, t->s)) : NULL;
+    node *ln = plus ? func_node(m, F_LN, plus) : NULL;
+    if (!ln) {
+      snprintf(m->err, sizeof m->err, "could not build the log term");
+      return NULL;
+    }
+    acc = rat_one(half) ? ln : bin_node(m, N_MUL, num_node(m, half), ln);
+    if (!acc)
+      return NULL;
+  }
+  if (!rat_zero(residual)) {
+    /* (residual/sqrt(s)) atan((x+shift)/sqrt(s)) — needs sqrt(s) rational. */
+    i128 sn = 0, sd = 0;
+    if (t->s.n <= 0 || i128_sqrt(t->s.n, &sn) != 0 || sn * sn != t->s.n ||
+        i128_sqrt(t->s.d, &sd) != 0 || sd * sd != t->s.d) {
+      char st[64];
+      rat_text(t->s, st, sizeof st);
+      snprintf(m->err, sizeof m->err,
+               "the quadratic's completed square has s = %s, whose square "
+               "root is irrational: the arctan term would need it, and this "
+               "kernel will not approximate it",
+               st);
+      return NULL;
+    }
+    rat_t root_s, coef;
+    rat_norm(&root_s, sn, sd);
+    if (rat_div(residual, root_s, &coef) != 0) {
+      snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+      return NULL;
+    }
+    node *shifted = bin_node(m, N_ADD, x, num_node(m, t->shift));
+    node *arg = shifted && !rat_one(root_s)
+                    ? bin_node(m, N_DIV, shifted, num_node(m, root_s))
+                    : shifted;
+    node *at = arg ? func_node(m, F_ATAN, arg) : NULL;
+    if (!at) {
+      snprintf(m->err, sizeof m->err, "could not build the arctan term");
+      return NULL;
+    }
+    node *term = rat_one(coef) ? at : bin_node(m, N_MUL, num_node(m, coef), at);
+    if (!term)
+      return NULL;
+    acc = acc ? bin_node(m, N_ADD, acc, term) : term;
+  }
+  return acc ? acc : int_node(m, 0);
+}
+
+/* A rational function integrated through its partial fractions. Returns NULL
+ * and sets m->err when the denominator does not split, and also when the
+ * resulting antiderivative fails the differentiate-back check the caller
+ * applies. */
+static node *integrate_rational(cst_math_t *m, node *n, int var, int parts) {
+  upoly_t num, den;
+  if (up_rational(m, n, var, &num, &den, 0) != 0)
+    return NULL;
+  if (den.deg <= 0)
+    return NULL; /* not a denominator at all: nothing to split */
+  /* 1. Polynomial part: divmod, so only a proper fraction is decomposed. */
+  upoly_t poly, proper;
+  if (up_divmod(m, &num, &den, &poly, &proper) != 0)
+    return NULL;
+  node *acc = NULL;
+  if (poly.deg >= 0) {
+    node *pn = up_to_node(m, &poly, var);
+    if (!pn)
+      return NULL;
+    acc = integ_node(m, pn, var, 0, parts);
+    if (!acc)
+      return NULL;
+  }
+  if (proper.deg < 0)
+    return acc; /* it was a polynomial after all */
+  /* 2. Factor and solve for the residues. */
+  pf_term terms[MAX_PF_TERMS];
+  memset(terms, 0, sizeof terms);
+  rat_t rest = rat_i(1);
+  int nt = partial_fractions(m, &proper, &den, var, terms, MAX_PF_TERMS,
+                             &rest);
+  if (nt < 0)
+    return NULL; /* m->err already names why */
+  if (pf_residues(m, &proper, &den, terms, nt, var, rest) != 0)
+    return NULL;
+  /* 3. Publish the poles as a domain restriction, the same way cancellation
+   *    does: the decomposition is only valid where the denominator is not 0. */
+  for (int i = 0; i < nt; i++) {
+    if (!terms[i].lin)
+      continue;
+    char t[96];
+    rat_text(terms[i].root, t, sizeof t);
+    char cond[MAX_NAME + 80];
+    snprintf(cond, sizeof cond, "%s != %s", m->vars[var], t);
+    cond_note(m, cond);
+  }
+  /* 4. Integrate each term and add. */
+  for (int i = 0; i < nt; i++) {
+    node *piece = integrate_pf_term(m, &terms[i], var);
+    if (!piece)
+      return NULL;
+    acc = acc ? bin_node(m, N_ADD, acc, piece) : piece;
+    if (!acc)
+      return NULL;
+  }
+  return acc;
+}
+
+/* The real cube root of a rational as a node.
+ *
+ * cbrt(-8) is -2 in the reals, but the evaluator refuses a negative base with
+ * a fractional exponent (rightly, for even roots), so writing (-8)^(1/3)
+ * would make the kernel's own answer unevaluable — a string it cannot check.
+ * Pulling the sign out keeps the radicand positive and the result exact. */
+static node *real_cbrt_node(cst_math_t *m, rat_t v) {
+  int neg = rat_neg(v);
+  rat_t mag = neg ? (rat_t){-v.n, v.d} : v;
+  node *base = num_node(m, mag);
+  node *third = bin_node(m, N_DIV, int_node(m, 1), int_node(m, 3));
+  node *pw = node_new(m, N_POW);
+  if (!base || !third || !pw)
+    return NULL;
+  pw->a = base;
+  pw->b = third;
+  pw->exp = -1;
+  return neg ? un_node(m, N_NEG, pw) : pw;
+}
+
+/* Cardano, used only where the reals let it stay exact.
+ *
+ * x = t - b/(3a) turns ax^3 + bx^2 + cx + d into the depressed cubic
+ * t^3 + p t + q, with
+ *   p = (3ac - b^2) / (3a^2),  q = (2b^3 - 9abc + 27a^2 d) / (27a^3),
+ * and the real root is t = u + v where
+ *   u^3 = -q/2 + sqrt(D),  v^3 = -q/2 - sqrt(D),  D = q^2/4 + p^3/27.
+ *
+ * The whole question is what D is, and there are three answers:
+ *
+ *  - D > 0 and D is the square of a rational: u^3 and v^3 are rational, so
+ *    `cbrt(u^3) + cbrt(v^3)` is an exact closed form in the notation the
+ *    kernel already has. This is the only branch that answers.
+ *  - D > 0 and D is not a rational square: the answer needs cbrt(A + sqrt(B)),
+ *    a nested radical with no simplification rule here. Refused by name.
+ *  - D < 0: casus irreducibilis. All three roots are real, and every radical
+ *    expression for them passes through the complex cube roots of unity or an
+ *    arccos. Refused by name, and not turned into decimals: a decimal here
+ *    would be a different kind of answer, not a shorter one.
+ *
+ * One structural remark that makes the refusal trustworthy: if u and v were
+ * both rational, uv = -p/3 would make t rational, and the rational-root
+ * search above would already have deflated the cubic. So whatever leaves
+ * through the D > 0 branch genuinely needs the cube roots — this path is not
+ * stealing the easy cases, it only ever sees the ones that need it.
+ */
+static char *solve_cubic_cardano(cst_math_t *m, const upoly_t *poly, int var) {
+  cst_buf_t b = {0};
+  const char *v = m->vars[var];
+  rat_t A = poly->c[3], B = poly->c[2], C = poly->c[1], D0 = poly->c[0];
+  rat_t a2, a3, ac, b2, b3, abc, a2d, pp, qq, dq;
+  rat_t i2 = rat_i(2), i3 = rat_i(3), i4 = rat_i(4), i9 = rat_i(9),
+        i27 = rat_i(27);
+  if (rat_mul(A, A, &a2) != 0 || rat_mul(a2, A, &a3) != 0 ||
+      rat_mul(A, C, &ac) != 0 || rat_mul(B, B, &b2) != 0 ||
+      rat_mul(B, b2, &b3) != 0 || rat_mul(ac, B, &abc) != 0 ||
+      rat_mul(a2, D0, &a2d) != 0)
+    goto ovf;
+  /* p = (3ac - b^2) / (3a^2) */
+  {
+    rat_t num, den;
+    if (rat_mul(i3, ac, &num) != 0 || rat_sub(num, b2, &num) != 0 ||
+        rat_mul(i3, a2, &den) != 0 || rat_div(num, den, &pp) != 0)
+      goto ovf;
+  }
+  /* q = (2b^3 - 9abc + 27a^2 d) / (27a^3) */
+  {
+    rat_t num, den, t;
+    if (rat_mul(i2, b3, &num) != 0 || rat_mul(i9, abc, &t) != 0 ||
+        rat_sub(num, t, &num) != 0 || rat_mul(i27, a2d, &t) != 0 ||
+        rat_add(num, t, &num) != 0 || rat_mul(i27, a3, &den) != 0 ||
+        rat_div(num, den, &qq) != 0)
+      goto ovf;
+  }
+  /* D = q^2/4 + p^3/27 */
+  {
+    rat_t q2, p2, p3;
+    if (rat_mul(qq, qq, &q2) != 0 || rat_div(q2, i4, &q2) != 0 ||
+        rat_mul(pp, pp, &p2) != 0 || rat_mul(p2, pp, &p3) != 0 ||
+        rat_div(p3, i27, &p3) != 0 || rat_add(q2, p3, &dq) != 0)
+      goto ovf;
+  }
+  if (rat_neg(dq)) {
+    char dt[96], pt[96], qt[96];
+    rat_text(dq, dt, sizeof dt);
+    rat_text(pp, pt, sizeof pt);
+    rat_text(qq, qt, sizeof qt);
+    cst_buf_printf(&b,
+                   "degree 3 in %s with no rational root: the depressed cubic "
+                   "t^3 + (%s)*t + (%s) has q^2/4 + p^3/27 = %s < 0 — casus "
+                   "irreducibilis. All three roots are real, but no real "
+                   "radical expression for them exists: every one goes through "
+                   "the complex cube roots of unity or an arccos, neither of "
+                   "which this kernel has. Not attempted, and not approximated "
+                   "— a decimal would be a different kind of answer.",
+                   v, pt, qt, dt);
+    return cst_buf_steal(&b);
+  }
+  if (rat_zero(dq)) {
+    /* A zero discriminant means repeated roots, and with rational p and q
+     * both of them are rational: 3q/p (simple) and -3q/(2p) (double). The
+     * rational-root search normally gets here first; this is the honest
+     * answer if it ever does not. */
+    rat_t ts, td, ra, three_a, two_p;
+    if (rat_zero(pp) || rat_mul(i3, qq, &ts) != 0 ||
+        rat_div(ts, pp, &ts) != 0 || rat_mul(i2, pp, &two_p) != 0)
+      goto ovf;
+    td = ts; /* t = 3q/p, and the double root is -t = -3q/(2p) */
+    td.n = -td.n;
+    if (rat_mul(i3, A, &three_a) != 0 || rat_div(B, three_a, &ra) != 0)
+      goto ovf;
+    rat_t x1, x2;
+    if (rat_sub(ts, ra, &x1) != 0 || rat_sub(td, ra, &x2) != 0)
+      goto ovf;
+    char t1[96], t2[96];
+    rat_text(x1, t1, sizeof t1);
+    rat_text(x2, t2, sizeof t2);
+    cst_buf_printf(&b,
+                   "%s = %s or %s (exact, cubic: q^2/4 + p^3/27 = 0, so the "
+                   "repeated roots are rational)",
+                   v, t1, t2);
+    return cst_buf_steal(&b);
+  }
+  /* D > 0: exactly one real root. It is only nameable when D is a rational
+   * square, which makes both radicands rational. */
+  i128 sn = 0, sd = 0;
+  int square = dq.d > 0 && i128_sqrt(dq.n, &sn) == 0 && sn * sn == dq.n &&
+               i128_sqrt(dq.d, &sd) == 0 && sd * sd == dq.d;
+  if (!square) {
+    char dt[96], pt[96], qt[96];
+    rat_text(dq, dt, sizeof dt);
+    rat_text(pp, pt, sizeof pt);
+    rat_text(qq, qt, sizeof qt);
+    cst_buf_printf(&b,
+                   "degree 3 in %s with no rational root: the depressed cubic "
+                   "t^3 + (%s)*t + (%s) has exactly one real root, and Cardano "
+                   "writes it as cbrt(-q/2 + sqrt(D)) + cbrt(-q/2 - sqrt(D)) "
+                   "with D = q^2/4 + p^3/27 = %s. That D is not the square of "
+                   "a rational, so the answer is a nested radical — a cube "
+                   "root of a sum that itself contains a square root — and "
+                   "this kernel has no rule for those. Not attempted, and not "
+                   "replaced by a decimal.",
+                   v, pt, qt, dt);
+    return cst_buf_steal(&b);
+  }
+  rat_t s = {sn, sd}, half_q, U, V, uv;
+  rat_norm(&s, sn, sd);
+  if (rat_div(qq, i2, &half_q) != 0)
+    goto ovf;
+  half_q.n = -half_q.n; /* -q/2 */
+  if (rat_add(half_q, s, &U) != 0 || rat_sub(half_q, s, &V) != 0)
+    goto ovf;
+  /* The identity that makes t = u + v a root, checked exactly: u^3 + v^3 = -q
+   * and (u*v)^3 = -p^3/27, i.e. U + V = -q and U*V = -p^3/27 since u^3 = U and
+   * v^3 = V. Both are rational statements about U and V, so this is a proof
+   * for the algebra, not a sample. (Writing (U*V)^3 here instead of U*V was
+   * the first version and it rejected x^3 - 6x - 6, whose correct u,v are
+   * cbrt(4) and cbrt(2) with U*V = 8 = -p^3/27. The check was wrong, not the
+   * formula — which is exactly what a check is for.) */
+  {
+    rat_t p2, p3, prod, sum;
+    int ok = 1;
+    if (rat_mul(pp, pp, &p2) != 0 || rat_mul(p2, pp, &p3) != 0 ||
+        rat_div(p3, i27, &prod) != 0 || rat_mul(U, V, &uv) != 0 ||
+        rat_add(U, V, &sum) != 0)
+      goto ovf;
+    prod.n = -prod.n; /* -p^3/27 */
+    rat_t nq = qq;
+    nq.n = -nq.n;
+    if (uv.n != prod.n || uv.d != prod.d || sum.n != nq.n || sum.d != nq.d)
+      ok = 0;
+    if (!ok) {
+      cst_buf_printf(&b,
+                     "internal check failed: u^3 + v^3 = -q or (uv)^3 = -p^3/27 "
+                     "did not come out exactly, so the Cardano root is not "
+                     "trusted and is not reported.\n");
+      return cst_buf_steal(&b);
+    }
+  }
+  node *xnode = NULL;
+  {
+    node *u = real_cbrt_node(m, U);
+    node *w = real_cbrt_node(m, V);
+    /* A zero radicand is a zero term, not `0^(1/3)`: x^3 = 2 has p = 0, so one
+     * of u,v vanishes and printing it would answer with noise. */
+    node *sum = rat_zero(U) ? w : rat_zero(V) ? u : bin_node(m, N_ADD, u, w);
+    rat_t three_a, shift;
+    if (!u || !w || !sum || rat_mul(i3, A, &three_a) != 0 ||
+        rat_div(B, three_a, &shift) != 0)
+      return NULL;
+    xnode = bin_node(m, N_ADD, sum, un_node(m, N_NEG, num_node(m, shift)));
+  }
+  char *txt = xnode ? canon_text(m, xnode) : NULL;
+  if (!txt) {
+    cst_buf_printf(&b,
+                   "degree 3 in %s: Cardano produced a root, but its canonical "
+                   "form could not be built (%s), so it is not reported.\n",
+                   v, m->err[0] ? m->err : "unknown reason");
+    return cst_buf_steal(&b);
+  }
+  /* The exact identity above is the proof; this is the coding guard — a sign
+   * or shift slip would show up here as a residual that is not zero. */
+  {
+    node *fnode = up_to_node(m, poly, var);
+    env_t env;
+    memset(&env, 0, sizeof env);
+    long double xv = fnode ? eval_node(m, xnode, &env) : NAN;
+    int bad = !fnode || env.domain || isnan((double)xv) || isinf((double)xv);
+    if (!bad) {
+      env.set[var] = 1;
+      env.val[var] = xv;
+      long double res = eval_node(m, fnode, &env);
+      long double sc = 1 + fabsl(xv) * fabsl(xv) * fabsl(xv);
+      bad = env.domain || isnan((double)res) || fabsl(res) > 1e-9L * sc;
+    }
+    if (bad) {
+      free(txt);
+      cst_buf_printf(&b,
+                     "degree 3 in %s: Cardano produced a root whose numeric "
+                     "residual is not zero, so this kernel's own answer failed "
+                     "its check and is withheld rather than printed.\n",
+                     v);
+      return cst_buf_steal(&b);
+    }
+  }
+  cst_buf_printf(&b, "%s = %s (exact, cubic via Cardano)", v, txt);
+  char ut[96], vt[96], pt[96], qt[96];
+  rat_text(U, ut, sizeof ut);
+  rat_text(V, vt, sizeof vt);
+  rat_text(pp, pt, sizeof pt);
+  rat_text(qq, qt, sizeof qt);
+  cst_buf_printf(&b,
+                 "\nnote: with t = %s + b/(3a) the equation is t^3 + (%s)*t + "
+                 "(%s); u^3 = %s and v^3 = %s are rational, so the root is "
+                 "u + v shifted back",
+                 v, pt, qt, ut, vt);
+  cst_buf_printf(&b,
+                 "\ncheck: u^3 + v^3 = -q and (u*v)^3 = -p^3/27 hold exactly "
+                 "in rational arithmetic, which forces t = u + v to satisfy "
+                 "t^3 + p*t + q = 0");
+  free(txt);
+  return cst_buf_steal(&b);
+ovf:
+  cst_buf_printf(&b,
+                 "degree 3 in %s: the Cardano coefficients overflowed exact "
+                 "arithmetic; refused rather than approximated.\n",
+                 v);
+  return cst_buf_steal(&b);
+}
+
 /* Antiderivative of a cubic that factors over the rationals, else refuse. */
 static char *solve_cubic(cst_math_t *m, const upoly_t *p, int var) {
   rat_t roots[MAX_RATIONAL_ROOTS];
+  /* Scale to a monic polynomial before anything else: dividing through by the
+   * leading coefficient cannot change the roots, and it makes both the
+   * rational-root search and Cardano independent of how the caller happened
+   * to write the equation. Without this, 1000000x^3 - 6000000x - 6000000 —
+   * the same equation as x^3 - 6x - 6, written with a rescaled leading
+   * coefficient — was refused as "search space too large", which is a false
+   * refusal: the shape is identical and the answer is identical. */
+  upoly_t monic = *p;
+  if (p->deg >= 0 && !rat_zero(p->c[p->deg]) && !rat_one(p->c[p->deg])) {
+    rat_t lead = p->c[p->deg];
+    rat_t inv;
+    if (rat_div(rat_i(1), lead, &inv) != 0) {
+      cst_buf_t o = {0};
+      cst_buf_printf(&o, "degree 3 in %s: the leading coefficient is not "
+                         "invertible in exact arithmetic\n", m->vars[var]);
+      return cst_buf_steal(&o);
+    }
+    for (int i = 0; i <= p->deg; i++)
+      if (rat_mul(p->c[i], inv, &monic.c[i]) != 0) {
+        cst_buf_t o = {0};
+        cst_buf_printf(&o, "degree 3 in %s: normalising the leading "
+                           "coefficient overflowed exact arithmetic\n",
+                       m->vars[var]);
+        return cst_buf_steal(&o);
+      }
+    up_trim(&monic);
+    p = &monic;
+  }
   int nr = up_rational_roots(m, p, roots, MAX_RATIONAL_ROOTS);
   cst_buf_t b = {0};
   if (nr < 0) {
@@ -408,13 +1384,9 @@ static char *solve_cubic(cst_math_t *m, const upoly_t *p, int var) {
     return cst_buf_steal(&b);
   }
   if (nr == 0) {
-    cst_buf_printf(&b,
-                   "degree 3 in %s with no rational root: the closed form "
-                   "needs Cardano, which this kernel does not implement. Not "
-                   "attempted; the real root exists and can be found "
-                   "numerically.",
-                   m->vars[var]);
-    return cst_buf_steal(&b);
+    /* No rational root, so nothing can be deflated: this is the one case
+     * Cardano is actually for. */
+    return solve_cubic_cardano(m, p, var);
   }
   /* Deflate by each root and report what is left. */
   upoly_t cur = *p;
