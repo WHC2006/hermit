@@ -261,8 +261,14 @@ bp-006 | integrate | x^2*exp(x) | !integration by parts
 bp-007 | integrate | exp(x)*sin(x) | !integration by parts
 #   sin(x)*cos(x) is a substitution, not a part-by-parts candidate
 bp-008 | integrate | sin(x)*cos(x) | !integration by parts
-#   x*atan(x) reduces to a rational function the second round cannot reach
-bp-009 | integrate | x*atan(x) | !integration by parts
+#   x*atan(x) reduces to x^2/(2(1+x^2)), which IS a rational function. It was
+#   refused only because up_rational had no product rule; with one it reaches
+#   partial fractions and closes.
+bp-009 | integrate | x*atan(x) | 1/2*x^2*atan(x) - 1/2*x + 1/2*atan(x)
+#   The product-to-fraction step on its own, and the same algebra written the
+#   way a reader would: these two must not disagree.
+bp-010 | integrate | 1/2*x^2/(x^2+1) | 1/2*x - 1/2*atan(x)
+bp-011 | integrate | x^2/(2*(x^2+1)) | 1/2*x - 1/2*atan(x)
 
 # ---------- partial fractions: the integrand never hides a pole ----------
 # The headline case: 1/(x^2+1) is the table entry every derivation wants and
@@ -282,6 +288,18 @@ pf-008 | integrate | (2*x+3)/(x^2+1) | 3*atan(x) + ln(x^2 + 1)
 # deg(num) >= deg(den): the polynomial part is divided out first.
 pf-009 | integrate | (x^2+1)/(x^2-1) | x - ln(x + 1) + ln(x - 1) @@ x != 1; x != -1
 pf-010 | integrate | x^2/(x^2+1) | x - atan(x)
+# A non-monic quadratic carries its leading coefficient: 2x^2+2 is
+# 2*((x)^2 + 1), so every coefficient comes out divided by 2. These used to be
+# refused outright — the residue split stores a, and while it was not stored
+# the arctan coefficient was too large by a factor of a, which the
+# differentiate-back check caught and turned into a refusal.
+pf-015 | integrate | 1/(2*x^2+2) | 1/2*atan(x)
+pf-016 | integrate | 2/(2*x^2+2) | atan(x)
+# The log side carries the same 1/a. 1/4*ln(x^2+1) is right, not 1/2*ln(...):
+# half of it comes from d/dx ln(2x^2+2) and the constant ln(2)/2 is dropped.
+pf-017 | integrate | x/(2*x^2+2) | 1/4*ln(x^2 + 1)
+# And the leading coefficient must not break the monic path it sits beside.
+pf-018 | integrate | 1/(3*x^2+3) | 1/3*atan(x)
 # Refusals name the shape, never approximate it:
 #   a repeated factor needs a different decomposition
 pf-011 | integrate | 1/(x-1)^2 | !repeated linear factor

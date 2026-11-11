@@ -3272,6 +3272,34 @@ static int up_rational(cst_math_t *m, node *n, int var, upoly_t *num,
     return -1;
   }
   switch (n->kind) {
+  case N_MUL: {
+    /* (a/b) * (c/d) = (a*c) / (b*d). Without this branch a product falls
+     * through to "expand it as one polynomial", which fails the moment either
+     * factor is a quotient — so x^2/2 * 1/(x^2+1) was not recognised as a
+     * single rational function at all. That is the whole reason
+     * `integrate x*atan(x)` refused: by parts reaches
+     * x^2/(2*(1+x^2)), and integration by parts is the only path that can
+     * still see it, while partial fractions is the one that can actually
+     * integrate it. Collecting the product into one numerator and one
+     * denominator over polynomial arithmetic is the operation that makes the
+     * tree in the AST match the algebra it stands for. */
+    upoly_t an, ad, bn, bd, t;
+    if (up_rational(m, n->a, var, &an, &ad, depth + 1) != 0)
+      return -1;
+    if (up_rational(m, n->b, var, &bn, &bd, depth + 1) != 0)
+      return -1;
+    if (up_mul(m, &an, &bn, num) != 0)
+      return -1;
+    if (up_mul(m, &ad, &bd, &t) != 0)
+      return -1;
+    if (t.deg < 0) {
+      snprintf(m->err, sizeof m->err,
+               "a factor in this product has denominator 0");
+      return -1;
+    }
+    *den = t;
+    return 0;
+  }
   case N_DIV: {
     upoly_t an, ad, bn, bd, t;
     if (up_rational(m, n->a, var, &an, &ad, depth + 1) != 0)

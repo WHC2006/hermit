@@ -83,10 +83,10 @@
 
 已完成：**A**（calc 工具 + 小符号内核）、**B**（verify role）、**C**（数学评测集）、
 **D**（math 模式裁剪）、**E**（内核边界：约分 / 积分 / 双二次 / 有理指数 /
-部分分式 / 单轮分部积分 / Cardano）。
+部分分式 / 单轮分部积分 / Cardano / 乘积→分式归一）。
 未开始：**F**（呈现层）。
 
-当前规模：`tests/math_eval` **250 题全绿**，`tests/test_math_kernel` **164 项
+当前规模：`tests/math_eval` **256 题全绿**，`tests/test_math_kernel` **169 项
 断言 0 失败**，`-Wall -Wextra` 零警告。
 
 下面按收益排序保留原始分析，已完成项就地标注并记录验收数据。
@@ -306,8 +306,8 @@ sin(pi)=0  cos(pi)=-1  sin(pi/2)=1  sin(pi/6)=1/2  cos(pi/3)=1/2
 
 ```bash
 make hermit                  # 通过，仅两个预存在的 draw_todo_f / draw_topbar_f 警告
-make check                   # 全绿：test_math_kernel 164 checks 0 failures，
-                             #        math_eval 250/250 (100%)，其余全部 OK
+make check                   # 全绿：test_math_kernel 169 checks 0 failures，
+                             #        math_eval 256/256 (100%)，其余全部 OK
 ./hermit --version           # 1.1.1
 ```
 
@@ -407,12 +407,22 @@ sudo 需要密码。因此 `i128_nth_root()`、`i128_sqrt()` 以及本轮新增�
    by-parts 被预算挡掉，而它其实该走幂律；
    （b）`N_MUL` 分支要先试 `integrate_rational` 再试 by-parts，因为
    `1/2*x^2/(x^2+1)` 在树上是乘积、代数上是单个分式，by-parts 看不见这件事。
-   **已知未覆盖**：`x*atan(x)` 仍拒识。它化简成 `1/2*x^2/(x^2+1)` 后能积，
-   但 by-parts 的剩余项以乘积形式到达第二层，而第二轮不许再走这条路径。
-   两次尝试「改造剩余项的形状」（先 `canon_best_in`，后 `up_rational`）都
-   把事情弄坏了：前者偏好更短的写法，恰好选中乘积形式；后者接受不了嵌套除法。
-   与其用一个前置条件没校验的重写去糊，不如让它如实拒识——这是下一轮该正经
-   解决的问题（在 `N_MUL` 里做乘积→分式的规范化，而不是在 by-parts 里打补丁）。
+   ~~**已知未覆盖**：`x*atan(x)` 仍拒识~~ **已修**。诊断是对的：by-parts 的
+   剩余项 `x^2/(2(1+x^2))` 在树上是乘积、代数上是单个分式，而两条改造尝试
+   都失败，是因为问题不在 by-parts 里。真正的缺口在 `up_rational()`——
+   它只处理 `N_DIV`，`N_MUL` 落到「整体展开为一个多项式」的默认分支，
+   遇到因子里带除法就失败。补上 `(a/b)*(c/d) = (a*c)/(b*d)` 之后，
+   `integrate x*atan(x)` → `1/2*x^2*atan(x) - 1/2*x + 1/2*atan(x)`。
+
+   这一步同时照出一个**既有的静默错误**：`pf_term` 没存二次项的首项系数
+   `a`，`integrate_pf_term` 便按首一二次式处理，arctan 系数算成
+   `residual/sqrt(s)` 而非 `residual/(a*sqrt(s))`。对 `1/(2x^2+2)`
+   （`a=2, s=1`）会得到 `atan(x)`，正确值是 `1/2*atan(x)`——差 2 倍。
+   这个 bug 一直存在，只是被 `integrates_back` 拦下变成了拒识，所以从未
+   输出过错误答案；`N_MUL` 规范化把它推进了更多输入路径，才显得像是回归。
+   现在 `pf_term` 带 `lead` 字段，log 系数 `B/(2a)` 与 arctan 系数
+   `residual/(a*sqrt(s))` 都除以 `a`。`1/(2x^2+2)` → `1/2*atan(x)`、
+   `x/(2x^2+2)` → `1/4*ln(x^2+1)`。
 4. ~~**Cardano**~~ **已完成**。`solve x^3-6x-6` → `x = 2^(1/3) + 4^(1/3)`。
    入口先做**首项系数归一化**（除以 `a` 不改变根），再走有理根试除，只有
    `nf == 0` 时才进 `solve_cubic_cardano()`。判别式 `D = q²/4 + p³/27` 三分：

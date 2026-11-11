@@ -655,6 +655,12 @@ typedef struct {
   rat_t root;  /* the pole, when lin */
   rat_t s;     /* x^2 + s, when !lin  (s > 0, so p^2 - 4q < 0 with p == 0) */
   rat_t shift; /* (x + shift)^2 + s, when the quadratic was not centred */
+  /* The quadratic's leading coefficient. The residue split gives B and C for
+   * (Bx + C)/Q(x) with Q not necessarily monic, so Q = a*((x+shift)^2 + s) and
+   * every coefficient below has to be divided by a. Leaving it out made
+   * integrate 1/(2x^2+2) return atan(x) — right shape, wrong by a factor of 2,
+   * and the differentiate-back check caught it. */
+  rat_t lead;
   int lin;
 } pf_term;
 
@@ -752,6 +758,7 @@ static int partial_fractions(cst_math_t *m, const upoly_t *num,
     out[n].lin = 0;
     out[n].s = s;
     out[n].shift = shift;
+    out[n].lead = a;
     n++;
     cur.deg = 0;
     cur.c[0] = rat_i(1);
@@ -973,11 +980,23 @@ static node *integrate_pf_term(cst_math_t *m, const pf_term *t, int var) {
       return ln;
     return bin_node(m, N_MUL, num_node(m, t->coef), ln);
   }
-  /* quadratic: split Bx + C into (B/2)*2(x+shift) + (C - B*shift). */
+  /* quadratic: split Bx + C into (B/2)*2(x+shift) + (C - B*shift), then divide
+   * the whole thing by the leading coefficient a, because Q = a*((x+shift)^2+s)
+   * and the residues were solved against Q itself. */
   rat_t half, bshift, residual;
-  if (rat_div(t->coef, rat_i(2), &half) != 0 ||
-      rat_mul(t->coef, t->shift, &bshift) != 0 ||
+  if (rat_mul(t->coef, t->shift, &bshift) != 0 ||
       rat_sub(t->root, bshift, &residual) != 0) {
+    snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+    return NULL;
+  }
+  rat_t two_a;
+  if (rat_mul(rat_i(2), t->lead, &two_a) != 0 || rat_zero(two_a)) {
+    snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
+    return NULL;
+  }
+  /* B/(2a) for the log, residual/(a*sqrt(s)) for the arctan. Both denominators
+   * are built once here so neither can forget the a. */
+  if (rat_div(t->coef, two_a, &half) != 0) {
     snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
     return NULL;
   }
@@ -1010,9 +1029,13 @@ static node *integrate_pf_term(cst_math_t *m, const pf_term *t, int var) {
                st);
       return NULL;
     }
-    rat_t root_s, coef;
+    rat_t root_s, coef, a_root_s;
     rat_norm(&root_s, sn, sd);
-    if (rat_div(residual, root_s, &coef) != 0) {
+    /* (C - B*shift) / (a * sqrt(s)): the a is the quadratic's leading
+     * coefficient, which is not 1 whenever the factor was written as 2x^2+2
+     * rather than x^2+1. */
+    if (rat_mul(t->lead, root_s, &a_root_s) != 0 ||
+        rat_div(residual, a_root_s, &coef) != 0) {
       snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
       return NULL;
     }

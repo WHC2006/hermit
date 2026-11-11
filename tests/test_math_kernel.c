@@ -225,20 +225,36 @@ int main(void) {
   CHECK_HAS(cst_math_integrate_text(k, "x*ln(x)", "x"),
             "1/2*x^2*ln(x) - 1/4*x^2");
   /* What one round cannot reach is refused by name, never iterated:
-   * x^2*e^x needs two rounds, e^x*sin(x) needs the reappearance trick, and
-   * x*atan(x) reduces to a product the second round may not take. */
+   * x^2*e^x needs two rounds, e^x*sin(x) needs the reappearance trick. */
   CHECK_REFUSED(cst_math_integrate_text(k, "x^2*exp(x)", "x"),
                 "integration by parts");
   CHECK_REFUSED(cst_math_integrate_text(k, "exp(x)*sin(x)", "x"),
                 "integration by parts");
-  CHECK_REFUSED(cst_math_integrate_text(k, "x*atan(x)", "x"),
-                "integration by parts");
+  /* x*atan(x) used to be refused here. It was not out of reach: by parts
+   * reaches x^2/(2(1+x^2)), the second round could not see it as a rational
+   * function because up_rational had no product rule, and partial fractions
+   * could have finished it. That is a stated limit that got fixed, so this
+   * line now protects the answer instead of the excuse. */
+  CHECK_HAS(cst_math_integrate_text(k, "x*atan(x)", "x"),
+            "1/2*x^2*atan(x) - 1/2*x + 1/2*atan(x)");
+  /* The sub-problem that made it work, stated on its own. */
+  CHECK_HAS(cst_math_integrate_text(k, "1/2*x^2/(x^2+1)", "x"),
+            "1/2*x - 1/2*atan(x)");
 
   /* ---- partial fractions ----
    * A proper rational function splits into logs and arctans against exact
    * coefficients; every answer is still checked by differentiating back. */
   CHECK_TEXT(cst_math_integrate_text(k, "1/(x^2+1)", "x"),
              "atan(x)  (+ C, dropped: any constant differentiates away)");
+  /* A non-monic quadratic carries its leading coefficient. 2x^2+2 is
+   * 2*((x)^2+1), so the arctan coefficient is 1/(a*sqrt(s)) = 1/2, and the log
+   * coefficient is B/(2a) = 1/4. Not storing a made both too large by a
+   * factor of a; the differentiate-back check turned that into a refusal
+   * instead of a wrong answer, which is how this was found. */
+  CHECK_HAS(cst_math_integrate_text(k, "1/(2*x^2+2)", "x"), "1/2*atan(x)");
+  CHECK_HAS(cst_math_integrate_text(k, "2/(2*x^2+2)", "x"), "atan(x)");
+  CHECK_HAS(cst_math_integrate_text(k, "x/(2*x^2+2)", "x"), "1/4*ln(x^2 + 1)");
+  CHECK_HAS(cst_math_integrate_text(k, "1/(3*x^2+3)", "x"), "1/3*atan(x)");
   CHECK_HAS(cst_math_integrate_text(k, "1/(x^2-1)", "x"), "ln(x - 1)");
   /* The poles travel as a domain restriction: the answer no longer shows the
    * denominator, so dropping them would silently widen where it holds. */
