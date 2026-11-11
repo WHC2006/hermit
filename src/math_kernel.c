@@ -172,6 +172,63 @@ static int i128_nth_root(i128 v, int k, i128 *out) {
   return 0;
 }
 
+/* Forward: the helpers below run before the rational arithmetic itself. */
+static void rat_norm(rat_t *r, i128 n, i128 d);
+static int rat_mul(rat_t a, rat_t b, rat_t *out);
+
+/* Exact q-th root of a non-negative rational, when one exists: 27/8 -> 3/2.
+ *
+ * The power-folding paths only ever looked at an integer base (coef.d == 1),
+ * so 8^(1/3) folded to 2 while (27/8)^(1/3) — the same number written with a
+ * fraction — stayed an opaque atom. That asymmetry was not a missing special
+ * case: the rationals are closed under exact roots, so the test belongs on
+ * numerator and denominator separately.
+ *
+ * A negative base is rejected here rather than folded with its sign pulled
+ * out: the evaluator refuses a negative base with a fractional exponent, and
+ * an answer the kernel cannot evaluate is not one it should print. Cardano
+ * pulls the sign out itself, deliberately, before calling. */
+static int rat_exact_root(rat_t base, i128 q, rat_t *out) {
+  if (base.n < 0 || base.d <= 0 || q < 2 || q > 64)
+    return 0;
+  i128 rn = 0, rd = 0;
+  if (i128_nth_root(base.n, (int)q, &rn) != 0 ||
+      i128_nth_root(base.d, (int)q, &rd) != 0)
+    return 0;
+  /* i128_nth_root floors, so it is exact only if the root reproduces the
+   * base. Checking this is the whole difference between 27^(1/3) = 3 and
+   * 26^(1/3) silently becoming 2. */
+  i128 chk = 1;
+  for (i128 i = 0; i < q; i++)
+    if (i128_mul(chk, rn, &chk) != 0)
+      return 0;
+  if (chk != base.n)
+    return 0;
+  chk = 1;
+  for (i128 i = 0; i < q; i++)
+    if (i128_mul(chk, rd, &chk) != 0)
+      return 0;
+  if (chk != base.d)
+    return 0;
+  rat_norm(out, rn, rd);
+  return 1;
+}
+
+/* base^(p/q) as an exact rational, when it is one. p >= 1, q >= 2. */
+static int rat_exact_pow(rat_t base, rat_t e, rat_t *out) {
+  if (e.n < 1 || e.n > 64 || e.d < 2 || e.d > 64)
+    return 0;
+  rat_t root;
+  if (!rat_exact_root(base, e.d, &root))
+    return 0;
+  rat_t val = {1, 1};
+  for (i128 i = 0; i < e.n; i++)
+    if (rat_mul(val, root, &val) != 0)
+      return 0;
+  *out = val;
+  return 1;
+}
+
 static void rat_norm(rat_t *r, i128 n, i128 d) {
   if (d == 0 || n == 0) {
     r->n = 0;
@@ -1971,39 +2028,15 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
         mag.n = -mag.n;
         poly bbase;
         if (poly_from_node(m, n->a, &bbase) == 0 && bbase.n == 1 &&
-            !bbase.head->mono && bbase.head->coef.d == 1 &&
-            bbase.head->coef.n > 0) {
-          i128 q = mag.d, p = mag.n, rn;
-          if (i128_nth_root(bbase.head->coef.n, (int)q, &rn) == 0 && rn > 0) {
-            i128 chk = 1;
-            int over = 0;
-            for (i128 i = 0; i < q && !over; i++) {
-              if (chk > ((i128)1 << 110) / rn)
-                over = 1;
-              else
-                chk *= rn;
-            }
-            if (!over && chk == bbase.head->coef.n && p >= 0 && p <= 64) {
-              rat_t root, val;
-              rat_norm(&root, rn, 1);
-              val = rat_i(1);
-              int ok = 1;
-              for (i128 i = 0; i < p; i++)
-                if (rat_mul(val, root, &val) != 0) {
-                  ok = 0;
-                  break;
-                }
-              if (ok) {
-                rat_t inv;
-                if (rat_div(rat_i(1), val, &inv) == 0) {
-                  term *t = term_new(m, inv, NULL);
-                  if (!t)
-                    return -1;
-                  poly_push(out, t);
-                  return 0;
-                }
-              }
-            }
+            !bbase.head->mono) {
+          rat_t root, inv;
+          if (rat_exact_pow(bbase.head->coef, mag, &root) &&
+              rat_div(rat_i(1), root, &inv) == 0) {
+            term *t = term_new(m, inv, NULL);
+            if (!t)
+              return -1;
+            poly_push(out, t);
+            return 0;
           }
         }
       }
@@ -2013,43 +2046,14 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
       if (b_is_num && n->b->num.d > 1 && n->b->num.n > 0) {
         poly bbase;
         if (poly_from_node(m, n->a, &bbase) == 0 && bbase.n == 1 &&
-            !bbase.head->mono && bbase.head->coef.d == 1 &&
-            bbase.head->coef.n >= 0) {
-          i128 q = n->b->num.d, p = n->b->num.n;
-          i128 rn, rd;
-          if (i128_nth_root(bbase.head->coef.n, (int)q, &rn) == 0 &&
-              rn * rn >= 0) {
-            /* the root is exact only if rn^q reproduces the base */
-            i128 chk = 1;
-            int over = 0;
-            for (i128 i = 0; i < q && !over; i++) {
-              if (chk > (i128)1 << 110 / (rn ? rn : 1))
-                over = 1;
-              else
-                chk *= rn;
-            }
-            if (!over && chk == bbase.head->coef.n) {
-              rd = 1;
-              rat_t root, val;
-              rat_norm(&root, rn, rd);
-              /* raise the exact root to the numerator power */
-              if (p >= 0 && p <= 64) {
-                val = rat_i(1);
-                int ok = 1;
-                for (i128 i = 0; i < p; i++)
-                  if (rat_mul(val, root, &val) != 0) {
-                    ok = 0;
-                    break;
-                  }
-                if (ok) {
-                  term *t = term_new(m, val, NULL);
-                  if (!t)
-                    return -1;
-                  poly_push(out, t);
-                  return 0;
-                }
-              }
-            }
+            !bbase.head->mono) {
+          rat_t val;
+          if (rat_exact_pow(bbase.head->coef, n->b->num, &val)) {
+            term *t = term_new(m, val, NULL);
+            if (!t)
+              return -1;
+            poly_push(out, t);
+            return 0;
           }
         }
       }

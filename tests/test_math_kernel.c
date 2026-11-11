@@ -323,11 +323,25 @@ int main(void) {
    * Exact text, because KaTeX either gets a well-formed string or shows a red
    * error: there is no "close enough" here. */
   CHECK_TEXT(cst_math_to_latex(k, "(x+1)^2"), "x^{2} + 2x + 1");
-  /* A rational power base keeps its parentheses: 27/8^(1/3) would parse back
-   * as 27/(8^(1/3)), a different number. */
-  CHECK_TEXT(cst_math_simplify(k, "(27/8)^(1/3)"), "(27/8)^(1/3)");
-  CHECK_TEXT(cst_math_to_latex(k, "(27/8)^(1/3)"),
-             "\\left(\\frac{27}{8}\\right)^{\\frac{1}{3}}");
+  /* A rational power base keeps its parentheses: 2/3^(1/3) would parse back
+   * as 2/(3^(1/3)), a different number. The case deliberately does not fold —
+   * (2/3)^(1/3) has no rational value — or the exact-root rule would answer
+   * first and this printer rule would never run. */
+  CHECK_TEXT(cst_math_simplify(k, "(2/3)^(1/3)"), "(2/3)^(1/3)");
+  CHECK_TEXT(cst_math_to_latex(k, "(2/3)^(1/3)"),
+             "\\left(\\frac{2}{3}\\right)^{\\frac{1}{3}}");
+  /* ---- exact roots of rational bases ----
+   * The rationals are closed under exact roots, so 27/8 now folds the same way
+   * 8 did. Keeping the non-folding cases alongside is what makes the fold a
+   * decision rather than a rounding: 26^(1/3) and (1/2)^(3/2) stay. */
+  CHECK_TEXT(cst_math_simplify(k, "(27/8)^(1/3)"), "3/2");
+  CHECK_TEXT(cst_math_simplify(k, "(8/27)^(1/3)"), "2/3");
+  CHECK_TEXT(cst_math_simplify(k, "(16/81)^(1/4)"), "2/3");
+  CHECK_TEXT(cst_math_simplify(k, "(9/4)^(3/2)"), "27/8");
+  CHECK_TEXT(cst_math_simplify(k, "(27/8)^(-1/3)"), "2/3");
+  CHECK_TEXT(cst_math_simplify(k, "26^(1/3)"), "26^(1/3)");
+  CHECK_TEXT(cst_math_simplify(k, "(1/2)^(3/2)"), "(1/2)^(3/2)");
+  CHECK_HAS(cst_math_eval_text(k, "(27/8)^(1/3)", "x=1"), "exact: 3/2");
   CHECK_TEXT(cst_math_to_latex(k, "1/3*x^2"), "\\frac{1}{3}x^{2}");
   CHECK_TEXT(cst_math_to_latex(k, "1/(x+1)"), "\\frac{1}{x + 1}");
   CHECK_TEXT(cst_math_to_latex(k, "sqrt(x)"), "\\sqrt{x}");

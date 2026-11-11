@@ -86,7 +86,7 @@
 部分分式 / 单轮分部积分 / Cardano）。
 未开始：**F**（呈现层）。
 
-当前规模：`tests/math_eval` **238 题全绿**，`tests/test_math_kernel` **156 项
+当前规模：`tests/math_eval` **250 题全绿**，`tests/test_math_kernel` **164 项
 断言 0 失败**，`-Wall -Wextra` 零警告。
 
 下面按收益排序保留原始分析，已完成项就地标注并记录验收数据。
@@ -306,8 +306,8 @@ sin(pi)=0  cos(pi)=-1  sin(pi/2)=1  sin(pi/6)=1/2  cos(pi/3)=1/2
 
 ```bash
 make hermit                  # 通过，仅两个预存在的 draw_todo_f / draw_topbar_f 警告
-make check                   # 全绿：test_math_kernel 156 checks 0 failures，
-                             #        math_eval 238/238 (100%)，其余全部 OK
+make check                   # 全绿：test_math_kernel 164 checks 0 failures，
+                             #        math_eval 250/250 (100%)，其余全部 OK
 ./hermit --version           # 1.1.1
 ```
 
@@ -347,12 +347,18 @@ make check                   # 全绿：test_math_kernel 156 checks 0 failures�
    改动都会撞上它，然后大概率被人顺手调高阈值。建议改成测量并打印实际字节数，
    超过 6500 才失败——预算该有，但不该逼着人写电报体。
 
-4. **`eval` 不做分数指数的精确折叠**：`eval "(27/8)^(1/3)"` 报
-   "no exact rational value"，而值就是 `3/2`；`(8/27)^(1/3)` 也不折叠（整数底
-   `8^(1/3)=2` 折，分数底的同类不折）。根因与 `poly_from_node` 的 `N_POW` 分支
-   一致：那条精确开方通路要求 `bbase.head->coef.d == 1`（整数底）。Cardano 的
-   输出靠「把符号提到根号外」绕开了它，但 `eval` 本身仍缺这一条。这是**已知的
-   能力缺口，不是新引入的回归**。
+4. ~~**`eval` 不做分数指数的精确折叠**~~ **已修**。`eval "(27/8)^(1/3)"`
+   现在给 `exact: 3/2`。根因不是 `eval`，而是三条精确开方分支
+   （`poly_from_node` 的 `N_POW` 正分数指数、负分数指数，以及 `F_SQRT`）
+   各自要求 `coef.d == 1`（整数底），所以 `8^(1/3)` 折、`(27/8)^(1/3)` 不折。
+   有理数对开方是封闭的，判据该分别落在分子和分母上。现在合并成一个
+   `rat_exact_root()` / `rat_exact_pow()`（定义在 `rat_norm` 之前，前置声明
+   `rat_norm` / `rat_mul`），三条分支共用。
+   守住的反面同样进了测试：`26^(1/3)`、`(1/2)^(3/2)`、`sqrt(27/8)` **不折**
+   ——`i128_nth_root` 是向下取整的，跳过"根值复原底数"的检查就会把
+   `26^(1/3)` 悄悄答成 2。
+   顺带说明：`sqrt(27/8)` 不折是对的，它的值是无理数 1.837…；
+   而 `sqrt(9/4) = 3/2` 一直就折，两者不矛盾。
 
 **sanitizer 复核仍然缺失**：`make asan` 在本机链接失败的原因已查明——`libasan`
 包装未安装，GCC 的 spec 指向不存在的 `/usr/lib64/libasan.so.8.0.0`;

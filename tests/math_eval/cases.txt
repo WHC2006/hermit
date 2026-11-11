@@ -65,6 +65,23 @@ root-010 | simplify | 27^(-2/3) | 1/9
 root-011 | simplify | 16^(-1/4) | 1/2
 root-012 | simplify | 4^(-1/2) | 1/2
 root-013 | simplify | 8^(-1) | 1/8
+# The rationals are closed under exact roots, so the base's denominator goes
+# through the same test as its numerator. Before this, 8^(1/3) folded to 2
+# while (27/8)^(1/3) — the same number spelled with a fraction — stayed an
+# atom, and eval reported "no exact rational value" for a value of 3/2.
+root-014 | simplify | (27/8)^(1/3) | 3/2
+root-015 | simplify | (8/27)^(1/3) | 2/3
+root-016 | simplify | (16/81)^(1/4) | 2/3
+root-017 | simplify | (9/4)^(3/2) | 27/8
+root-018 | simplify | (8/27)^(2/3) | 4/9
+root-019 | simplify | (27/8)^(-1/3) | 2/3
+root-020 | eval | (27/8)^(1/3) | exact: 3/2
+root-021 | eval | (8/27)^(1/3) | exact: 2/3
+# The converse must not fold: these have no exact rational value, and a floored
+# integer root that skips the exactness test would silently answer 2 and 1.
+root-022 | simplify | 26^(1/3) | 26^(1/3)
+root-023 | simplify | (1/2)^(3/2) | (1/2)^(3/2)
+root-024 | simplify | sqrt(27/8) | sqrt(27/8)
 
 # ---------- expansion and like terms ----------
 alg-001 | simplify | (x+1)^2 | x^2 + 2*x + 1
@@ -341,9 +358,13 @@ bq-014 | solve | x^4 - 5*x + 4 = 0 | degree 4
 latex-001 | latex | (x+1)^2 | x^{2} + 2x + 1
 latex-002 | latex | 1/3*x^2 | \frac{1}{3}x^{2}
 # A rational number as a power base travels with parentheses in both printers:
-# `27/8^(1/3)` is 27/(8^(1/3)) and parses back to a different expression.
-pow-001 | simplify | (27/8)^(1/3) | (27/8)^(1/3)
-latex-015 | latex | (27/8)^(1/3) | \left(\frac{27}{8}\right)^{\frac{1}{3}}
+# `2/3^(1/3)` is 2/(3^(1/3)) and parses back to a different expression. The
+# case has to be one that does NOT fold, or the exact-root rule answers first
+# and the printer rule is never exercised: (2/3)^(1/3) has no rational value.
+pow-001 | simplify | (2/3)^(1/3) | (2/3)^(1/3)
+latex-015 | latex | (2/3)^(1/3) | \left(\frac{2}{3}\right)^{\frac{1}{3}}
+# A negative rational base keeps both the sign and the parentheses.
+pow-002 | simplify | (-8/27)^(1/3) | (-8/27)^(1/3)
 latex-003 | latex | 1/(x+1) | \frac{1}{x + 1}
 latex-004 | latex | sqrt(x) | \sqrt{x}
 # abs(x) gives "\left|x\right|", which this file cannot carry: '|' is its
