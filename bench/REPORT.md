@@ -60,15 +60,28 @@ directly with curl, isolate it:
 | request | result |
 |---|---|
 | short prompt, `/chat/completions`, `stream:false` | 200 in 5.0 s |
-| P23 prompt, `stream:false` | **0 bytes in 300 s** |
+| P23 prompt, `stream:false`, **no `max_tokens`** | **0 bytes in 300 s** |
+| P23 prompt, `stream:false`, `max_tokens: 500` | 200 in 18.6 s, 2078 bytes |
+| P23 prompt, `stream:false`, `max_tokens: 1000` | 200 in 34.2 s, 3746 bytes |
+| P23 prompt, `stream:false`, `max_tokens: 2000` | 200 in 72.9 s, 6891 bytes |
 | P23 prompt, `stream:true` | 200, first byte 4.4 s, 736 chunks, **0 characters of content**, `finish_reason: length` |
 | P23 prompt, `stream:true, reasoning_effort:"medium"` | 200, first byte 1.8 s, 1167 chunks, 8292 chars of reasoning, **0 characters of content** |
 | P23 prompt, `stream:false`, three different models (glm-5.3, deepseek-flash, kimi-k3.1-pro) | 0 bytes in 90–300 s each |
 
-What happens: glm-5.3 spends its entire completion budget on reasoning
-tokens and never emits content. Non-streaming mode does not return the
-reasoning-only response — it holds the connection open until the client gives
-up. `max_tokens` is unset on the non-streaming path, so there is no bound.
+Two distinct faults, and the boundary between them is `max_tokens`:
+
+* **Without `max_tokens`, the non-streaming path never returns.** No status
+  code, no error body, connection held. Supplying any `max_tokens` makes the
+  same request answer in 18–73 s, so the upstream is healthy and the defect is
+  in the default path: it applies neither a default cap nor a read timeout.
+* **With `max_tokens`, the body comes back empty.** The model spends the whole
+  completion budget on reasoning (`reasoning_tokens == completion_tokens ==
+  max_tokens`) and emits no content, while reporting
+  `finish_reason:"length"` on an HTTP 200.
+
+`bench/TOKENHUB-AUDIT.md` has the full matrix and grades the two faults
+separately: the first has no defensible reading, the second is permitted by the
+OpenAI spec and needs a notice field rather than a protocol fix.
 
 Hermit is not at fault and cannot work around it: it streams (so it has
 `ttfb` 1.8 s), but with zero content chunks and no `finish_reason` there is
