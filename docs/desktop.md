@@ -1,22 +1,10 @@
-# Hermit Desktop（归档）
+# Hermit Desktop
 
-桌面 GUI **不在本仓默认交付物中**。参考实现已冻结于：
+桌面 GUI **不在本仓交付物中**。本仓只有 CLI / TUI 与 HTTP-SSE 引擎。
 
-| 树 | 说明 |
-|----|------|
-| [`archive/desktop-tauri/`](../archive/desktop-tauri/) | Tauri 2 + React（原 `apps/desktop`） |
-| [`archive/qt-app/`](../archive/qt-app/) | Qt6/QML（原 `app/`，已 DEPRECATED） |
-
-正式远程客户端请实现 [webui.md](webui.md) / [webui-schema.md](webui-schema.md)
-（`hermit --web`）。进程内嵌入请用 `libcstcore` + `cst_agent_hooks_t`；归档 FFI
-见 `archive/desktop-tauri/src-tauri/src/ffi_bridge.*`。
-
-## 归档 Tauri 开发（不保证可编）
-
-```bash
-nix-shell -p rustc cargo nodejs_22 pkg-config webkitgtk_4_1 gtk3 librsvg openssl curl
-cd archive/desktop-tauri && npm install && npm run tauri dev
-```
+远程客户端按 [webui.md](webui.md) / [webui-schema.md](webui-schema.md) 的
+`cst-webui/1` 契约实现（`hermit --web`）；需要在进程内嵌入引擎时，用
+`libcstcore` + `cst_agent_hooks_t`（见 `include/cst_agent.h`）。
 
 ## 产品环境变量
 

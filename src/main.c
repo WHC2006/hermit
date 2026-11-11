@@ -88,7 +88,7 @@ static void usage(const char *argv0) {
           "                        non-loopback address requires a token)\n"
           "      --web-token T     require ?token=T / Authorization: Bearer T\n"
           "      --web-dev DIR     serve static files from DIR (health page or\n"
-          "                        archive/web-spa)\n"
+          "                        <spa-dir>)\n"
           "      --web-open        open the browser at startup\n"
           "  -a, --ask-key         enter and save the provider's API key\n"
           "  -k, --api-key KEY     use KEY for this run only (not saved)\n"

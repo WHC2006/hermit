@@ -325,6 +325,45 @@ make check                   # 全绿：test_math_kernel 173 checks 0 failures�
 | `d/dx (x² sin x)`，x=1.3 数值检验 | 27 s | 答案正确；Richardson 外推差 1.6e-10；FTC+Simpson 差 1.3e-14 |
 | Σk² 归纳证明，n=7/20 数值检验 | 61 s | 170 行证明；模型自查并纠正两处自己的错误 |
 
+## 仓库清理（2026-11）
+
+清掉三个已废弃的前端与它们留下的构建、脚本、文档和 ignore 条目。删除前都在
+`git rm` 里，可整批回滚。
+
+**删除**
+
+| 路径 | 说明 |
+|---|---|
+| `archive/`（143 文件，约 2.1M） | `qt-app/`（Qt Quick）、`desktop-tauri/`、`web-spa/` 三套不再交付的前端 |
+| `docs/screenshots/`（10 PNG，776K） | 全部是 archive 里 TUI/前端的截图 |
+| `docs/review-2026-11.html` | 一次性评审稿 |
+| `scripts/build_apk_android.sh`、`gradle-android-init.gradle` | Qt APK 打包，依赖已删的 `app/android/` |
+| `scripts/package_windows_app.sh`、`qt6-host.nix` | Qt6 MSYS2 桌面打包 |
+
+**保留**：`scripts/build_android.sh` + `build_third_party_android.sh`（`--web`
+API 的 NDK 交叉编译，仍在用）、`src/tui_stub.c`（`CST_BUILD_TUI=OFF` 时的空实现）、
+`docs/archive/theory_tool_cst.md`（`scripts/replay_starvation.sh` 仍在读）。
+
+**改到的引用**
+
+- 构建：`CMakeLists.txt` 去掉 `CST_BUILD_APP` option 与 `add_subdirectory(archive/qt-app)`；
+  `default.nix` 去掉 `-DCST_BUILD_APP=ON`、`installPhase` 不再 `--component app`、
+  `mainProgram` 改为 `hermit`；`scripts/build_android.sh` 去掉 `-DCST_BUILD_APP=OFF`；
+  `shell-win.nix` 去掉只为 Qt6 打包解 `.pkg.tar.zst` 而加的 `zstd`。
+- 文档：`README.md`、`docs/README.md`、`docs/webui.md`、`docs/webui-schema.md`、
+  `docs/desktop.md`（整篇重写）、`docs/android.md`（整篇重写，去掉 Qt APK 一节）
+  里的 archive 引用改为「不在本仓交付物」。
+- 运行时文案：`src/main.c` 的 `--web-dev` 帮助、`include/cst_webui.h` 注释、
+  `web/index.html` 首页的「SPA reference」段落，统一改成 `--web-dev DIR`。
+- `.gitignore`：删掉 `third_party/msys-qt6/`、`third_party/prefix-qt6-host`、
+  `build-apk-android/`、`*.apk`、`*.aab`、`app/android/*`、`apps/desktop/*`；
+  `libcstcore.a` 那条注释里的 `app/ links it` 也一并去掉。
+
+**验证**：`make check` 全绿（260/260，173 checks 0 failures）；全仓
+`grep` 已无 `archive/`、`CST_BUILD_APP`、已删脚本的引用。`cmake` 与 `nix` 在本机
+未安装，`CMakeLists.txt` / `default.nix` / `shell-win.nix` 的改动**只做了语法与
+引用检查，没有实际配置/构建过**。
+
 ## 已知问题 / 下一步
 
 **P0 残余（优先级最高的三条）**

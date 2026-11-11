@@ -32,10 +32,6 @@ third_party/busybox-src/
 third_party/prefix-mingw/
 third_party/prefix-linux-*/
 third_party/build-linux-*/
-# the Windows app package (scripts/package_windows_app.sh): MSYS2's Qt and the
-# host tools it is built with, both fetched/unpacked by the script
-third_party/msys-qt6/
-third_party/prefix-qt6-host
 third_party/prefix-android-*/
 third_party/build-android-*/
 third_party/src/
@@ -47,15 +43,7 @@ vendor/sashidown/libsashidown-mingw.a
 .gen/
 .build-tmp/
 
-# Android APK builds (scripts/build_apk_android.sh) and what gradle leaves
-build-apk-android/
-*.apk
-*.aab
-app/android/.gradle/
-app/android/build/
-app/android/local.properties
-
-# the engine as a static library (app/ links it; built by `make`)
+# the engine as a static library (built by `make`)
 libcstcore.a
 
 # nix-build
@@ -63,8 +51,3 @@ result
 hermit
 .peer_probe.out
 reports/
-
-# Tauri desktop
-apps/desktop/node_modules/
-apps/desktop/dist/
-apps/desktop/src-tauri/target/

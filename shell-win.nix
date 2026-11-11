@@ -16,9 +16,6 @@ win.mkShell {
     zip
     curl
     nsis
-    # The Windows GUI package unpacks MSYS2's prebuilt Qt6 (.pkg.tar.zst) --
-    # zstd is what tar needs for that (scripts/package_windows_app.sh).
-    zstd
   ];
   buildInputs = [ win.windows.pthreads ];
   # mkShell exports CC/AR for the target; the build scripts call the prefixed tools directly.

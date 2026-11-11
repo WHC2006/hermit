@@ -17,4 +17,3 @@
 | [README-windows.md](README-windows.md) | Windows |
 | [android.md](android.md) | Android / APK（归档 Qt 路径） |
 | [archive/](archive/) | 历史设计笔记（非产品文档） |
-| [../archive/](../archive/) | 冻结客户端（qt-app / desktop-tauri / web-spa） |

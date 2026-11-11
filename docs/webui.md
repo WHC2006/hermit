@@ -7,7 +7,8 @@
 字段级摘要见 [webui-schema.md](webui-schema.md)。设备间 peer 套接字见
 [parliament.md](parliament.md)（与本 API 无关）。
 
-默认只嵌入**健康页**；完整浏览器 SPA 参考实现在 `archive/web-spa`。
+默认只嵌入**健康页**。完整的浏览器 SPA 不在本仓交付物中；面向 `cst-webui/1`
+契约自行实现即可，`--web-dev DIR` 用来在读磁盘的静态目录里调试它。
 
 ## 快速开始
 
@@ -21,9 +22,8 @@ hermit --web --web-port 8787
 # 让手机/另一台机器访问（必须给 token，否则拒绝启动在非 loopback 上）
 hermit --web --web-host 0.0.0.0 --web-token 我自己定的口令
 
-# 开发：读磁盘上的静态目录（健康页或归档 SPA）
+# 开发：读磁盘上的静态目录（健康页或你自己的 SPA）
 hermit --web --web-dev ./web
-hermit --web --web-dev archive/web-spa
 
 # 启动后自动打开浏览器
 hermit --web --web-open

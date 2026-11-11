@@ -62,5 +62,3 @@ cst_agent_hooks_t {
   userdata
 };
 ```
-
-Archived FFI mirror: `archive/desktop-tauri/src-tauri/src/ffi_bridge.h` (`hermit_hooks_t`).

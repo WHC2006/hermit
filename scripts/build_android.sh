@@ -52,7 +52,7 @@ cmake -S "$ROOT" -B "$BUILD" -G Ninja \
   -DCMAKE_PREFIX_PATH="$PREFIX" \
   -DCURL_INCLUDE_DIR="$PREFIX/include" -DCURL_LIBRARY="$PREFIX/lib/libcurl.a" \
   -DCMAKE_EXE_LINKER_FLAGS="-L$PREFIX/lib" \
-  -DCST_BUILD_TUI=OFF -DCST_BUILD_WEBUI=OFF -DCST_BUILD_APP=OFF \
+  -DCST_BUILD_TUI=OFF -DCST_BUILD_WEBUI=OFF \
   -DCST_BUNDLE_BUSYBOX=OFF
 if [[ "$DO_TESTS" == 1 ]]; then
   cmake --build "$BUILD" -j"$JOBS" # every test target

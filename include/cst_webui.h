@@ -5,8 +5,8 @@
  *
  * The turn runs on a worker thread; every live hook fires a Server-Sent
  * Event. Protocol: docs/webui.md / docs/webui-schema.md (cst-webui/1).
- * The binary embeds a minimal health page; a full SPA lives under
- * archive/web-spa (use --web-dev). */
+ * The binary embeds a minimal health page; a full SPA is an external client
+ * served with --web-dev DIR. */
 
 #include "cst_agent.h"
 

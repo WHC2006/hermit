@@ -1,7 +1,7 @@
-# NixOS: archived Qt Quick front end (archive/qt-app). Prefer hermit CLI via
-# scripts/bootstrap_linux.sh. Desktop Tauri reference: archive/desktop-tauri.
+# NixOS: the Hermit CLI/TUI. Prefer scripts/bootstrap_linux.sh on a plain
+# distro; this expression is for a nix-build of the same binary.
 #
-#   nix-build                  # ./result/bin/hermit-app (Qt, frozen)
+#   nix-build                  # ./result/bin/hermit
 #   nix-env -f . -i hermit
 { pkgs ? import <nixpkgs> { } }:
 
@@ -54,13 +54,11 @@ pkgs.stdenv.mkDerivation {
     ncurses.dev
   ];
 
-  cmakeFlags = [ "-DCST_BUILD_APP=ON" "-DCMAKE_BUILD_TYPE=Release" ];
+  cmakeFlags = [ "-DCMAKE_BUILD_TYPE=Release" ];
 
-  # The "app" component is the window, its launcher entry and the icon;
-  # archive/qt-app/CMakeLists.txt is the one place that knows where each goes.
   installPhase = ''
     runHook preInstall
-    cmake --install . --component app --prefix "$out"
+    cmake --install . --prefix "$out"
     runHook postInstall
   '';
 
@@ -85,10 +83,9 @@ pkgs.stdenv.mkDerivation {
   '';
 
   meta = {
-    description =
-      "Hermit: archived Qt Quick front end (prefer CLI TUI + --web API)";
+    description = "Hermit: CLI/TUI agent with a pluggable engine core";
     homepage = "https://git.whcself.xyz/WHC/Hermit";
     platforms = pkgs.lib.platforms.linux;
-    mainProgram = "cst-agent-app";
+    mainProgram = "hermit";
   };
 }
