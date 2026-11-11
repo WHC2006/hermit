@@ -120,7 +120,17 @@ diff-012b | diff | x^(-1/2) | -1/(2*sqrt(x)^3)
 diff-012c | diff | 1/sqrt(x) | -1/(2*sqrt(x)^3)
 diff-012d | diff | x^(1/2) | 1/(2*sqrt(x))
 diff-013 | diff | tan(x) | tan(x)^2 + 1
-diff-014 | diff | abs(x) | !not implemented
+# |x| is differentiable everywhere except 0, and g/|g| is the sign of g, so
+# that is the answer — with the missing point published, not dropped. This
+# used to assert a refusal; the refusal was a capability gap, not a fact about
+# the function.
+diff-014 | diff | abs(x) | x/abs(x) @@ x != 0
+diff-014b | diff | abs(x^2-1) | 2*x*(x^2 - 1)/abs(x^2 - 1) @@ x != 1 and x != -1
+diff-014c | diff | abs(2*x+1) | 2*(2*x + 1)/abs(2*x + 1) @@ x != -1/2
+diff-014d | diff | abs(x)*x | x^2/abs(x) + abs(x) @@ x != 0
+# A non-polynomial argument has no restriction this kernel can spell out, and
+# it says nothing rather than guessing one.
+diff-014e | diff | abs(sin(x)) | cos(x)*sin(x)/abs(sin(x))
 diff-015 | diff | 1/x | -1/x^2
 diff-016 | diff | x | 1
 

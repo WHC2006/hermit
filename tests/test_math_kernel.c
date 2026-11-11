@@ -124,8 +124,23 @@ int main(void) {
   CHECK_TEXT(cst_math_diff(k, "x*exp(x)", "x"), "x*exp(x) + exp(x)");
   /* a derivative with respect to a variable that does not appear is 0 */
   CHECK_TEXT(cst_math_diff(k, "y^2", "x"), "0");
-  /* diff of an unimplemented function refuses instead of guessing */
-  CHECK_REFUSED(cst_math_diff(k, "abs(x)", "x"), "not implemented");
+  /* ---- abs: the sign, with the hole published ----
+   * d/dx|g| = g/|g| * g'. This used to refuse; the refusal was a capability
+   * gap, not a fact about |x|. The restriction matters: |x| has no derivative
+   * at 0, and an answer of x/abs(x) quoted without "x != 0" invites a
+   * derivation to treat it as differentiable there. */
+  CHECK_TEXT(cst_math_diff(k, "abs(x)", "x"), "x/abs(x)");
+  /* cst_math_conditions() hands back the kernel's own buffer, not a copy, so
+   * it must be compared, never freed. */
+  CHECK_TEXT(strdup(cst_math_conditions(k)), "x != 0");
+  /* Chain rule through a composite argument, and both roots named. */
+  CHECK_TEXT(cst_math_diff(k, "abs(x^2-1)", "x"),
+             "2*x*(x^2 - 1)/abs(x^2 - 1)");
+  CHECK_TEXT(strdup(cst_math_conditions(k)), "x != 1 and x != -1");
+  /* A non-polynomial argument: no restriction is claimed, because this kernel
+   * cannot express one — silence is not the same as "no restriction". */
+  CHECK_TEXT(cst_math_diff(k, "abs(sin(x))", "x"),
+             "cos(x)*sin(x)/abs(sin(x))");
 
   /* ---- numeric evaluation: exact when rational, else a decimal ---- */
   CHECK_HAS(cst_math_eval_text(k, "x^2 + 2*x + 1", "x=3"), "exact: 16");

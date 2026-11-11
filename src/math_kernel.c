@@ -2287,6 +2287,11 @@ static char *canon_text(cst_math_t *m, node *n) {
 
 static node *diff_node(cst_math_t *m, node *n, int var, int depth);
 
+/* Used by the abs derivative to spell out "g != 0". The restriction needs the
+ * dense polynomial type, which is defined further down with the univariate
+ * core, so the whole job lives behind this declaration. */
+static node *diff_abs(cst_math_t *m, node *g, node *dg, int var);
+
 static node *diff_func(cst_math_t *m, node *n, int var, int depth) {
   node *g = n->a;
   node *dg = diff_node(m, g, var, depth + 1);
@@ -2323,6 +2328,10 @@ static node *diff_func(cst_math_t *m, node *n, int var, int depth) {
     node *r = bin_node(m, N_DIV, dg, root);
     return n->fn == F_ASIN ? r : un_node(m, N_NEG, r);
   }
+  case F_ABS:
+    /* d/dx |g| = g/|g| * g'. The body is down with the polynomial helpers,
+     * because spelling out the "g != 0" restriction needs that type. */
+    return diff_abs(m, g, dg, var);
   default: {
     char vn[MAX_NAME];
     snprintf(vn, sizeof vn, "%s", m->vars[var]);
@@ -3391,6 +3400,38 @@ name_the_factor : {
   print_node(m, pn, 0, b);
   cst_buf_puts(b, " != 0");
 }
+}
+
+/* d/dx |g| = g/|g| * g', the sign of g times g'.
+ *
+ * This is the honest differential form the kernel can state. A piecewise
+ * answer needs inequality support it does not have (the same gap that keeps
+ * sqrt(x)^2 from folding to x), and a bare `sgn(x)` would be a new atom with
+ * no evaluator, no derivative of its own and no printer. g/|g| is a ratio of
+ * two things that already exist, and off g = 0 it *is* the sign.
+ *
+ * What it costs is the single point where the answer is undefined, and that is
+ * published rather than dropped: at g = 0 the derivative does not exist, so
+ * "g != 0" is a claim about the function, not bookkeeping. Without it a
+ * derivation could quote this line and go on to treat |x| as differentiable at
+ * 0. The restriction is only spelled out when g is a polynomial in var, which
+ * is the case that matters; a restriction the kernel cannot express is not
+ * silently omitted, it is simply not claimed. */
+static node *diff_abs(cst_math_t *m, node *g, node *dg, int var) {
+  node *absg = func_node(m, F_ABS, g);
+  node *ratio = absg ? bin_node(m, N_DIV, g, absg) : NULL;
+  if (!ratio)
+    return NULL;
+  upoly_t gp;
+  if (up_from_node(m, g, var, &gp) == 0 && gp.deg > 0) {
+    cst_buf_t cb = {0};
+    cond_excluded(m, &gp, var, &cb);
+    char *cond = cst_buf_steal(&cb);
+    if (cond && cond[0])
+      cond_note(m, cond);
+    free(cond);
+  }
+  return bin_node(m, N_MUL, dg, ratio);
 }
 
 /* Record the hole a cancellation used up: (x^2-1)/(x-1) is x+1 only where the
