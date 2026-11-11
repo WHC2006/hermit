@@ -44,7 +44,7 @@ P23 was verified three ways that share no code: packed-bitset C (1.06 s),
 inclusion–exclusion over the six odd-count divisors, and a plain Python
 `bytearray` flip (49.8 s). All give S ≡ 196431735 (mod 10^9+7).
 
-## 3. The P23 finding: a gateway bug, not an agent result
+## 3. The P23 finding: no content arrived, so nobody was measured
 
 P23 is the "parity-inverting ring" problem. The harness recorded:
 
@@ -54,8 +54,8 @@ P23 is the "parity-inverting ring" problem. The harness recorded:
 | hermit | fail, no answer.txt (150.0 s) |
 | opencode | fail, no answer.txt (150.0 s) |
 
-That table is **not an agent comparison**. It is a TokenHub defect. Driven
-directly with curl, isolate it:
+That table is **not an agent comparison**. Driving the endpoint directly with
+curl, what the client actually receives is:
 
 | request | result |
 |---|---|
@@ -68,36 +68,33 @@ directly with curl, isolate it:
 | P23 prompt, `stream:true, reasoning_effort:"medium"` | 200, first byte 1.8 s, 1167 chunks, 8292 chars of reasoning, **0 characters of content** |
 | P23 prompt, `stream:false`, three different models (glm-5.3, deepseek-flash, kimi-k3.1-pro) | 0 bytes in 90–300 s each |
 
-Two distinct faults, and the boundary between them is `max_tokens`:
+Two distinct behaviours, and the boundary between them is `max_tokens`:
 
-* **Without `max_tokens`, the non-streaming path never returns.** No status
-  code, no error body, connection held. Supplying any `max_tokens` makes the
-  same request answer in 18–73 s, so the upstream is healthy and the defect is
-  in the default path: it applies neither a default cap nor a read timeout.
-* **With `max_tokens`, the body comes back empty.** The model spends the whole
-  completion budget on reasoning (`reasoning_tokens == completion_tokens ==
-  max_tokens`) and emits no content, while reporting
-  `finish_reason:"length"` on an HTTP 200.
+* **Without `max_tokens`: no response body at all.** No status code, no error
+  body, connection held, 0 bytes for 110–300 s. Supplying any `max_tokens`
+  makes the same request return 200 in 18–73 s.
+* **With `max_tokens`: HTTP 200, `finish_reason:"length"`, and an empty body.**
+  In every such response `reasoning_tokens` equals the `completion_tokens` cap
+  and `content` is 0 characters.
 
-`bench/TOKENHUB-AUDIT.md` has the full matrix and grades the two faults
-separately: the first has no defensible reading, the second is permitted by the
-OpenAI spec and needs a notice field rather than a protocol fix.
+`bench/TOKENHUB-AUDIT.md` has the full matrix, written as request/response
+observations only -- no inference about the gateway's internals.
 
-Hermit is not at fault and cannot work around it: it streams (so it has
+Hermit cannot work around it from the client side: it streams (so it has
 `ttfb` 1.8 s), but with zero content chunks and no `finish_reason` there is
 nothing to feed the agent loop, and its 60-second stall guard never trips
 because reasoning tokens keep arriving. It sat for 400 s with a 0-byte metrics
 file.
 
-Codex "passing" is not superior reasoning. Codex goes through `/v1/responses`,
-a different endpoint with a different budget path, and 150.01 s was the
-harness timeout — it wrote `answer.txt` with the right integer, but the
-wall-clock number is meaningless because the process was killed at the limit.
+Codex's "pass" is not evidence of better reasoning. Codex goes through
+`/v1/responses`, and 150.01 s was the harness timeout — it wrote `answer.txt`
+with the right integer, but the wall-clock number is meaningless because the
+process was killed at the limit.
 
-**Conclusion: P23 must not be scored until TokenHub's reasoning-only
-non-streaming behaviour is fixed or worked around (set an explicit
-`max_tokens`, or fail fast when a stream ends with no content).** Codex's
-"pass" and Hermit's "fail" here are an artefact.
+**Conclusion: P23 must not be scored.** Codex's "pass" and Hermit's "fail"
+here are an artefact of the responses above, not a measurement of either
+agent. It stays out of the matrix until the endpoint returns content for this
+problem.
 
 ## 4. The P19 measurement (n = 1, honest sample size)
 

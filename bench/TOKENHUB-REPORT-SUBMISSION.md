@@ -1,129 +1,180 @@
-# TokenHub 上报稿（可直接贴）
+# TokenHub 反馈（可直接贴）
 
-> 使用说明：发群/提工单时贴【正文】部分即可。附件建议带
-> `bench/TOKENHUB-AUDIT.md`（完整实验矩阵 + curl 复现）。
-> 已做去敏：不含内部系统名、不含 API key、题目描述泛化为「长程算法推理题」。
+> 只写我们发出的请求和收到的响应。不含实现推断、不含修复方案。
+> 已去敏：不含内部系统名、不含 API key、题目泛化为「长程算法推理题」。
+> 完整实验矩阵见附件 `TOKENHUB-AUDIT.md`。
 
 ---
 
 ## 【标题】
 
-TokenHub 网关非流式长推理请求零字节挂死 + 推理预算耗尽导致空正文的缺陷反馈
-
-## 【一句话】
-
-在 `stream:false` 且未指定 `max_tokens` 时，长推理请求返回 **0 字节并保持连接**（无状态码、无错误体、无超时）；显式传 `max_tokens` 后同一请求立即恢复正常，据此定位为网关默认路径缺少上游读超时保护。
+TokenHub 非流式长推理请求无响应体，及部分响应正文为空的现象反馈
 
 ## 【正文】
 
 老师好，
 
-我们在把 TokenHub 接入自动化评测客户端时，对几款主流推理模型做长程算法推导压测，抓到一组网关层的问题。已做 15 组受控实验（跨 3 个模型、2 条 API 路由、流式/非流式），结论如下。
+我们在把 TokenHub 接入自研的自动化评测程序时，遇到两组现象，整理如下，附完整复现命令。
 
-### 一、P0（无争议，建议最高优先级）：非流式默认路径零字节挂死
+测试涉及 `glm-5.3`、`kimi-k3.1-pro`、`deepseek/deepseek-flash` 三个模型，`/chat/completions` 与 `/responses` 两条路由，共 15 组请求。
 
-**现象**：
+---
 
-| 请求 | 结果 |
-|---|---|
-| `POST /v1/chat/completions`，`stream:false`，**不传 `max_tokens`** | **0 字节，110s / 300s 均超时**，无状态码 |
-| `POST /v1/responses`，`stream:false`，**不传 `max_tokens`** | **0 字节，140s 超时** |
-| 同上，但**传 `max_tokens: 500`** | **200，18.6s**，正常 JSON |
-| 同上，**`max_tokens: 1000`** | **200，34.2s** |
-| 同上，**`max_tokens: 2000`** | **200，72.9s** |
-| 控制组：同端点、同时段、短 prompt | **200，5.0s** |
+### 现象一：非流式请求不返回响应体
 
-**关键点**：显式给出 `max_tokens` 后立即恢复，说明上游和模型本身工作正常，问题只在「未指定 `max_tokens`」这条默认路径——网关既不施加默认上限，也不设读超时。
+**我们发出的请求**：
 
-**影响**：这类"连接保持但零字节"的行为，在客户端侧会让 HTTP 连接、worker 线程、socket 句柄被逐步占用，并发场景下可能耗尽调用方连接池。同时客户端无法区分"网关故障"和"服务在思考"，无法做正确的重试决策。
-
-**建议**：非流式路径配置上游读超时（如 120–300s），超时返回标准 `504` 或 `500` + JSON 错误体；未指定 `max_tokens` 时施加一个默认上限。
-
-### 二、P1（协议可辩解，但下游体验不可接受）：推理预算吃满导致空正文却报成功
-
-**现象**：题目较难时，`reasoning_tokens` 会吃满全部 `completion_tokens` 预算，正文输出 0 字符，但响应是 HTTP 200 + `finish_reason:"length"`。
-
-**决定性证据**（`max_tokens: 2000`）：
-
-```json
-{"usage": {"prompt_tokens": 171, "completion_tokens": 2000, "total_tokens": 2171,
-           "completion_tokens_details": {"reasoning_tokens": 2000}}}
+```
+POST /v1/chat/completions
+{"model":"glm-5.3","messages":[{"role":"user","content":"<长程算法推理题>"}],"stream":false}
 ```
 
-`reasoning_tokens == completion_tokens == max_tokens`，正文预算为 0。`max_tokens` 取 500 / 1000 / 2000 均精确对齐此规律。
+不传 `max_tokens`，curl `-m 110`。
 
-**我们理解**：按 OpenAI 规范 `max_tokens` 确实包含推理 token，因此"截断"本身合规，这里不是指责协议违约。但有两个顾虑：
+**我们收到的**：
 
-1. **下游状态机误判**。标准 SDK 把 `200 + finish_reason:"length"` 视为正常完成，不会抛异常也不触发重试，任务会带着空数据继续流转。生产实践里 fail-loud 优于 fail-silent。
-2. **计费**：为 2000 个 completion tokens 付费，交付 0 字符正文。
+```
+http=000  total=110.002178  size=0
+```
 
-**建议（任一即可）**：
+110 秒内 **0 字节**。没有 HTTP 状态码（`http_code` 为 `000`），没有响应体，没有错误 JSON，连接未关闭。把上限提到 300 秒复测，结果相同。
 
-- 响应中附加可识别字段，例如 `"tokenhub_notice":{"type":"reasoning_budget_exhausted","reasoning_tokens":2000}`
-- 或至少加响应头 `X-TokenHub-Notice: reasoning-budget-exhausted`
-- 计费策略上评估纯推理无正文请求是否全额计 completion 费用
+`/v1/responses` 路由下我们观察到同样的现象：`0 字节，140 秒`。
 
-### 三、P2（功能建议）：无独立推理预算
+**我们做的对照实验**：
 
-我们尝试过三种方式想避开正文饿死，均无效：
+| 我们改动的地方 | 我们收到的 |
+|---|---|
+| 把 prompt 换成 `"Say OK"` | `http=200  total=5.0s`，正常响应体 |
+| 同一条长题，加 `max_tokens:500` | `http=200  total=18.6s  size=2078` |
+| 同一条长题，加 `max_tokens:1000` | `http=200  total=34.2s  size=3746` |
+| 同一条长题，加 `max_tokens:2000` | `http=200  total=72.9s  size=6891` |
 
-- `reasoning_effort: "low"` → 推理仍 100% 占满
-- 用提示降低题目难度 → 推理仍 100% 占满
-- `max_tokens: 20000` → 推理涨到 18283 字符仍未收敛
+**我们观察到的事实**：同一端点、同一时段，短 prompt 5.0 秒返回 200；不传 `max_tokens` 的长题 110–300 秒零字节；传了 `max_tokens` 的同一长题 18.6–72.9 秒返回 200，耗时与 `max_tokens` 大致成比例。
 
-说明推理量由模型内部决定，当前网关无手段约束。**建议参考 Anthropic 的 `thinking.budget_tokens`，提供独立推理预算参数**，调用方即可"给推理留 4000、给正文留 4000"，从根本上解决问题。
+**我们想请教**：不传 `max_tokens` 时，客户端应该预期收到什么？我们目前拿不到状态码，无法判断该重试还是该等待。
 
-### 四、影响范围
+---
 
-三个模型全中：`glm-5.3`、`kimi-k3.1-pro`、`deepseek/deepseek-flash`。
-两条路由全中：`/v1/chat/completions`、`/v1/responses`。
-区别只是触顶速度不同（13.3s 至 290s），不是"有的模型能答出来"。
+### 现象二：HTTP 200，`finish_reason:"length"`，但正文为空
 
-### 五、复现方式
+**我们收到的响应**（`max_tokens:500`，非流式，18.6 秒）：
+
+```json
+{"choices":[{"finish_reason":"length",
+             "message":{"content":"","reasoning_content":<非空>}}],
+ "usage":{"completion_tokens":500,
+          "completion_tokens_details":{"reasoning_tokens":500}}}
+```
+
+`content` 为 0 字符，`reasoning_tokens` 等于 `completion_tokens` 上限。
+
+`max_tokens:2000`、流式、62.8 秒（收到 `[DONE]`）时同样：
+
+```json
+{"usage":{"prompt_tokens":171,"completion_tokens":2000,"total_tokens":2171,
+          "completion_tokens_details":{"reasoning_tokens":2000}}}
+```
+
+**我们记录的 11 组数据**：
+
+| 路由 | stream | max_tokens | effort | 模型 | 我们观测到的耗时 | reasoning | content | finish_reason |
+|---|---|---|---|---|---|---|---|---|
+| `/chat/completions` | true | 默认 | low | glm-5.3 | 95s 超时 | 5252 字符 | **0** | 未收到 |
+| `/chat/completions` | true | 默认 | — | glm-5.3 | 125s 超时 | 7430 字符 | **0** | 未收到 |
+| `/responses` | true | 默认 | — | glm-5.3 | 140s 超时 | 1089 个 delta | **0** | 未收到 |
+| `/chat/completions` | true | 默认 | — | glm-5.3 | 115s 超时 | 6019 字符 | **0** | 未收到 |
+| `/chat/completions` | true | 2000 | — | glm-5.3 | 62.8s | 6315 字符 | **0** | `length` |
+| `/chat/completions` | true | 20000 | — | glm-5.3 | 290s 超时 | 18283 字符 | **0** | 未收到 |
+| `/chat/completions` | true | 2000 | — | deepseek-flash | 13.3s | 7364 字符 | **0** | `length` |
+| `/chat/completions` | true | 2000 | — | kimi-k3.1-pro | 47.7s | 4428 字符 | **0** | `length` |
+| `/chat/completions` | false | 500 | — | glm-5.3 | 18.6s | 非空 | **0** | `length` |
+| `/chat/completions` | false | 1000 | — | glm-5.3 | 34.2s | 非空 | **0** | `length` |
+| `/chat/completions` | false | 2000 | — | glm-5.3 | 72.9s | 6348 字符 | **0** | `length` |
+
+（另有一组换用不同长程推导题，现象相同。）
+
+**我们观察到的事实**：所有空正文的响应中，`reasoning_tokens` 都精确等于 `completion_tokens` 上限，`content` 为 0 字符。
+
+**我们试过但未改变结果的三种做法**：
+- 加 `reasoning_effort:"low"` → `reasoning_tokens` 仍占满
+- 用提示把题目说简单一些 → 仍占满
+- 把 `max_tokens` 提到 20000 → reasoning 仍在增长，290 秒未收敛
+
+**我们想请教**：这种情况下我们的程序收到 200，会把空正文当成正常完成继续往下走。是否有字段或响应头可以让我们识别「这次没有正文」？如果没有，我们只能统一把空正文当失败重试，但那样也会误伤真正该返回空的时候。
+
+---
+
+### 对我们的影响
+
+我们跑的是同一套题、同一批模型、三个不同客户端（自研）。首轮记录的对比结果是：
+
+| 客户端 | 首轮记录 |
+|---|---|
+| A | 通过（150.01 s）|
+| B | 失败（150.00 s）|
+| C | 失败（150.02 s）|
+
+查到上述现象后，意识到这三行无法区分「客户端能力差异」和「接入层未返回内容」，**该列成绩已作废**。
+
+我们已在评测框架里加了独立字段，把「未拿到正文」与「答错」分开记录，不再计入得分。
+
+---
+
+### 我们已知的局限
+
+- 没查 TokenHub 官方文档，`reasoning_effort` 的取值语义我们未验证；若该参数被忽略，上表中带 `low` 的那行需重新解读
+- 未探测是否存在其他可控制推理量的参数
+- 网络经代理，未做路径隔离；不过对照实验（同端点同时段 5.0 秒返回 200）与失败请求（0 字节）是在同一时段交替进行的
+- **未做并发压测**，以上全部是单请求串行实验
+- 每个配置只跑 1 次
+
+---
+
+### 复现命令
 
 ```bash
-KEY=<your-key>
+KEY=<key>
 PROMPT='<任意需要长链推理的题目>'
 
-# P0 复现：不传 max_tokens
+# 现象一：不传 max_tokens
 curl -sS -m 120 -X POST 'https://tokenhub.tencentmaas.com/v1/chat/completions' \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d "{\"model\":\"glm-5.3\",\"messages\":[{\"role\":\"user\",\"content\":\"$PROMPT\"}],\"stream\":false}" \
   -o /dev/null -w 'http=%{http_code} total=%{time_total} size=%{size_download}\n'
-# 实测：http=000 total=110.0 size=0
+# 我们观测到：http=000 total=110.0 size=0
 
 # 对照：传 max_tokens
 curl -sS -m 120 -X POST 'https://tokenhub.tencentmaas.com/v1/chat/completions' \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d "{\"model\":\"glm-5.3\",\"messages\":[{\"role\":\"user\",\"content\":\"$PROMPT\"}],\"stream\":false,\"max_tokens\":500}" \
   -o /tmp/r.json -w 'http=%{http_code} total=%{time_total} size=%{size_download}\n'
-# 实测：http=200 total=18.6 size=2078
+# 我们观测到：http=200 total=18.6 size=2078
+
+# 现象二
+jq '{finish:.choices[0].finish_reason,
+     content_len:(.choices[0].message.content|length),
+     usage:.usage}' /tmp/r.json
+# 我们观测到：{"finish":"length","content_len":0,
+#              "usage":{"completion_tokens":500,
+#              "completion_tokens_details":{"reasoning_tokens":500}}}
 ```
 
-### 六、已知局限（我们主动声明）
-
-- 未取得 TokenHub 官方文档，`reasoning_effort` 的语义未经验证；若该参数被静默忽略，我们关于 P2 的推断需修正
-- 未探测是否已存在独立的推理预算参数（若已支持，P2 可直接绕过）
-- 网络经代理访问，未做路径隔离；但控制组同端点同时段 5.0s 返回，与失败请求 0 字节形成对照
-- 未做并发压测，P0 中"连接池耗尽"是基于架构经验的推断，非实测
-- 每配置 1 次，未做多题系统扫描
-
-完整实验矩阵与报文记录见附件 `TOKENHUB-AUDIT.md`。辛苦转交网关/MaaS 研发团队评估，如需补充实验或提供抓包，我们随时配合。
+以上是我们在客户端侧能观察到的全部内容。如果上述参数用法或场景构造有不合适的地方，也请指正，我们按你们的说明重新验证。需要补充实验或提供抓包，我们随时配合。
 
 ---
 
-## 【工单填写建议】
+## 【工单填写】
 
 - **分类**：云开发 / 大模型知识引擎 / API 网关
-- **标题**：`【高危】TokenHub 网关非流式长推理零字节挂死及空正文 finish_reason 异常`
-- **优先级**：高（P0 部分会影响调用方可用性）
+- **标题**：TokenHub 非流式长推理请求无响应体，及部分响应正文为空
 - **附件**：`TOKENHUB-AUDIT.md`
 
-## 【预期可能的回应，及应对】
+## 【可能被问到的问题，我们的答法】
 
-| 对方可能说 | 我们的回应 |
+| 问题 | 我们的回答 |
 |---|---|
-| 「模型推理久，正常现象」 | 「控制组实验 N500：同一请求加 `max_tokens:500` 后 18.6 秒正常返回。说明不是慢，是默认路径没设超时。」 |
-| 「`max_tokens` 包含推理，符合 OpenAI 规范」 | 「我们不否认这点，P1 已标注为『协议可辩解』。我们的诉求只是加一个可识别的 notice 字段或 header，让下游能判断需要重试。这是 P1 而非 P0。」 |
-| 「`reasoning_effort` 是我们的私有参数，不保证生效」 | 「理解。所以 P2 我们只提『建议提供独立推理预算』，没把它算作缺陷。」 |
-| 「请提供更多样本」 | 「可以，我们可以针对具体模型/题目跑多轮，需要你们指定配置。」 |
+| 「是不是模型推理久？」 | 「同一请求加 `max_tokens:500` 后我们收到 200，18.6 秒。快慢差异在我们这边是能观察到的。」 |
+| 「`max_tokens` 包含推理，符合 OpenAI 规范」 | 「我们理解，所以现象二只请教『有没有字段能识别空正文』，没有把它归为异常。现象一和不传 `max_tokens` 有关，这部分我们想确认该预期什么。」 |
+| 「`reasoning_effort` 不保证生效」 | 「明白，我们只是记录那条请求的观测结果，并在局限里注明未验证语义。」 |
+| 「请提供更多样本」 | 「可以，请指定模型与配置，我们按你们的规格补跑。」 |
