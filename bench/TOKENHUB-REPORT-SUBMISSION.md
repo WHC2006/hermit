@@ -135,21 +135,36 @@ http=000  total=110.002178  size=0
 
 ```bash
 KEY=<key>
-PROMPT='<任意需要长链推理的题目>'
+
+# PROMPT 必须是能触发长思维链的题目。我们用的是下面这道（431 字符），
+# 它是我们实际跑出下述结果的那一条，建议原样使用以便结果对齐。
+# 简单题（如 1+1）不会触发，无法复现。
+PROMPT='A ring has N = 1000000000 bulbs numbered 0, 1, ..., N-1, arranged
+clockwise. All start off. There are M = 200000 rounds. In round k
+(1 <= k <= M) every bulb whose index is a multiple of d_k toggles (on becomes
+off, off becomes on). The step sizes are d_1 = 2, d_2 = 3, and for k >= 3,
+d_k = (d_{k-1} + 2*d_{k-2}) mod 10000 + 1. After all M rounds, let S be the
+sum of the indices of the bulbs that are on. Compute S mod 1000000007.'
+
+# 用 jq 组请求体：PROMPT 里有换行，直接拼字符串会得到 malformed JSON。
+# 之所以知道，是因为我们第一版脚本就是这么写的，被网关以 400 拒绝。
 
 # 现象一：不传 max_tokens
-curl -sS -m 120 -X POST 'https://tokenhub.tencentmaas.com/v1/chat/completions' \
+jq -nc --arg p "$PROMPT" '{model:"glm-5.3",messages:[{role:"user",content:$p}],stream:false}' > /tmp/req.json
+curl -sS -m 110 -X POST 'https://tokenhub.tencentmaas.com/v1/chat/completions' \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
-  -d "{\"model\":\"glm-5.3\",\"messages\":[{\"role\":\"user\",\"content\":\"$PROMPT\"}],\"stream\":false}" \
+  -d @/tmp/req.json \
   -o /dev/null -w 'http=%{http_code} total=%{time_total} size=%{size_download}\n'
 # 我们观测到：http=000 total=110.0 size=0
 
 # 对照：传 max_tokens
+jq -nc --arg p "$PROMPT" '{model:"glm-5.3",messages:[{role:"user",content:$p}],stream:false,max_tokens:500}' > /tmp/req.json
 curl -sS -m 120 -X POST 'https://tokenhub.tencentmaas.com/v1/chat/completions' \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
-  -d "{\"model\":\"glm-5.3\",\"messages\":[{\"role\":\"user\",\"content\":\"$PROMPT\"}],\"stream\":false,\"max_tokens\":500}" \
+  -d @/tmp/req.json \
   -o /tmp/r.json -w 'http=%{http_code} total=%{time_total} size=%{size_download}\n'
-# 我们观测到：http=200 total=18.6 size=2078
+# 我们观测到：http=200 total=22.5 size=1785
+# （原始带尾句的版本是 18.6s / 2078 字节，差异来自 prompt 少了最后一句）
 
 # 现象二
 jq '{finish:.choices[0].finish_reason,
@@ -159,6 +174,11 @@ jq '{finish:.choices[0].finish_reason,
 #              "usage":{"completion_tokens":500,
 #              "completion_tokens_details":{"reasoning_tokens":500}}}
 ```
+
+如果上面这道题在你们环境里没有触发，我们再补充观测数据。我们对触发条件
+的现有认知只有一条：`max_tokens` 给到 500 时 `reasoning_tokens` 就已经占满，
+所以模型单次推理量应当超过 500 tokens；给到 2000 时仍占满，所以可能远超
+2000。更小的 `max_tokens`（例如 100）我们尚未测。
 
 以上是我们在客户端侧能观察到的全部内容。如果上述参数用法或场景构造有不合适的地方，也请指正，我们按你们的说明重新验证。需要补充实验或提供抓包，我们随时配合。
 

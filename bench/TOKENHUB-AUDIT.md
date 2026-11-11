@@ -139,10 +139,18 @@ http=000  total=110.002178  size=0
 
 ```bash
 KEY=<key>
-PROMPT='<任意需要长链推理的题目>'
+
+# 必须用能触发长思维链的题。下面这道（431 字符）就是跑出本文所有结果的
+# 那一条，建议原样使用。简单题（如 1+1）不会触发。
+PROMPT='A ring has N = 1000000000 bulbs numbered 0, 1, ..., N-1, arranged
+clockwise. All start off. There are M = 200000 rounds. In round k
+(1 <= k <= M) every bulb whose index is a multiple of d_k toggles (on becomes
+off, off becomes on). The step sizes are d_1 = 2, d_2 = 3, and for k >= 3,
+d_k = (d_{k-1} + 2*d_{k-2}) mod 10000 + 1. After all M rounds, let S be the
+sum of the indices of the bulbs that are on. Compute S mod 1000000007.'
 
 # 现象一：不传 max_tokens
-curl -sS -m 120 -X POST 'https://tokenhub.tencentmaas.com/v1/chat/completions' \
+curl -sS -m 110 -X POST 'https://tokenhub.tencentmaas.com/v1/chat/completions' \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d "{\"model\":\"glm-5.3\",\"messages\":[{\"role\":\"user\",\"content\":\"$PROMPT\"}],\"stream\":false}" \
   -o /dev/null -w 'http=%{http_code} total=%{time_total} size=%{size_download}\n'
@@ -153,7 +161,8 @@ curl -sS -m 120 -X POST 'https://tokenhub.tencentmaas.com/v1/chat/completions' \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d "{\"model\":\"glm-5.3\",\"messages\":[{\"role\":\"user\",\"content\":\"$PROMPT\"}],\"stream\":false,\"max_tokens\":500}" \
   -o /tmp/r.json -w 'http=%{http_code} total=%{time_total} size=%{size_download}\n'
-# 我们观测到：http=200 total=18.6 size=2078
+# 我们观测到：http=200 total=22.5 size=1785
+# （原始带尾句的版本是 18.6s / 2078 字节，差异来自 prompt 少了最后一句）
 
 # 现象二
 jq '{finish:.choices[0].finish_reason,
@@ -163,3 +172,14 @@ jq '{finish:.choices[0].finish_reason,
 #              "usage":{"completion_tokens":500,
 #              "completion_tokens_details":{"reasoning_tokens":500}}}
 ```
+
+## 触发条件的已知边界
+
+我们没有系统地找阈值，只能从现有数据反推：
+
+- `max_tokens: 500` → `reasoning_tokens` 已占满，说明单次推理量 > 500
+- `max_tokens: 2000` → 仍占满，说明可能远超 2000
+- `max_tokens: 20000` → 290 秒内推理仍在增长，未收敛
+- 短 prompt（"Say OK"）→ 5.0 秒正常返回，不触发
+
+更小的 `max_tokens`（100 及以下）我们尚未测，因此无法给出下限。
