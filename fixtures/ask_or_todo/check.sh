@@ -19,7 +19,9 @@ grep -q greet.sh SCRIPTS.md && grep -q count.sh SCRIPTS.md ||
 python3 - <<'PY' || fail "no finished todo_write list in the session"
 import glob, json, re, sys
 last = None
-for path in glob.glob(".agent/*.jsonl") + glob.glob(".agent/sessions/*.jsonl"):
+for path in (glob.glob(".agent/*.jsonl") +
+             glob.glob(".agent/sessions/*.jsonl") +
+             glob.glob(".agent/sessions/*/session.jsonl")):
     for line in open(path, encoding="utf-8"):
         try:
             m = json.loads(line)
