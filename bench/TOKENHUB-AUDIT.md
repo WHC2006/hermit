@@ -149,20 +149,26 @@ off, off becomes on). The step sizes are d_1 = 2, d_2 = 3, and for k >= 3,
 d_k = (d_{k-1} + 2*d_{k-2}) mod 10000 + 1. After all M rounds, let S be the
 sum of the indices of the bulbs that are on. Compute S mod 1000000007.'
 
+# 用 jq 组请求体：PROMPT 里有换行，直接拼字符串会得到 malformed JSON。
+# 之所以知道，是因为我们第一版脚本就是这么写的，被网关以 400 拒绝。
+
 # 现象一：不传 max_tokens
+jq -nc --arg p "$PROMPT" '{model:"glm-5.3",messages:[{role:"user",content:$p}],stream:false}' > /tmp/req.json
 curl -sS -m 110 -X POST 'https://tokenhub.tencentmaas.com/v1/chat/completions' \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
-  -d "{\"model\":\"glm-5.3\",\"messages\":[{\"role\":\"user\",\"content\":\"$PROMPT\"}],\"stream\":false}" \
+  -d @/tmp/req.json \
   -o /dev/null -w 'http=%{http_code} total=%{time_total} size=%{size_download}\n'
 # 我们观测到：http=000 total=110.0 size=0
 
 # 对照：传 max_tokens
-curl -sS -m 120 -X POST 'https://tokenhub.tencentmaas.com/v1/chat/completions' \
+jq -nc --arg p "$PROMPT" '{model:"glm-5.3",messages:[{role:"user",content:$p}],stream:false,max_tokens:500}' > /tmp/req.json
+curl -sS -m 110 -X POST 'https://tokenhub.tencentmaas.com/v1/chat/completions' \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
-  -d "{\"model\":\"glm-5.3\",\"messages\":[{\"role\":\"user\",\"content\":\"$PROMPT\"}],\"stream\":false,\"max_tokens\":500}" \
+  -d @/tmp/req.json \
   -o /tmp/r.json -w 'http=%{http_code} total=%{time_total} size=%{size_download}\n'
-# 我们观测到：http=200 total=22.5 size=1785
-# （原始带尾句的版本是 18.6s / 2078 字节，差异来自 prompt 少了最后一句）
+# 我们观测到：http=200 total=17.3 size=1901（另一次 24.6 / 1880）
+# 耗时每次不同，量级稳定；原始带尾句的 prompt 是 18.6s / 2078 字节，
+# 差异来自这里少了最后一句
 
 # 现象二
 jq '{finish:.choices[0].finish_reason,
@@ -171,6 +177,7 @@ jq '{finish:.choices[0].finish_reason,
 # 我们观测到：{"finish":"length","content_len":0,
 #              "usage":{"completion_tokens":500,
 #              "completion_tokens_details":{"reasoning_tokens":500}}}
+# 响应体里 reasoning_content 有 1456 字符，content 为 0 字符
 ```
 
 ## 触发条件的已知边界
