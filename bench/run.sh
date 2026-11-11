@@ -109,6 +109,20 @@ ANS=""
 OK=0
 if [[ -n $ANS && $ANS == "$WANT" ]]; then OK=1; fi
 
+# TokenHub can burn the whole completion budget on reasoning and then report
+# finish_reason=length with an empty body (see bench/TOKENHUB-AUDIT.md). That is
+# an infrastructure fault, not a wrong answer; scoring it as "wrong" would read
+# as "this agent is worse" when in fact nobody was given anything to work with.
+VERDICT=wrong
+if [[ $OK -eq 1 ]]; then
+  VERDICT=pass
+elif [[ $TIMED_OUT -eq 1 ]]; then
+  VERDICT=timeout
+elif grep -q '"finish_reason": *"length"' "$WORK/.stdout" 2>/dev/null &&
+     ! grep -q '"content": *"[^"]' "$WORK/.stdout" 2>/dev/null; then
+  VERDICT=gateway_fault
+fi
+
 # token usage, best effort per agent
 # tokens.py knows all three formats; a null here means "not measured", and the
 # scorer must report it as such rather than folding a 0 into an average.
@@ -118,13 +132,13 @@ TOKENS=$(python3 "$HERE/tokens.py" "$AGENT" "$WORK" 2>/dev/null)
 jq -nc --arg a "$AGENT" --arg m "$MODEL" --arg p "$PID" \
        --argjson ok "$OK" --arg ans "$ANS" --arg want "$WANT" \
        --argjson wall "$WALL" --argjson rc "$RC" --argjson to "$TOKENS" \
-       --argjson tmo "$TIMED_OUT" \
+       --argjson tmo "$TIMED_OUT" --arg v "$VERDICT" \
   '{agent:$a, model:$m, id:$p, ok:($ok==1), answer:$ans, want:$want,
-    wall_s:$wall, exit:$rc, tokens:$to, timed_out:($tmo==1)}' \
+    wall_s:$wall, exit:$rc, tokens:$to, timed_out:($tmo==1), verdict:$v}' \
   >> "$RESULTS/$AGENT-$(echo "$MODEL" | tr '/' '_').jsonl"
 
-printf '%-9s %-18s %-4s %s %7ss %s\n' "$AGENT" "$MODEL" "$PID" \
-  "$([[ $OK -eq 1 ]] && echo PASS || echo fail)" "$WALL" \
+printf '%-9s %-18s %-4s %-13s %7ss %s\n' "$AGENT" "$MODEL" "$PID" \
+  "$(echo "${VERDICT^^}")" "$WALL" \
   "$([[ $OK -eq 1 ]] && echo "= $ANS" || echo "got ${ANS:-<none>} want $WANT")"
 
 [[ $KEEP == --keep ]] || rm -rf "$WORK"

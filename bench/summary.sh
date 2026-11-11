@@ -24,10 +24,13 @@ cat "${FILES[@]}" | jq -s '
     tok:     (map(select(.tokens != null) | .tokens) | add // 0),
     tok_n:   (map(select(.tokens != null)) | length),
     tmo:     (map(select(.timed_out)) | length),
-    wrong:   (map(select((.ok|not) and (.timed_out|not))) | length)
+    gw:      (map(select(.verdict == "gateway_fault")) | length),
+    wrong:   (map(select((.ok|not) and (.timed_out|not)
+                         and (.verdict != "gateway_fault"))) | length)
   })
   | sort_by([-.pass, .wall_ok])
-  | (["agent","model","pass","rate","wall_s","wall_ok_s","tok/cell","tok_n","tmo","wrong"] | @tsv),
+  | (["agent","model","pass","rate","wall_s","wall_ok_s","tok/cell","tok_n",
+      "tmo","gw_fault","wrong"] | @tsv),
     (.[] | [ .agent, .model,
              "\(.pass)/\(.n)",
              "\((.pass * 100 / .n) | floor)%",
@@ -35,18 +38,20 @@ cat "${FILES[@]}" | jq -s '
              (.wall_ok | floor | tostring),
              (if .tok_n > 0 then ((.tok / .tok_n) | floor | tostring) else "-" end),
              (.tok_n | tostring),
-             (.tmo | tostring), (.wrong | tostring) ] | @tsv)
+             (.tmo | tostring), (.gw | tostring), (.wrong | tostring) ] | @tsv)
 ' -r | column -t -s $'\t'
 
 if [[ ${1:-} == --detail ]]; then
   echo
-  echo "== per problem: P pass, . wrong, T timed out"
+  echo "== per problem: P pass, . wrong, T timeout, G gateway fault (not scored)"
   cat "${FILES[@]}" | jq -s '
     (map(.id) | unique) as $ids
     | (group_by([.agent, .model])
        | map({key: "\(.[0].agent)/\(.[0].model)",
               value: (map({key: .id,
-                           value: (if .ok then "P" elif .timed_out then "T" else "." end)})
+                           value: (if .ok then "P"
+                                   elif .verdict == "gateway_fault" then "G"
+                                   elif .timed_out then "T" else "." end)})
                       | from_entries)})
        | from_entries) as $m
     | (["cell"] + $ids | @tsv),

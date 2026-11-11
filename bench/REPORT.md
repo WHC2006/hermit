@@ -4,6 +4,11 @@ Status: **partially run**. The harness, the reference answers and the judging
 are verified; the full 3 x 3 x 23 matrix has not been run. Numbers that follow
 are real measurements, marked with their sample size.
 
+See `TOKENHUB-AUDIT.md` in this directory: the P23 column is **void**, because
+the gateway returns a reasoning-only response with no content, and the harness
+now records `verdict:"gateway_fault"` so an infrastructure fault can never be
+scored as a wrong answer.
+
 ## 1. What the benchmark is
 
 23 problems, every answer a single integer, every answer cross-checked by two
