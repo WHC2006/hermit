@@ -17,6 +17,12 @@ extern "C" {
  * verify has no room left in the default budget. */
 #define CST_DEFAULT_MAX_STEPS_MATH 80
 #define CST_DEFAULT_TOOL_OUT_CAP (16 * 1024)
+/* Completion cap sent when the gateway cannot work without one and the user
+ * never set it. Enough for a long derivation plus the answer; raised when a
+ * reply is proved to have been cut off by the cap rather than by the model. */
+#define CST_DEFAULT_MAX_TOKENS 8192
+/* How far the cap may grow while a single reply is still being cut off. */
+#define CST_MAX_TOKENS_CEILING 65536
 
 typedef enum {
   CST_ROLE_SYSTEM = 0,
@@ -283,6 +289,10 @@ typedef struct {
   int cache_reported;
   long completion_tokens;
   long cached_tokens;      /* prompt tokens read from the provider's cache */
+  /* Reasoning a gateway billed as completion but never delivered as text.
+   * TokenHub reports completion_tokens == reasoning_tokens with content "". */
+  long reasoning_tokens;
+  int reasoning_reported; /* the provider sent completion_tokens_details */
   long cache_miss_tokens;  /* prompt tokens billed at the full input price */
   long cache_write_tokens; /* prompt tokens written to the cache (Anthropic) */
   double t_first_byte_ms; /* relative to request start; -1 if none */
@@ -594,6 +604,11 @@ typedef struct {
   int reasoning_passback; /* history keeps reasoning_content (DeepSeek) */
   int prefix_completion;  /* assistant "prefix": true via <base>/beta */
   int vision;             /* 1 takes images, 0 text only, -1 unknown */
+  /* The gateway returns no body at all, for as long as the model keeps
+   * thinking, when "max_tokens" is absent (TokenHub). A completion cap is
+   * therefore mandatory here: without one the request can end in `http_code
+   * 000` after minutes with zero bytes. */
+  int needs_max_tokens;
 } cst_model_caps_t;
 /* CST_NO_CACHE_HINTS=1 forces CST_CACHE_AUTO. */
 void cst_model_caps(const char *provider, const char *api_base,

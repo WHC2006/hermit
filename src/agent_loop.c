@@ -891,6 +891,12 @@ struct cst_agent {
   int hints_off;   /* the provider refused cache hints (HTTP 400) */
   int images_off;  /* the provider refused a request with images (HTTP 400) */
   char images_off_model[128]; /* ...for this model */
+  /* Completion cap this turn actually sends. Starts at cfg.max_tokens, or at
+   * CST_DEFAULT_MAX_TOKENS when the gateway cannot answer without one; grows
+   * while the provider proves it was the cap, not the model, that stopped the
+   * reply (reasoning_tokens == cap, or finish_reason "length"). */
+  int cap_tokens;
+  int cap_grows;   /* this turn may raise cap_tokens on a cut-off reply */
   char cache_key[128];
   cst_usage_t usage, turn_usage;
 };
@@ -2335,7 +2341,7 @@ static void fill_request(cst_agent_t *a, cst_llm_request_t *req,
   req->tool_out_cap = a->cfg.tool_out_cap;
   req->temperature = a->cfg.temperature;
   req->top_p = a->cfg.top_p;
-  req->max_tokens = a->cfg.max_tokens;
+  req->max_tokens = a->cap_tokens;
   if (cst_protocol_is_native(proto)) {
     req->enable_tools = 1;
     req->tool_cfg = &a->cfg;
@@ -3219,6 +3225,11 @@ static void emit_step_metrics(turn_t *t, const cst_llm_stats_t *st, int lrc,
   cJSON_AddNumberToObject(o, "prompt_tokens", (double)st->prompt_tokens);
   cJSON_AddNumberToObject(o, "completion_tokens",
                           (double)st->completion_tokens);
+  if (st->reasoning_reported) {
+    cJSON_AddNumberToObject(o, "reasoning_tokens",
+                            (double)st->reasoning_tokens);
+    cJSON_AddNumberToObject(o, "max_tokens_sent", (double)t->a->cap_tokens);
+  }
   cJSON_AddNumberToObject(o, "cached_tokens", (double)st->cached_tokens);
   cJSON_AddNumberToObject(o, "cache_miss_tokens",
                           (double)st->cache_miss_tokens);
@@ -3370,6 +3381,20 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
   const cst_protocol_t proto = a->cfg.protocol;
   const double turn_t0 = os_now_ms();
   memset(&a->turn_usage, 0, sizeof(a->turn_usage));
+
+  /* A gateway that ships nothing until "max_tokens" says when to stop makes a
+   * cap mandatory (bench/TOKENHUB-AUDIT.md: no cap -> 110-300 s, zero bytes,
+   * http_code 000). The user's own cap wins; the default only fills a hole. */
+  {
+    cst_model_caps_t caps;
+    cst_model_caps(a->cfg.provider, a->cfg.api_base, a->cfg.model, &caps);
+    a->cap_tokens = a->cfg.max_tokens;
+    a->cap_grows = 0;
+    if (a->cap_tokens <= 0 && caps.needs_max_tokens) {
+      a->cap_tokens = CST_DEFAULT_MAX_TOKENS;
+      a->cap_grows = 1;
+    }
+  }
 
   ensure_system(a);
   sync_notes(a);
@@ -3726,13 +3751,37 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
     }
     turn_free(&t);
 
-    /* Headless / unattended turns allow more empty-answer retries so a
-     * flaky gateway does not end the turn blank. CST_EMPTY_RETRIES overrides. */
+    /* Empty answer. Two different faults look identical from here, and only
+     * one of them is fixed by asking again: a flaky gateway (retry as-is), or
+     * the completion cap spent entirely on reasoning — TokenHub then answers
+     * 200 with finish_reason "length", content "", and reasoning_tokens equal
+     * to the cap. Resending the same cap would burn the same minutes for the
+     * same empty body, so that case raises the cap instead. */
     {
+      int cut_by_cap =
+          st.reasoning_reported && a->cap_tokens > 0 &&
+          st.reasoning_tokens >= a->cap_tokens && !t.ncalls;
       int empty_cap = a->cfg.headless ? 4 : 2;
       const char *env_er = hermit_getenv("EMPTY_RETRIES");
       if (env_er && atoi(env_er) > 0)
         empty_cap = atoi(env_er);
+      if (cut_by_cap && a->cap_grows) {
+        int grown = a->cap_tokens * 2;
+        if (grown > CST_MAX_TOKENS_CEILING)
+          grown = CST_MAX_TOKENS_CEILING;
+        if (grown > a->cap_tokens && step + 1 < a->cfg.max_steps) {
+          char msg[192];
+          snprintf(msg, sizeof(msg),
+                   "all %ld reasoning tokens used the %d-token cap — retrying "
+                   "with %d...",
+                   st.reasoning_tokens, a->cap_tokens, grown);
+          a->cap_tokens = grown;
+          empty_retries++;
+          nudge = NUDGE_EMPTY;
+          hook_status(&t, msg);
+          continue;
+        }
+      }
       if (empty_retries < empty_cap && step + 1 < a->cfg.max_steps) {
         empty_retries++;
         nudge = NUDGE_EMPTY;

@@ -959,6 +959,19 @@ static void handle_payload(sse_t *s, const char *payload) {
       s->st->prompt_tokens = (long)pt->valuedouble;
     if (cJSON_IsNumber(ct))
       s->st->completion_tokens = (long)ct->valuedouble;
+    /* Reasoning billed as completion. TokenHub sets reasoning_tokens equal to
+     * the completion cap and then ships content:"", so the one number that
+     * explains an empty answer is this one. */
+    {
+      const cJSON *cdet =
+          cJSON_GetObjectItemCaseSensitive(usage, "completion_tokens_details");
+      const cJSON *rt =
+          cJSON_GetObjectItemCaseSensitive(cdet, "reasoning_tokens");
+      if (cJSON_IsNumber(rt)) {
+        s->st->reasoning_tokens = (long)rt->valuedouble;
+        s->st->reasoning_reported = 1;
+      }
+    }
     if (cJSON_IsNumber(hit) || cJSON_IsNumber(cached) || cJSON_IsNumber(aread))
       s->st->cache_reported = 1;
     if (cJSON_IsNumber(hit))

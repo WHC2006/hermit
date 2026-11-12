@@ -863,6 +863,14 @@ void cst_model_caps(const char *provider, const char *api_base,
   cst_model_info_t mi;
   cst_model_info(provider, model, &mi);
   out->vision = mi.vision;
+  /* Gateways that stream nothing at all until "max_tokens" says when to
+   * stop: TokenHub drops the whole response while the model is still
+   * reasoning, so a request without a cap can end after minutes with zero
+   * bytes and no status code (bench/TOKENHUB-AUDIT.md). They need a cap
+   * even when the user never set one. */
+  if ((provider && strcmp(provider, "tokenhub") == 0) ||
+      (api_base && strstr(api_base, "tokenhub.tencentmaas.com")))
+    out->needs_max_tokens = 1;
   const char *e = hermit_getenv("NO_CACHE_HINTS");
   if ((e && e[0] == '1') || !model)
     return;
