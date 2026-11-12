@@ -218,6 +218,12 @@ TEST_OS_SRC = src/os_compat.c src/os_win.c src/util.c
 .PHONY: all clean check demo test-math-eval sashidown-lib cmake-gcc cmake-clang asan install \
 	uninstall install-service help hermit-font cst-agent
 
+# The first target in this file is the static pattern rule for the vendored
+# .o files, which would otherwise become the default goal: a bare `make`
+# built monocypher.o, exited 0, and left no hermit binary behind. Say it
+# explicitly so `make` means what every script and every reader assumes.
+.DEFAULT_GOAL := all
+
 all: sashidown-lib hermit $(CST_CORE_LIB)
 
 # Compat alias: many scripts still say `make cst-agent`.
