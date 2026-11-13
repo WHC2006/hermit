@@ -275,6 +275,21 @@ int main(void) {
   CHECK_REFUSED(cst_math_integrate_text(k, "1^x", "x"), "not 1");
   CHECK_REFUSED(cst_math_integrate_text(k, "e^(x^2)", "x"), "linear");
 
+  /* ---- 1/x^k integrates: one spelling, one verdict ----
+   * The shape reached partial fractions, which refuses repeated linear
+   * factors, so 1/x^2 was refused while x^(-2) — the same integral — was
+   * accepted. Both go through the power rule now, and the pole is still
+   * published: an antiderivative that hides x != 0 would let a derivation
+   * cross it. */
+  CHECK_HAS(cst_math_integrate_text(k, "1/x^2", "x"), "-1/x");
+  CHECK_HAS(cst_math_integrate_text(k, "x^(-2)", "x"), "-1/x");
+  CHECK_HAS(cst_math_integrate_text(k, "1/x^3", "x"), "-1/(2*x^2)");
+  /* the domain travels beside the answer, not inside it */
+  CHECK_TEXT(strdup(cst_math_conditions(k)), "x != 0");
+  /* a linear base with a slope carries 1/slope */
+  CHECK_HAS(cst_math_integrate_text(k, "1/(x+1)^2", "x"), "-1/(x + 1)");
+  CHECK_HAS(cst_math_integrate_text(k, "1/(2*x+1)^2", "x"), "1/(4*x + 2)");
+
   /* ---- one round of by parts, LIATE choosing u ----
    * The remaining integral has to be a table entry: the recursion is allowed
    * once, so every one of these is finished by the ordinary path. */
@@ -330,8 +345,12 @@ int main(void) {
   /* deg(num) >= deg(den): the polynomial part is divided out first */
   CHECK_HAS(cst_math_integrate_text(k, "x^2/(x^2+1)", "x"), "x - atan(x)");
   /* Refusals name the shape: repeated factor, irrational pole, and a quartic
-   * that is neither all-linear nor linear-times-one-quadratic. */
-  CHECK_REFUSED(cst_math_integrate_text(k, "1/(x-1)^2", "x"),
+   * that is neither all-linear nor linear-times-one-quadratic. `1/(x-1)^2` is
+   * NOT in this list any more: a repeated linear factor under a constant
+   * numerator is the power rule, and it is answered. The same factor written
+   * as an expanded quadratic still needs a decomposition the kernel does not
+   * do, and still refuses by name. */
+  CHECK_REFUSED(cst_math_integrate_text(k, "1/(x^2+2*x+1)", "x"),
                 "repeated linear factor");
   CHECK_REFUSED(cst_math_integrate_text(k, "1/(x^2-2)", "x"), "irrational");
   CHECK_REFUSED(cst_math_integrate_text(k, "1/(x^4+x+1)", "x"),

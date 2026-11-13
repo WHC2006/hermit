@@ -311,8 +311,9 @@ pf-017 | integrate | x/(2*x^2+2) | 1/4*ln(x^2 + 1)
 # And the leading coefficient must not break the monic path it sits beside.
 pf-018 | integrate | 1/(3*x^2+3) | 1/3*atan(x)
 # Refusals name the shape, never approximate it:
-#   a repeated factor needs a different decomposition
-pf-011 | integrate | 1/(x-1)^2 | !repeated linear factor
+#   a repeated factor that is only visible after expanding the denominator
+#   still needs a different decomposition
+pf-011 | integrate | 1/(x^2+2*x+1) | !repeated linear factor
 #   an irrational pole is not turned into an invented log
 pf-012 | integrate | 1/(x^2-2) | !irrational
 #   sqrt(3)/2 appears in the arctan argument: refused by name

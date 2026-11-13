@@ -53,6 +53,15 @@ static node *integrate_power(cst_math_t *m, node *base, int exp, int var) {
     rat_t c;
     rat_norm(&c, 1, (i128)n);
     node *coef = num_node(m, c);
+    /* x^n with n negative has no N_POW spelling here: pow_node's exp field
+     * uses -1 as the sentinel for a *symbolic* exponent, so pow_node(x, -2)
+     * counts as x^u and every later pass treats it as a different object. A
+     * negative power is written as a division instead, the way the parser
+     * already stores x^(-2). */
+    if (n < 0) {
+      node *up = pow_node(m, var_node(m, var), -n);
+      return up ? bin_node(m, N_DIV, coef, up) : NULL;
+    }
     node *up = pow_node(m, var_node(m, var), n);
     return bin_node(m, N_MUL, coef, up);
   }
@@ -156,6 +165,84 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
     if (!depends_b) {
       node *a = integ_node(m, n->a, var, depth + 1, parts);
       return a ? bin_node(m, N_DIV, a, n->b) : NULL;
+    }
+    /* A constant numerator over a power of a linear expression is the power
+     * rule with a negative exponent: 1/x^2 -> -1/x, 1/(x+1)^2 -> -1/(x+1).
+     * Without this the shape fell through to partial fractions, where a
+     * repeated linear factor was refused — so 1/x^2 was refused while
+     * x^(-2) was accepted, two spellings of one integral with two verdicts.
+     *
+     * "linear" is decided by differentiating the base and asking whether the
+     * slope is constant; the antiderivative is then verified by
+     * differentiating back, so a base that is not linear cannot slip through
+     * silently. */
+    {
+      int num_dep = 0;
+      int seen[MAX_VARS] = {0};
+      int maxv = 0;
+      collect_vars(n->a, seen, &maxv);
+      num_dep = seen[var];
+      if (!num_dep) {
+        node *powbase = NULL;
+        int exp = 0;
+        if (n->b->kind == N_VAR && n->b->var == var) {
+          exp = 1;
+          powbase = n->b;
+        } else if (n->b->kind == N_POW && n->b->a && n->b->exp > 0) {
+          exp = n->b->exp;
+          powbase = n->b->a;
+        }
+        if (powbase && exp > 0) {
+          node *slope = diff_node(m, powbase, var, 0);
+          int sd[MAX_VARS] = {0}, smax = 0;
+          if (slope)
+            slope = canon_node(m, slope);
+          if (slope)
+            collect_vars(slope, sd, &smax);
+          if (slope && !sd[var]) {
+            rat_t slope_r;
+            int slope_exact = 0;
+            {
+              poly sp;
+              if (poly_from_node(m, slope, &sp) == 0 &&
+                  poly_combine(m, &sp) == 0 && sp.n == 1 && !sp.head->mono)
+                slope_exact = 1, slope_r = sp.head->coef;
+            }
+            if (slope_exact && !rat_zero(slope_r)) {
+              /* the pole of the base leaves the domain: publish it */
+              upoly_t bnum, bden;
+              if (up_rational(m, powbase, var, &bnum, &bden, 0) == 0 &&
+                  bnum.deg == 1 && bden.deg == 0 && !rat_zero(bden.c[0])) {
+                rat_t root;
+                if (rat_div(bnum.c[0], bnum.c[1], &root) == 0) {
+                  root.n = -root.n;
+                  char rt[64], cond[MAX_NAME + 80];
+                  rat_text(root, rt, sizeof rt);
+                  snprintf(cond, sizeof cond, "%s != %s", m->vars[var], rt);
+                  cond_note(m, cond);
+                }
+              }
+              rat_t c;
+              /* ∫ base^-k = -1/((k-1) * a * base^(k-1)) for k > 1; k = 1 is
+               * the logarithm, handled below. */
+              if (exp == 1) {
+                node *anti = integrate_power(m, powbase, -1, var);
+                if (anti)
+                  return bin_node(m, N_MUL, n->a, anti);
+              } else {
+                rat_norm(&c, -1, (i128)(exp - 1));
+                node *coef = num_node(m, c);
+                node *up = pow_node(m, powbase, exp - 1);
+                node *den = up ? bin_node(m, N_MUL, up, slope) : NULL;
+                node *quot = den ? bin_node(m, N_DIV, coef, den) : NULL;
+                node *out = quot ? bin_node(m, N_MUL, n->a, quot) : NULL;
+                if (out)
+                  return out;
+              }
+            }
+          }
+        }
+      }
     }
     /* cancel first: (x^2-1)/(x-1) integrates as x+1 */
     node *c = cancel_common_factor(m, n, var);
