@@ -344,7 +344,7 @@ tests/i128_equiv:
 
 # Build test binaries with make -j; run them one-by-one for readable logs.
 check: sashidown-lib $(TESTS) tools/calc_cli tools/calc_smoke
-	@set -e; for t in $(TESTS); do echo "== $$t"; ./$$t; done
+	@set -e; for t in $(TESTS); do echo "== $$t"; if [ -x $$t ]; then ./$$t; else sh $$t.sh; fi; done
 	@echo "== tools/calc_smoke"; ./tools/calc_smoke >/dev/null
 	@echo "== tests/math_eval"; python3 tests/math_eval/run.py
 

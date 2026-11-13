@@ -89,13 +89,17 @@ int cst_i128_to_int(cst_i128 v) { return (int)v.lo; }
 int64_t cst_i128_to_i64(cst_i128 v) { return (int64_t)v.lo; }
 
 long double cst_i128_to_ld(cst_i128 v) {
-  /* Split at 2^64 so no single conversion loses more than the mantissa can
-   * hold; the compiler's 64-bit-to-long-double conversion is exact on x86
-   * (64-bit mantissa). */
+  /* Convert the magnitude, then apply the sign. Doing it the other way round is
+   * wrong for negatives: their halves are two's complement, so casting v.hi
+   * straight to long double reads the sign-extension (~0) as a giant positive
+   * number. That silently turned -1/2 into something near -2^64, which broke
+   * the integration verifier (it re-differentiates and compares numerically)
+   * while every exact integer path still looked fine. */
   const long double two64 = 18446744073709551616.0L;
-  const long double hi = (long double)v.hi, lo = (long double)v.lo;
-  const long double mag = hi * two64 + lo;
-  return cst_i128_is_neg(v) ? -mag : mag;
+  const int neg = cst_i128_is_neg(v);
+  const cst_i128 m = neg ? cst_i128_neg(v) : v;
+  const long double mag = (long double)m.hi * two64 + (long double)m.lo;
+  return neg ? -mag : mag;
 }
 
 int cst_i128_fits_i64(cst_i128 v, int64_t *out) {
