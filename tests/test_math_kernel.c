@@ -86,13 +86,25 @@ int main(void) {
   CHECK_TEXT(cst_math_simplify(k, "3x + 2x"), "5*x");
   CHECK_TEXT(cst_math_simplify(k, "2(x+1)"), "2*x + 2");
   CHECK_TEXT(cst_math_simplify(k, "sin(x)*sin(x)"), "sin(x)^2");
-  /* a name followed by '(' is a call, and an unknown call is refused rather
-   * than read as a product. The old rule — "an unknown name is a variable
-   * product" — is what made log10(x) silently mean log10*x, and a wrong
-   * answer that looks settled is worse than a refusal naming the reason. */
+  /* a name followed by '(' is a call, and an unknown *compound* name is refused
+   * rather than read as a product. The old rule — "any unknown name is a
+   * variable product" — is what made log10(x) silently mean log10*x, and a
+   * wrong answer that looks settled is worse than a refusal naming the
+   * reason. */
   CHECK_REFUSED(cst_math_simplify(k, "foo(x)"), "not a function");
   CHECK_REFUSED(cst_math_simplify(k, "log10(x)"), "not a function");
   CHECK_REFUSED(cst_math_simplify(k, "sinh(x)"), "not a function");
+  /* ... but a *single* letter is the notation for a product, not a call:
+   * x(x+1) is a factored polynomial, and 2(x+1) and (x+1)(x-1) already worked.
+   * Refusing only this one spelling was friction that bought nothing —
+   * log10 and sinh are compound names, which the check still catches. The
+   * ambiguity is real (f(x) could be a function application) and is pinned
+   * below as a deliberate choice rather than left to chance. */
+  CHECK_TEXT(cst_math_simplify(k, "x(x+1)"), "x^2 + x");
+  CHECK_TEXT(cst_math_simplify(k, "2x(x+1)"), "2*x^2 + 2*x");
+  CHECK_TEXT(cst_math_simplify(k, "x(x+1)(x-1)"), "x^3 - x");
+  CHECK_TEXT(cst_math_simplify(k, "a(b+c)"), "a*b + a*c");
+  CHECK_TEXT(cst_math_simplify(k, "f(x)"), "x*f"); /* canonical order */
   /* log and lg are the natural logarithm, as people write it */
   CHECK_TEXT(cst_math_simplify(k, "log(x)"), "ln(x)");
   CHECK_TEXT(cst_math_simplify(k, "lg(x)"), "ln(x)");

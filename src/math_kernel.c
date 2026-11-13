@@ -1070,19 +1070,25 @@ static node *parse_primary(lex_t *L, int depth) {
       fail(L, "too many variables (max 16, names under 32 bytes)");
       return NULL;
     }
-    /* `log10(x)`, `f(x)`, `sinh(x)`: a name followed by '(' is a function
-     * call, and this kernel does not know it. Reading it as a product
-     * (log10 * x) is a settled-looking wrong answer, so refuse instead. */
+    /* `log10(x)`, `sinh(x)`, `foo(x)`: a *compound* name followed by '(' is a
+     * function call, and this kernel does not know it. Reading it as a product
+     * (log10 * x) is a settled-looking wrong answer, so refuse instead.
+     *
+     * A single letter is not that case: in algebraic notation `x(x+1)` and
+     * `2x(x+1)` are products, and they are how people write a factored
+     * polynomial every day. Refusing them was friction with no protection
+     * bought — `log10` and `sinh` are compound names, which is exactly the
+     * shape this check is left to catch. */
     {
       size_t at = L->i + k;
       while (L->s[at] == ' ' || L->s[at] == '\t')
         at++;
-      if (L->s[at] == '(') {
+      if (k > 1 && L->s[at] == '(') {
         snprintf(L->m->err, sizeof L->m->err,
                  "'%.*s(' is not a function this kernel knows. Available: "
                  "sin cos tan asin acos atan sqrt exp ln log lg abs "
-                 "(and `log` is ln)",
-                 (int)(k > 24 ? 24 : k), name);
+                 "(and `log` is ln). For a product write %.*s*(...).",
+                 (int)(k > 24 ? 24 : k), name, (int)(k > 24 ? 24 : k), name);
         L->err = 1;
         return NULL;
       }
