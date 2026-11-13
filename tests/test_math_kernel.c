@@ -494,6 +494,18 @@ int main(void) {
   CHECK_TEXT(cst_math_simplify(k, "sin x + 1"), "sin(x) + 1");
   CHECK_TEXT(cst_math_simplify(k, "ln x"), "ln(x)");
   CHECK_TEXT(cst_math_simplify(k, "sqrt 2"), "sqrt(2)");
+  /* the no-paren argument runs over the adjacent factors, which is how it is
+   * written: sin 2x is sin(2x), not sin(2)*x. It stops at an operator and at
+   * another function name, so sin x + 1 and sin x cos x still mean what they
+   * look like. Reading sin 2x as sin(2)*x was a wrong answer that printed as
+   * a perfectly ordinary expression. */
+  CHECK_TEXT(cst_math_simplify(k, "sin 2x"), "sin(2*x)");
+  CHECK_TEXT(cst_math_simplify(k, "2 sin 2x"), "2*sin(2*x)");
+  CHECK_TEXT(cst_math_simplify(k, "ln 2x"), "ln(2*x)");
+  CHECK_TEXT(cst_math_simplify(k, "cos 2x + 1"), "cos(2*x) + 1");
+  CHECK_TEXT(cst_math_simplify(k, "sin x cos x"), "cos(x)*sin(x)");
+  /* sin 2pi is 0 exactly: the bare argument is 2*pi, and the pi table fires */
+  CHECK_TEXT(cst_math_simplify(k, "sin 2pi"), "0");
   /* sin^2(x) is (sin x)^2 */
   CHECK_TEXT(cst_math_simplify(k, "sin^2(x)"), "sin(x)^2");
   CHECK_TEXT(cst_math_simplify(k, "sin^2 x"), "sin(x)^2");

@@ -844,6 +844,7 @@ static node *parse_expr(lex_t *L, int depth);
 static node *parse_power(lex_t *L, int depth);
 static int starts_primary(lex_t *L);
 static node *parse_abs_arg(lex_t *L, int depth);
+static node *parse_bare_arg(lex_t *L, int depth);
 
 static int word_at(const char *p, const char *w) {
   size_t n = strlen(w);
@@ -1045,17 +1046,14 @@ static node *parse_primary(lex_t *L, int depth) {
           return NULL;
         return outer_exp >= 0 ? pow_node(L->m, call, outer_exp) : call;
       }
-      /* sin x — no parentheses. Only a single primary is taken as the
-       * argument, so `sin x^2` is sin(x^2) (power binds first) and
-       * `sin x + 1` is sin(x)+1. Anything wider has to be parenthesised:
-       * guessing where the argument ends is how a calculator silently
-       * answers a different question. */
+      /* sin x — no parentheses. See parse_bare_arg: the argument runs over the
+       * adjacent factors, so `sin 2x` is sin(2x) and `sin x^2` is sin(x^2). */
       if (!isdigit(peek(L)) && peek(L) != '.' && peek(L) != '(' &&
           !isalpha(peek(L)) && peek(L) != '_') {
         fail(L, "expected '(' or an argument after a function name");
         return NULL;
       }
-      node *arg = parse_power(L, depth + 1);
+      node *arg = parse_bare_arg(L, depth);
       if (!arg)
         return NULL;
       node *call = func_node(L->m, fn, arg);
@@ -1247,6 +1245,55 @@ static node *parse_abs_arg(lex_t *L, int depth) {
       continue;
     }
     return left; /* the closing '|' */
+  }
+}
+
+/* Is the next token a function name (or `mod`)? A bare function application
+ * stops there: `sin x cos x` is sin(x)*cos(x), not sin(x*cos(x)). */
+static int at_fn_name(lex_t *L) {
+  skip_ws(L);
+  const char *p = L->s + L->i;
+  char w[MAX_NAME];
+  size_t k = 0;
+  while ((isalnum((unsigned char)*p) || *p == '_') && k + 1 < sizeof w)
+    w[k++] = *p++;
+  w[k] = 0;
+  if (!k)
+    return 0;
+  if (strcmp(w, "log") == 0 || strcmp(w, "lg") == 0 || strcmp(w, "mod") == 0)
+    return 1;
+  for (int i = 0; i < F_PI; i++)
+    if (strcmp(w, FN_NAME[i]) == 0)
+      return 1;
+  return 0;
+}
+
+/* The argument of a function written without parentheses. Convention carries
+ * the application over the run of adjacent factors — numbers, variables and
+ * the constants — so `sin 2x` is sin(2x) and `sin 2pi` is sin(2*pi), which is
+ * how textbooks write them. It stops at an operator, at `mod`, and at another
+ * function name, so `sin x + 1` is sin(x)+1 and `sin x cos x` is
+ * sin(x)*cos(x). Reading `sin 2x` as sin(2)*x — one power and then a product
+ * outside the call — was a wrong answer that looked settled. */
+static node *parse_bare_arg(lex_t *L, int depth) {
+  node *arg = parse_power(L, depth + 1);
+  if (!arg)
+    return NULL;
+  for (;;) {
+    int c = peek(L);
+    node *next;
+    if (isdigit(c) || c == '.') {
+      next = parse_number(L);
+    } else if (isalpha(c) || c == '_') {
+      if (at_fn_name(L))
+        return arg;
+      next = parse_power(L, depth + 1);
+    } else {
+      return arg;
+    }
+    if (!next)
+      return NULL;
+    arg = bin_node(L->m, N_MUL, arg, next);
   }
 }
 
