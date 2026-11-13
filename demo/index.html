@@ -144,16 +144,29 @@ function advanceRatio() {
 }
 
 let fitted = 0;
+function gridBox() {
+  const s = termEl.querySelector(".xterm-screen");
+  return s ? [s.offsetWidth, s.offsetHeight] : null;
+}
 function fitFont() {
-  const box = termEl.getBoundingClientRect();
-  if (!box.width || !box.height) return;
+  const maxW = termEl.clientWidth, maxH = termEl.clientHeight;
+  if (!maxW || !maxH) return;
   const ratio = advanceRatio();
-  const fs = Math.floor(Math.min(
-    box.width / (COLS * ratio),
-    box.height / (ROWS * LINE_HEIGHT)));
-  if (fs < 8 || fs === fitted) return;
+  let fs = Math.max(8, Math.floor(Math.min(maxW / (COLS * ratio), maxH / (ROWS * LINE_HEIGHT))));
+  if (fs === fitted) return;
+  // Apply it, then correct against the size xterm actually rendered. Its cell
+  // height is not fontSize*lineHeight -- it rounds up per cell -- so the
+  // estimate can be a size or two too large, and because #term centres the
+  // grid, an oversized one is clipped at *both* ends: the first line of the
+  // TUI got cut in half instead of the font shrinking to fit.
+  for (let i = 0; i < 40 && fs > 7; i++) {
+    term.options.fontSize = fs;
+    const box = gridBox();
+    if (!box) return;
+    if (box[0] <= maxW && box[1] <= maxH) break;
+    fs--;
+  }
   fitted = fs;
-  term.options.fontSize = fs;
 }
 new ResizeObserver(fitFont).observe(termEl);
 fitFont();
