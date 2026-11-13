@@ -32,11 +32,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cst_i128.h"
 #include "cst_math.h"
 #include "cst_util.h"
 
-typedef __int128 i128;
-typedef unsigned __int128 u128;
+/* The 128-bit type is cst_i128 from cst_i128.h, not __int128: the same kernel
+ * also has to build for the 32-bit guest the browser demo runs, and no 32-bit
+ * compiler has __int128. All arithmetic below goes through that header's
+ * functions so the software implementation can be checked against the native
+ * one (tests/i128_equiv.sh). */
+typedef cst_i128 i128;
+typedef cst_u128 u128;
 
 #define MAX_VARS 16
 #define MAX_NAME 32
@@ -52,13 +58,13 @@ typedef struct {
   i128 n, d; /* d > 0, gcd(|n|,d) == 1, and n == 0 implies d == 1 */
 } rat_t;
 
-static i128 i128_abs(i128 a) { return a < 0 ? -a : a; }
+static i128 i128_abs(i128 a) { return cst_i128_abs(a); }
 
 static i128 i128_gcd(i128 a, i128 b) {
   a = i128_abs(a);
   b = i128_abs(b);
-  while (b) {
-    i128 t = a % b;
+  while (!cst_i128_is_zero(b)) {
+    i128 t = cst_i128_mod(a, b);
     a = b;
     b = t;
   }
@@ -66,109 +72,123 @@ static i128 i128_gcd(i128 a, i128 b) {
 }
 
 static int i128_mul(i128 a, i128 b, i128 *out) {
-  if (a == 0 || b == 0) {
-    *out = 0;
-    return 0;
-  }
-  u128 ua = (u128)(a < 0 ? -a : a), ub = (u128)(b < 0 ? -b : b);
-  u128 lim = ((u128)1 << 127) - 1;
-  if (ub > lim / ua)
-    return -1;
-  *out = a * b;
-  return 0;
+  /* The bound is what makes this exact rather than merely wide: a coefficient
+   * of 2^127 or more has no representable sign, so the caller is told the
+   * product does not fit instead of being handed a wrapped value. */
+  return cst_i128_mul(a, b, out);
 }
 
 static int i128_add(i128 a, i128 b, i128 *out) {
-  i128 r;
-  if (__builtin_add_overflow(a, b, &r))
-    return -1;
-  *out = r;
-  return 0;
+  return cst_i128_add(a, b, out);
 }
 
 static int i128_sqrt(i128 v, i128 *out) {
-  if (v < 0)
+  const i128 one = cst_i128_from_int(1);
+  const i128 two = cst_i128_from_int(2);
+
+  if (cst_i128_is_neg(v))
     return -1;
-  if (v < 2) {
+  if (cst_i128_cmp(v, two) < 0) {
     *out = v;
     return 0;
   }
-  u128 x = (u128)v, g = (u128)v;
-  /* Newton on integers: converges to floor(sqrt(v)). */
-  while (g > x / g)
-    g = (g + x / g) / 2;
-  while (g * g > x)
-    g--;
-  while ((g + 1) * (g + 1) <= x)
-    g++;
-  *out = (i128)g;
+
+  /* Integer Newton: g <- (g + x/g)/2 while g > x/g. The average matters --
+   * using (x + g)/2 instead does not decrease monotonically and the loop never
+   * ends, which is exactly how the first version of this rewrite hung.
+   *
+   * The iteration count is bounded because a guard is cheaper than trusting
+   * the convergence proof at 2 a.m.; 200 passes is far more than the ~127
+   * that the worst case needs. */
+  i128 x = v, g = v;
+  for (int guard = 0; guard < 200; guard++) {
+    i128 q = cst_i128_div(x, g);
+    if (cst_i128_cmp(g, q) <= 0)
+      break; /* g <= x/g, i.e. g^2 <= x: at or below the floor of the root */
+    i128 sum;
+    if (cst_i128_add(g, q, &sum) != 0)
+      break;
+    g = cst_i128_div(sum, two);
+  }
+
+  /* Now g^2 <= x. Walk up while (g+1)^2 <= x; a product that does not fit is
+   * certainly larger than x, which ends the walk. */
+  for (;;) {
+    i128 g1, sq1;
+    if (cst_i128_add(g, one, &g1) != 0)
+      break;
+    if (cst_i128_mul(g1, g1, &sq1) != 0 || cst_i128_cmp(sq1, x) > 0)
+      break;
+    g = g1;
+  }
+
+  *out = g;
   return 0;
 }
 
-/* floor(v ** (1/k)) for v >= 0, exact integer arithmetic. Returns -1 on
- * overflow, 0 on success. Used to fold 8^(1/3) to 2 and 4^(1/2) to 2 — the
- * kernel already did the second through sqrt(), and the inconsistency (one
- * spelling folds, the other does not) was the bug. */
+/* floor(v ** (1/k)) for v >= 0, exact integer arithmetic. Returns -1 when the
+ * input is out of range, 0 on success. Used to fold 8^(1/3) to 2 and 4^(1/2) to
+ * 2 - the kernel already did the second through sqrt(), and the inconsistency
+ * (one spelling folds, the other does not) was the bug.
+ *
+ * Bisection rather than Newton. Newton is fewer steps, but every version of it
+ * written here had a termination argument that needed checking (a fused loop
+ * that could fail to descend, then a downward walk that decremented one at a
+ * time from wherever Newton stopped). Bisection over a bounded range ends after
+ * exactly 101 steps no matter what, and "the invariant is g^k <= x < hi^k" is
+ * easy to see is maintained. This runs once per root extraction, not per
+ * sample, so the step count is not the thing to optimise.
+ *
+ * The upper bound is 2^101: the input is capped at 2^100, and any g with
+ * g^k <= 2^100 has g <= 2^100, so 2^101 is certainly above the answer. */
 static int i128_nth_root(i128 v, int k, i128 *out) {
   if (k <= 0)
     return -1;
   if (k == 2)
     return i128_sqrt(v, out);
-  if (v < 0 || v > ((i128)1 << 100))
-    return -1; /* keep well inside i128 for the power test below */
-  if (v < 2) {
+  if (cst_i128_is_neg(v) || cst_i128_cmp(v, cst_i128_pow2(100)) > 0)
+    return -1; /* capped so the power test below cannot leave the type */
+  if (cst_i128_cmp(v, cst_i128_from_int(2)) < 0) {
     *out = v;
     return 0;
   }
-  unsigned __int128 x = (unsigned __int128)v, g = x;
-  /* Newton on integers, the same shape as i128_sqrt. */
-  for (;;) {
-    unsigned __int128 p = 1;
-    for (int i = 0; i < k; i++) {
-      if (p > x || g == 0) {
-        p = 0;
-        break;
-      }
-      p *= g;
-    }
-    if (g == 0 || p <= x)
-      break;
-    unsigned __int128 ng = ((unsigned __int128)(k - 1) * g + x / p) / (unsigned __int128)k;
-    if (ng >= g) {
-      g--;
-      break;
-    }
-    g = ng;
-  }
-  while (g > 0) {
-    unsigned __int128 p = 1;
+
+  const i128 one = cst_i128_from_int(1);
+
+  /* True when g^k <= v. A product that overflows is certainly larger than the
+   * capped v, so overflow reads as "too big" rather than as an error. */
+  /* lo^k <= v always; hi^k > v always. */
+  i128 lo = cst_i128_from_int(0), hi = cst_i128_pow2(101);
+
+  for (int step = 0; step < 128; step++) {
+    i128 mid, sum, p = one;
     int over = 0;
+
+    if (cst_i128_add(hi, lo, &sum) != 0)
+      break;
+    mid = cst_i128_div(sum, cst_i128_from_int(2));
+
+    /* mid^k, stopping early once it provably exceeds v. */
     for (int i = 0; i < k; i++) {
-      if (p > x / (g ? g : 1)) {
+      if (cst_i128_mul(p, mid, &p) != 0) {
         over = 1;
         break;
       }
-      p *= g;
     }
-    if (!over && p <= x)
-      break;
-    g--;
-  }
-  while (1) {
-    unsigned __int128 p = 1, gg = g + 1;
-    int over = 0;
-    for (int i = 0; i < k; i++) {
-      if (p > x / gg) {
-        over = 1;
-        break;
-      }
-      p *= gg;
+
+    if (over || cst_i128_cmp(p, v) > 0) {
+      hi = mid; /* mid^k > v: the answer is below mid */
+    } else {
+      lo = mid; /* mid^k <= v: mid is a candidate, look higher */
     }
-    if (over || p > x)
+
+    /* Adjacent integers: lo is the floor. */
+    i128 next;
+    if (cst_i128_add(lo, one, &next) == 0 && cst_i128_cmp(next, hi) >= 0)
       break;
-    g++;
   }
-  *out = (i128)g;
+
+  *out = lo;
   return 0;
 }
 
@@ -189,26 +209,34 @@ static int rat_mul(rat_t a, rat_t b, rat_t *out);
  * an answer the kernel cannot evaluate is not one it should print. Cardano
  * pulls the sign out itself, deliberately, before calling. */
 static int rat_exact_root(rat_t base, i128 q, rat_t *out) {
-  if (base.n < 0 || base.d <= 0 || q < 2 || q > 64)
+  /* q is an exponent between 2 and 64, so it belongs in a plain integer: the
+   * loop counters below are bounded by it, and keeping them 128-bit made the
+   * code need comparisons that only exist for the rational type. */
+  int64_t qi = 0;
+  if (cst_i128_is_neg(base.n) || cst_i128_cmp(base.d, cst_i128_from_int(0)) <= 0 ||
+      cst_i128_cmp(q, cst_i128_from_int(2)) < 0 ||
+      cst_i128_cmp(q, cst_i128_from_int(64)) > 0)
     return 0;
-  i128 rn = 0, rd = 0;
-  if (i128_nth_root(base.n, (int)q, &rn) != 0 ||
-      i128_nth_root(base.d, (int)q, &rd) != 0)
+  if (cst_i128_fits_i64(q, &qi) != 0)
+    return 0;
+  i128 rn = cst_i128_from_int(0), rd = cst_i128_from_int(0);
+  if (i128_nth_root(base.n, (int)qi, &rn) != 0 ||
+      i128_nth_root(base.d, (int)qi, &rd) != 0)
     return 0;
   /* i128_nth_root floors, so it is exact only if the root reproduces the
    * base. Checking this is the whole difference between 27^(1/3) = 3 and
    * 26^(1/3) silently becoming 2. */
-  i128 chk = 1;
-  for (i128 i = 0; i < q; i++)
+  i128 chk = cst_i128_from_int(1);
+  for (int64_t i = 0; i < qi; i++)
     if (i128_mul(chk, rn, &chk) != 0)
       return 0;
-  if (chk != base.n)
+  if (!cst_i128_eq(chk, base.n))
     return 0;
-  chk = 1;
-  for (i128 i = 0; i < q; i++)
+  chk = cst_i128_from_int(1);
+  for (int64_t i = 0; i < qi; i++)
     if (i128_mul(chk, rd, &chk) != 0)
       return 0;
-  if (chk != base.d)
+  if (!cst_i128_eq(chk, base.d))
     return 0;
   rat_norm(out, rn, rd);
   return 1;
@@ -216,13 +244,20 @@ static int rat_exact_root(rat_t base, i128 q, rat_t *out) {
 
 /* base^(p/q) as an exact rational, when it is one. p >= 1, q >= 2. */
 static int rat_exact_pow(rat_t base, rat_t e, rat_t *out) {
-  if (e.n < 1 || e.n > 64 || e.d < 2 || e.d > 64)
+  /* p and q are small counting numbers; see rat_exact_root. */
+  int64_t p = 0;
+  if (cst_i128_cmp(e.n, cst_i128_from_int(1)) < 0 ||
+      cst_i128_cmp(e.n, cst_i128_from_int(64)) > 0 ||
+      cst_i128_cmp(e.d, cst_i128_from_int(2)) < 0 ||
+      cst_i128_cmp(e.d, cst_i128_from_int(64)) > 0)
+    return 0;
+  if (cst_i128_fits_i64(e.n, &p) != 0)
     return 0;
   rat_t root;
   if (!rat_exact_root(base, e.d, &root))
     return 0;
-  rat_t val = {1, 1};
-  for (i128 i = 0; i < e.n; i++)
+  rat_t val = {cst_i128_from_int(1), cst_i128_from_int(1)};
+  for (int64_t i = 0; i < p; i++)
     if (rat_mul(val, root, &val) != 0)
       return 0;
   *out = val;
@@ -230,22 +265,24 @@ static int rat_exact_pow(rat_t base, rat_t e, rat_t *out) {
 }
 
 static void rat_norm(rat_t *r, i128 n, i128 d) {
-  if (d == 0 || n == 0) {
-    r->n = 0;
-    r->d = 1;
+  if (cst_i128_is_zero(d) || cst_i128_is_zero(n)) {
+    r->n = cst_i128_from_int(0);
+    r->d = cst_i128_from_int(1);
     return;
   }
-  if (d < 0) {
-    n = -n;
-    d = -d;
+  if (cst_i128_is_neg(d)) {
+    n = cst_i128_neg(n);
+    d = cst_i128_neg(d);
   }
+  /* g divides both by construction and is non-zero (n and d are non-zero
+   * here), so the unchecked division form is exact. */
   i128 g = i128_gcd(n, d);
-  r->n = n / g;
-  r->d = d / g;
+  r->n = cst_i128_div(n, g);
+  r->d = cst_i128_div(d, g);
 }
 
 static rat_t rat_i(i128 v) {
-  rat_t r = {v, 1};
+  rat_t r = {v, cst_i128_from_int(1)};
   return r;
 }
 
@@ -259,7 +296,7 @@ static int rat_add(rat_t a, rat_t b, rat_t *out) {
 }
 
 static int rat_sub(rat_t a, rat_t b, rat_t *out) {
-  rat_t nb = {-b.n, b.d};
+  rat_t nb = {cst_i128_neg(b.n), b.d};
   return rat_add(a, nb, out);
 }
 
@@ -272,7 +309,7 @@ static int rat_mul(rat_t a, rat_t b, rat_t *out) {
 }
 
 static int rat_div(rat_t a, rat_t b, rat_t *out) {
-  if (b.n == 0)
+  if (cst_i128_is_zero(b.n))
     return -1;
   i128 n, d;
   if (i128_mul(a.n, b.d, &n) || i128_mul(a.d, b.n, &d))
@@ -281,20 +318,31 @@ static int rat_div(rat_t a, rat_t b, rat_t *out) {
   return 0;
 }
 
-static int rat_neg(rat_t a) { return a.n < 0; }
-static int rat_zero(rat_t a) { return a.n == 0; }
-static int rat_one(rat_t a) { return a.n == 1 && a.d == 1; }
-static int rat_integer(rat_t a) { return a.d == 1; }
+static int rat_neg(rat_t a) { return cst_i128_is_neg(a.n); }
+static int rat_zero(rat_t a) { return cst_i128_is_zero(a.n); }
+static int rat_one(rat_t a) {
+  return cst_i128_eq(a.n, cst_i128_from_int(1)) &&
+         cst_i128_eq(a.d, cst_i128_from_int(1));
+}
+static int rat_integer(rat_t a) { return cst_i128_eq(a.d, cst_i128_from_int(1)); }
 
 static void i128_text(i128 v, char *out, size_t sz) {
   char tmp[64];
-  int i = 0, neg = v < 0;
-  u128 u = (u128)(neg ? -v : v);
-  if (!u)
+  int i = 0, neg = cst_i128_is_neg(v);
+  i128 u = cst_i128_abs(v);
+  if (cst_i128_is_zero(u))
     tmp[i++] = '0';
-  while (u) {
-    tmp[i++] = (char)('0' + (int)(u % 10));
-    u /= 10;
+  /* Decimal extraction on the unsigned magnitude, through divmod so the digit
+   * comes back as the remainder rather than by subtracting a product. */
+  while (!cst_i128_is_zero(u)) {
+    i128 q, rem;
+    int64_t digit = 0;
+    if (cst_i128_divmod(u, cst_i128_from_int(10), &q, &rem) != 0)
+      break;
+    /* rem is the remainder modulo 10 of a non-negative value: 0..9. */
+    cst_i128_fits_i64(rem, &digit);
+    tmp[i++] = (char)('0' + (int)digit);
+    u = q;
   }
   size_t j = 0;
   if (neg && j + 1 < sz)
@@ -309,7 +357,7 @@ static void i128_text(i128 v, char *out, size_t sz) {
 static void rat_text(rat_t a, char *out, size_t sz) {
   char nb[48], db[48];
   i128_text(a.n, nb, sizeof nb);
-  if (a.d == 1) {
+  if (cst_i128_eq(a.d, cst_i128_from_i64(1))) {
     snprintf(out, sz, "%s", nb);
     return;
   }
@@ -321,7 +369,7 @@ static void rat_text(rat_t a, char *out, size_t sz) {
 }
 
 static long double rat_ld(rat_t a) {
-  return (long double)a.n / (long double)a.d;
+  return cst_i128_to_ld(a.n) / cst_i128_to_ld(a.d);
 }
 
 /* ---------- nodes ---------- */
@@ -548,7 +596,7 @@ static void print_node(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
      * the kernel's own output parse into a different expression — the one bug
      * a text printer must never have, since every downstream check (round
      * trip, equivalence, a reader copying the answer) trusts that text. */
-    if (n->a && n->a->kind == N_NUM && n->a->num.d != 1) {
+    if (n->a && n->a->kind == N_NUM && !cst_i128_eq(n->a->num.d, cst_i128_from_i64(1))) {
       cst_buf_puts(b, "(");
       print_node(m, n->a, 0, b);
       cst_buf_puts(b, ")");
@@ -625,12 +673,12 @@ static void print_node(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
 static void rat_latex(rat_t a, cst_buf_t *b) {
   char nb[48], db[48];
   i128_text(a.n, nb, sizeof nb);
-  if (a.d == 1) {
+  if (cst_i128_eq(a.d, cst_i128_from_i64(1))) {
     cst_buf_puts(b, nb);
     return;
   }
-  if (a.n < 0) {
-    i128_text(-a.n, nb, sizeof nb);
+  if ((cst_i128_cmp(a.n, cst_i128_from_i64(0)) < 0)) {
+    i128_text(cst_i128_neg(a.n), nb, sizeof nb);
     cst_buf_puts(b, "-");
   }
   i128_text(a.d, db, sizeof db);
@@ -718,7 +766,7 @@ static void print_node_latex(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
     if (par)
       cst_buf_puts(b, "\\left(");
     /* a fraction or a power base needs braces, not parentheses */
-    if (n->a && n->a->kind == N_NUM && n->a->num.d != 1) {
+    if (n->a && n->a->kind == N_NUM && !cst_i128_eq(n->a->num.d, cst_i128_from_i64(1))) {
       /* same reason as the text printer: \frac{27}{8}^{\frac{1}{3}} is
        * ambiguous to a reader even when KaTeX binds it the way we mean */
       cst_buf_puts(b, "\\left(");
@@ -895,25 +943,25 @@ static node *parse_number(lex_t *L) {
   }
   digits[nd] = 0;
   L->i = (size_t)(p - L->s);
-  i128 mant = 0;
+  i128 mant = cst_i128_from_i64(0);
   for (size_t k = 0; k < nd; k++) {
     int dg = digits[k] - '0';
-    if (i128_mul(mant, 10, &mant) || i128_add(mant, dg, &mant)) {
+    if (i128_mul(mant, cst_i128_from_i64(10), &mant) || i128_add(mant, dg, &mant)) {
       fail(L, "number literal too large for exact arithmetic");
       return NULL;
     }
   }
-  i128 den = 1, num = mant;
+  i128 den = cst_i128_from_i64(1), num = mant;
   int scale = e10 - (int)frac;
   for (int k = 0; k < (scale < 0 ? -scale : scale); k++) {
     i128 t;
     if (scale < 0) {
-      if (i128_mul(den, 10, &den)) {
+      if (i128_mul(den, cst_i128_from_i64(10), &den)) {
         fail(L, "number literal too large for exact arithmetic");
         return NULL;
       }
     } else {
-      if (i128_mul(num, 10, &t)) {
+      if (i128_mul(num, cst_i128_from_i64(10), &t)) {
         fail(L, "number literal too large for exact arithmetic");
         return NULL;
       }
@@ -1043,7 +1091,7 @@ static node *parse_power(lex_t *L, int depth) {
       rat_t q;
       if (rat_div(nnum->num, nden->num, &q) == 0) {
         if (inner_neg)
-          q.n = -q.n;
+          q.n = cst_i128_neg(q.n);
         ex_num = num_node(L->m, q);
       }
     }
@@ -1054,13 +1102,14 @@ static node *parse_power(lex_t *L, int depth) {
    * therefore mis-reported. A negative power is rewritten as a reciprocal so
    * there is exactly one internal spelling for a negative exponent. */
   if (ex_num->kind == N_NUM && rat_integer(ex_num->num) &&
-      ex_num->num.n <= MAX_INT_EXP && ex_num->num.n >= -MAX_INT_EXP) {
-    int e = (int)ex_num->num.n;
+      (cst_i128_cmp(ex_num->num.n, cst_i128_from_i64(MAX_INT_EXP)) <= 0 &&
+       cst_i128_cmp(ex_num->num.n, cst_i128_from_i64(-MAX_INT_EXP)) >= 0)) {
+    int e = cst_i128_to_int(ex_num->num.n);
     if (ex_neg)
       e = -e;
     if (e >= 0)
       return pow_node(L->m, base, e);
-    node *one = int_node(L->m, 1);
+    node *one = int_node(L->m, cst_i128_from_i64(1));
     node *pos = pow_node(L->m, base, -e);
     return (one && pos) ? bin_node(L->m, N_DIV, one, pos) : NULL;
   }
@@ -1075,16 +1124,16 @@ static node *parse_power(lex_t *L, int depth) {
      * to sit in the source: "x^(-1/2)" and "x^(-(1/2))" are the same thing. */
     rat_t v = ex_num->num;
     if (ex_neg)
-      v.n = -v.n;
-    int is_half = v.n == 1 && v.d == 2;
-    int is_neg_half = v.n == -1 && v.d == 2;
+      v.n = cst_i128_neg(v.n);
+    int is_half = cst_i128_eq(v.n, cst_i128_from_i64(1)) && cst_i128_eq(v.d, cst_i128_from_i64(2));
+    int is_neg_half = cst_i128_eq(v.n, cst_i128_from_i64(-1)) && cst_i128_eq(v.d, cst_i128_from_i64(2));
     if (is_half || is_neg_half) {
       node *root = func_node(L->m, F_SQRT, base);
       if (!root)
         return NULL;
       if (is_half)
         return root;
-      node *one = int_node(L->m, 1);
+      node *one = int_node(L->m, cst_i128_from_i64(1));
       return one ? bin_node(L->m, N_DIV, one, root) : NULL;
     }
   }
@@ -1274,7 +1323,7 @@ static atom *neg_exps(cst_math_t *m, atom *a) {
   atom *head = NULL, **tail = &head;
   for (; a; a = a->next) {
     rat_t e;
-    e.n = -a->exp.n;
+    e.n = cst_i128_neg(a->exp.n);
     e.d = a->exp.d;
     atom *c = atom_new(m, a->base, e);
     if (!c)
@@ -1401,10 +1450,10 @@ static int mono_cmp(const atom *a, const atom *b) {
 }
 
 static rat_t mono_degree(const atom *a) {
-  rat_t d = rat_i(0);
+  rat_t d = rat_i(cst_i128_from_i64(0));
   for (; a; a = a->next)
     if (rat_add(d, a->exp, &d) != 0)
-      return rat_i(0); /* overflow: this value only orders terms */
+      return rat_i(cst_i128_from_i64(0)); /* overflow: this value only orders terms */
   return d;
 }
 
@@ -1497,7 +1546,7 @@ static int poly_mul(cst_math_t *m, poly *x, poly *y, poly *out) {
   poly_init(out);
   for (term *a = x->head; a; a = a->next) {
     for (term *b = y->head; b; b = b->next) {
-      term *t = term_new(m, rat_i(0), NULL);
+      term *t = term_new(m, rat_i(cst_i128_from_i64(0)), NULL);
       if (!t)
         return -1;
       if (rat_mul(a->coef, b->coef, &t->coef) != 0) {
@@ -1543,7 +1592,7 @@ static node *atom_base(cst_math_t *m, node *n) {
       return NULL;
     p->a = a;
     p->b = b;
-    p->exp = b && b->kind == N_NUM && rat_integer(b->num) && b->num.n >= 0 &&
+    p->exp = b && b->kind == N_NUM && rat_integer(b->num) && (cst_i128_cmp(b->num.n, cst_i128_from_i64(0)) > 0) &&
                      b->num.n <= MAX_INT_EXP
                  ? (int)b->num.n
                  : -1;
@@ -1558,10 +1607,10 @@ static term *opaque_term(cst_math_t *m, node *n) {
   node *base = atom_base(m, n);
   if (!base)
     return NULL;
-  atom *a = atom_new(m, base, rat_i(1));
+  atom *a = atom_new(m, base, rat_i(cst_i128_from_i64(1)));
   if (!a)
     return NULL;
-  return term_new(m, rat_i(1), a);
+  return term_new(m, rat_i(cst_i128_from_i64(1)), a);
 }
 
 /* Exact trig values at rational multiples of pi: sin(pi) = 0, cos(pi) = -1,
@@ -1580,7 +1629,7 @@ static int pi_multiple(const node *arg, rat_t *k) {
    * always puts the constant factor first, so peel a coefficient off the
    * product and a divisor off the quotient. */
   if (arg->kind == N_FUNC && arg->fn == F_PI) {
-    *k = rat_i(1);
+    *k = rat_i(cst_i128_from_i64(1));
     return 1;
   }
   if (arg->kind == N_MUL && arg->a && arg->b) {
@@ -1603,7 +1652,7 @@ static int pi_multiple(const node *arg, rat_t *k) {
     rat_t kk;
     if (!pi_multiple(arg->a, &kk))
       return 0;
-    kk.n = -kk.n;
+    kk.n = cst_i128_neg(kk.n);
     *k = kk;
     return 1;
   }
@@ -1617,9 +1666,9 @@ static int pi_multiple(const node *arg, rat_t *k) {
  * not tabulated. */
 static void trig_exact_at_pi(int fn, rat_t k, rat_t *out, int *known) {
   /* Reduce k modulo 2, so one table covers every turn. */
-  rat_t two = rat_i(2), q, r;
+  rat_t two = rat_i(cst_i128_from_i64(2)), q, r;
   if (rat_div(k, two, &q) == 0) {
-    i128 whole = q.n / q.d; /* truncating division; sign handled below */
+    i128 whole = cst_i128_div(q.n, q.d); /* truncating division; sign handled below */
     rat_t w = rat_i(whole);
     if (rat_mul(w, two, &r) == 0 && rat_sub(k, r, &k) != 0)
       return;
@@ -1665,7 +1714,7 @@ static void trig_exact_at_pi(int fn, rat_t k, rat_t *out, int *known) {
       return;
     if (fn == F_TAN) {
       /* tan = sin/cos, exact only when the cosine is rational and non-zero. */
-      if (!T[i].has_cos || (T[i].cos_n == 0))
+      if (!T[i].has_cos || (cst_i128_eq(T[i].cos_n, cst_i128_from_i64(0))))
         return;
       rat_t sn, cs;
       rat_norm(&sn, T[i].sin_n, T[i].sin_d);
@@ -1697,8 +1746,8 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
     return 0;
   }
   case N_VAR: {
-    atom *a = atom_new(m, n, rat_i(1));
-    term *t = a ? term_new(m, rat_i(1), a) : NULL;
+    atom *a = atom_new(m, n, rat_i(cst_i128_from_i64(1)));
+    term *t = a ? term_new(m, rat_i(cst_i128_from_i64(1)), a) : NULL;
     if (!t)
       return -1;
     poly_push(out, t);
@@ -1713,7 +1762,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
       node *arg = canon_node(m, n->a);
       if (!arg)
         return -1;
-      rat_t r = {0, 1};
+      rat_t r = {cst_i128_from_i64(0), cst_i128_from_i64(1)};
       int have = arg->kind == N_NUM;
       if (have) {
         r = arg->num;
@@ -1736,25 +1785,25 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
         switch (n->fn) {
         case F_SIN:
         case F_TAN:
-          if (rat_zero(r)) exact = rat_i(0); else known = 0;
+          if (rat_zero(r)) exact = rat_i(cst_i128_from_i64(0)); else known = 0;
           break;
         case F_COS:
-          if (rat_zero(r)) exact = rat_i(1); else known = 0;
+          if (rat_zero(r)) exact = rat_i(cst_i128_from_i64(1)); else known = 0;
           break;
         case F_EXP:
-          if (rat_zero(r)) exact = rat_i(1); else known = 0;
+          if (rat_zero(r)) exact = rat_i(cst_i128_from_i64(1)); else known = 0;
           break;
         case F_LN:
-          if (r.n == 1 && r.d == 1) exact = rat_i(0); else known = 0;
+          if (cst_i128_eq(r.n, cst_i128_from_i64(1)) && cst_i128_eq(r.d, cst_i128_from_i64(1))) exact = rat_i(cst_i128_from_i64(0)); else known = 0;
           break;
         case F_ABS:
           exact.n = i128_abs(r.n);
           exact.d = r.d;
           break;
         case F_SQRT: {
-          i128 sn = 0, sd = 0;
-          if (r.n >= 0 && i128_sqrt(r.n, &sn) == 0 &&
-              i128_sqrt(r.d, &sd) == 0 && sn * sn == r.n && sd * sd == r.d) {
+          i128 sn = cst_i128_from_i64(0), sd = cst_i128_from_i64(0);
+          if ((cst_i128_cmp(r.n, cst_i128_from_i64(0)) > 0) && i128_sqrt(r.n, &sn) == 0 &&
+              i128_sqrt(r.d, &sd) == 0 && cst_i128_mul_expr(sn, sn) == r.n && cst_i128_mul_expr(sd, sd) == r.d) {
             rat_norm(&exact, sn, sd);
           } else {
             known = 0;
@@ -1795,8 +1844,8 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
         node *base = func_node(m, n->fn, arg);
         if (!base)
           return -1;
-        atom *a = atom_new(m, base, rat_i(1));
-        term *t = a ? term_new(m, rat_i(1), a) : NULL;
+        atom *a = atom_new(m, base, rat_i(cst_i128_from_i64(1)));
+        term *t = a ? term_new(m, rat_i(cst_i128_from_i64(1)), a) : NULL;
         if (!t)
           return -1;
         poly_push(out, t);
@@ -1804,8 +1853,8 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
       }
     }
     if (n->fn == F_PI || n->fn == F_E) {
-      atom *a = atom_new(m, n, rat_i(1));
-      term *t = a ? term_new(m, rat_i(1), a) : NULL;
+      atom *a = atom_new(m, n, rat_i(cst_i128_from_i64(1)));
+      term *t = a ? term_new(m, rat_i(cst_i128_from_i64(1)), a) : NULL;
       if (!t)
         return -1;
       poly_push(out, t);
@@ -1822,7 +1871,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
      * is refused by the evaluator rather than rewritten here. */
     if (n->fn == F_SQRT) {
       atom *s = atom_new(m, arg, (rat_t){1, 2});
-      term *st = s ? term_new(m, rat_i(1), s) : NULL;
+      term *st = s ? term_new(m, rat_i(cst_i128_from_i64(1)), s) : NULL;
       if (!st)
         return -1;
       poly_push(out, st);
@@ -1831,8 +1880,8 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
     node *base = func_node(m, n->fn, arg);
     if (!base)
       return -1;
-    atom *a = atom_new(m, base, rat_i(1));
-    term *t = a ? term_new(m, rat_i(1), a) : NULL;
+    atom *a = atom_new(m, base, rat_i(cst_i128_from_i64(1)));
+    term *t = a ? term_new(m, rat_i(cst_i128_from_i64(1)), a) : NULL;
     if (!t)
       return -1;
     poly_push(out, t);
@@ -1858,7 +1907,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
     if (poly_from_node(m, n->a, out) != 0)
       return -1;
     for (term *t = out->head; t; t = t->next)
-      if (rat_mul(t->coef, rat_i(-1), &t->coef) != 0) {
+      if (rat_mul(t->coef, rat_i(cst_i128_from_i64(-1)), &t->coef) != 0) {
         snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
         return -1;
       }
@@ -1895,7 +1944,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
     }
     if (d.n == 1 && !d.head->mono) {
       rat_t inv;
-      if (rat_div(rat_i(1), d.head->coef, &inv) != 0) {
+      if (rat_div(rat_i(cst_i128_from_i64(1)), d.head->coef, &inv) != 0) {
         snprintf(m->err, sizeof m->err, "division by zero");
         return -1;
       }
@@ -1971,19 +2020,19 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
      * keeping: "5 mod 0" has no value and pretending otherwise would let a
      * derivation carry it forward. */
     if (y.n == 1 && !y.head->mono && rat_integer(y.head->coef) &&
-        y.head->coef.n == 0) {
+        cst_i128_eq(y.head->coef.n, cst_i128_from_i64(0))) {
       snprintf(m->err, sizeof m->err,
                "a remainder needs a non-zero divisor (mod 0)");
       return -1;
     }
     if (x.n == 1 && y.n == 1 && !x.head->mono && !y.head->mono &&
         rat_integer(x.head->coef) && rat_integer(y.head->coef) &&
-        y.head->coef.n != 0) {
+        !cst_i128_eq(y.head->coef.n, cst_i128_from_i64(0))) {
       i128 a = x.head->coef.n, b = y.head->coef.n;
-      if (b < 0)
-        b = -b; /* modulo keeps the sign of the divisor-free remainder */
-      i128 r = a % b;
-      if (r < 0)
+      if ((cst_i128_cmp(b, cst_i128_from_i64(0)) < 0))
+        b = cst_i128_neg(b); /* modulo keeps the sign of the divisor-free remainder */
+      i128 r = cst_i128_mod(a, b);
+      if ((cst_i128_cmp(r, cst_i128_from_i64(0)) < 0))
         r += b;
       term *t = term_new(m, rat_i(r), NULL);
       if (!t)
@@ -2005,16 +2054,16 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
      * treating the sentinel as a real exponent turned e^x into 1/e. */
     if (n->exp < 0) {
       int b_is_num = n->b && n->b->kind == N_NUM;
-      int b_is_neg_int = b_is_num && rat_integer(n->b->num) && n->b->num.n < 0;
+      int b_is_neg_int = b_is_num && rat_integer(n->b->num) && (cst_i128_cmp(n->b->num.n, cst_i128_from_i64(0)) < 0);
       /* A negative fractional exponent is NOT a negative integer one: reading
        * 8^(-2/3) off the -1 sentinel made it 8^(-1) = 1/8 instead of 1/4. */
       int b_is_neg_frac =
-          b_is_num && !rat_integer(n->b->num) && n->b->num.n < 0;
+          b_is_num && !rat_integer(n->b->num) && (cst_i128_cmp(n->b->num.n, cst_i128_from_i64(0)) < 0);
       int real_neg = b_is_neg_int;
       if (real_neg) {
         node *base = atom_base(m, n->a);
         atom *a = base ? atom_new(m, base, rat_i(n->exp)) : NULL;
-        term *t = a ? term_new(m, rat_i(1), a) : NULL;
+        term *t = a ? term_new(m, rat_i(cst_i128_from_i64(1)), a) : NULL;
         if (!t)
           return -1;
         poly_push(out, t);
@@ -2025,13 +2074,13 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
          * 1/(8^(2/3)) = 1/4. Only an exact root qualifies; anything else
          * stays a symbolic power. */
         rat_t mag = n->b->num;
-        mag.n = -mag.n;
+        mag.n = cst_i128_neg(mag.n);
         poly bbase;
         if (poly_from_node(m, n->a, &bbase) == 0 && bbase.n == 1 &&
             !bbase.head->mono) {
           rat_t root, inv;
           if (rat_exact_pow(bbase.head->coef, mag, &root) &&
-              rat_div(rat_i(1), root, &inv) == 0) {
+              rat_div(rat_i(cst_i128_from_i64(1)), root, &inv) == 0) {
             term *t = term_new(m, inv, NULL);
             if (!t)
               return -1;
@@ -2043,7 +2092,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
       /* a^(p/q) with a a perfect q-th power is exact: 8^(1/3) = 2, 27^(1/3) =
        * 3, 16^(1/4) = 2. sqrt() always did this; the generic power spelling
        * did not, so 4^(1/2) folded and 8^(1/3) sat there as an atom. */
-      if (b_is_num && n->b->num.d > 1 && n->b->num.n > 0) {
+      if (b_is_num && (cst_i128_cmp(n->b->num.d, cst_i128_from_i64(1)) > 0) && (cst_i128_cmp(n->b->num.n, cst_i128_from_i64(0)) > 0)) {
         poly bbase;
         if (poly_from_node(m, n->a, &bbase) == 0 && bbase.n == 1 &&
             !bbase.head->mono) {
@@ -2064,7 +2113,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
       return 0;
     }
     if (n->exp == 0) {
-      term *t = term_new(m, rat_i(1), NULL);
+      term *t = term_new(m, rat_i(cst_i128_from_i64(1)), NULL);
       if (!t)
         return -1;
       poly_push(out, t);
@@ -2075,7 +2124,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
       return -1;
     /* constant base: fold exactly */
     if (base.n == 1 && !base.head->mono) {
-      rat_t acc = rat_i(1), b0 = base.head->coef;
+      rat_t acc = rat_i(cst_i128_from_i64(1)), b0 = base.head->coef;
       int e = n->exp;
       while (e > 0) {
         if (e & 1)
@@ -2093,7 +2142,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
     }
     poly acc;
     poly_init(&acc);
-    term *one = term_new(m, rat_i(1), NULL);
+    term *one = term_new(m, rat_i(cst_i128_from_i64(1)), NULL);
     if (!one)
       return -1;
     poly_push(&acc, one);
@@ -2134,13 +2183,13 @@ static node *atoms_node(cst_math_t *m, atom *a) {
   node *num = NULL, *den = NULL;
   for (atom *x = a; x; x = x->next) {
     int neg = rat_neg(x->exp);
-    rat_t e = neg ? (rat_t){-x->exp.n, x->exp.d} : x->exp;
+    rat_t e = neg ? (rat_t){cst_i128_neg(x->exp.n), x->exp.d} : x->exp;
     node *piece;
     if (rat_one(e))
       piece = x->base;
     else if (rat_integer(e))
       piece = pow_node(m, x->base, (int)e.n);
-    else if (e.n == 1 && e.d == 2) {
+    else if (cst_i128_eq(e.n, cst_i128_from_i64(1)) && cst_i128_eq(e.d, cst_i128_from_i64(2))) {
       /* Half power: print the radical notation the reader expects, so
        * sqrt(x^2+1) does not come back as (x^2 + 1)^(1/2). Internally they are
        * the same atom; only the spelling differs. */
@@ -2172,7 +2221,7 @@ static node *atoms_node(cst_math_t *m, atom *a) {
   }
   if (!den)
     return num;
-  node *one = int_node(m, 1);
+  node *one = int_node(m, cst_i128_from_i64(1));
   if (!one)
     return NULL;
   return bin_node(m, N_DIV, num ? num : one, den);
@@ -2191,7 +2240,7 @@ static int term_cmp_print(const void *pa, const void *pb) {
 
 static node *poly_to_node(cst_math_t *m, poly *p) {
   if (!p->n)
-    return int_node(m, 0);
+    return int_node(m, cst_i128_from_i64(0));
   term **arr = (term **)m_get(m, (size_t)p->n * sizeof *arr);
   if (!arr)
     return NULL;
@@ -2224,13 +2273,13 @@ static node *poly_to_node(cst_math_t *m, poly *p) {
                       ? NULL /* the quotient's numerator was the constant 1 */
                       : body->a;
       node *den = body->b;
-      if (mag.n != 1) {
+      if (!cst_i128_eq(mag.n, cst_i128_from_i64(1))) {
         node *c = int_node(m, mag.n);
         num = num ? bin_node(m, N_MUL, c, num) : c;
       }
       if (!num)
-        num = int_node(m, 1);
-      if (mag.d != 1) {
+        num = int_node(m, cst_i128_from_i64(1));
+      if (!cst_i128_eq(mag.d, cst_i128_from_i64(1))) {
         node *q = int_node(m, mag.d);
         den = den ? bin_node(m, N_MUL, q, den) : q;
       }
@@ -2308,22 +2357,22 @@ static node *diff_func(cst_math_t *m, node *n, int var, int depth) {
     return bin_node(m, N_DIV, dg, g);
   case F_SQRT:
     return bin_node(m, N_DIV, dg,
-                    bin_node(m, N_MUL, int_node(m, 2), func_node(m, F_SQRT, g)));
+                    bin_node(m, N_MUL, int_node(m, cst_i128_from_i64(2)), func_node(m, F_SQRT, g)));
   case F_TAN: {
     node *t = func_node(m, F_TAN, g);
     node *t2 = pow_node(m, t, 2);
-    return bin_node(m, N_MUL, dg, bin_node(m, N_ADD, int_node(m, 1), t2));
+    return bin_node(m, N_MUL, dg, bin_node(m, N_ADD, int_node(m, cst_i128_from_i64(1)), t2));
   }
   case F_ATAN: {
     node *g2 = pow_node(m, g, 2);
-    node *den = bin_node(m, N_ADD, int_node(m, 1), g2);
+    node *den = bin_node(m, N_ADD, int_node(m, cst_i128_from_i64(1)), g2);
     return bin_node(m, N_DIV, dg, den);
   }
   case F_ASIN:
   case F_ACOS: {
     node *g2 = pow_node(m, g, 2);
     node *root = func_node(m, F_SQRT,
-                           bin_node(m, N_ADD, int_node(m, 1),
+                           bin_node(m, N_ADD, int_node(m, cst_i128_from_i64(1)),
                                     un_node(m, N_NEG, g2)));
     node *r = bin_node(m, N_DIV, dg, root);
     return n->fn == F_ASIN ? r : un_node(m, N_NEG, r);
@@ -2349,12 +2398,12 @@ static node *diff_node(cst_math_t *m, node *n, int var, int depth) {
   }
   switch (n->kind) {
   case N_NUM:
-    return int_node(m, 0);
+    return int_node(m, cst_i128_from_i64(0));
   case N_VAR:
     return int_node(m, n->var == var ? 1 : 0);
   case N_FUNC:
     if (n->fn == F_PI || n->fn == F_E)
-      return int_node(m, 0);
+      return int_node(m, cst_i128_from_i64(0));
     return diff_func(m, n, var, depth);
   case N_ADD:
     return bin_node(m, N_ADD, diff_node(m, n->a, var, depth + 1),
@@ -2400,11 +2449,11 @@ static node *diff_node(cst_math_t *m, node *n, int var, int depth) {
       return NULL;
     }
     if (n->exp == 0)
-      return int_node(m, 0);
+      return int_node(m, cst_i128_from_i64(0));
     node *dg = diff_node(m, n->a, var, depth + 1);
     if (!dg)
       return NULL;
-    node *lower = n->exp == 1 ? int_node(m, 1) : pow_node(m, n->a, n->exp - 1);
+    node *lower = n->exp == 1 ? int_node(m, cst_i128_from_i64(1)) : pow_node(m, n->a, n->exp - 1);
     return bin_node(m, N_MUL, bin_node(m, N_MUL, int_node(m, n->exp), lower),
                     dg);
   }
@@ -2510,7 +2559,7 @@ static long double eval_node(cst_math_t *m, node *n, env_t *e) {
   }
   case N_POW: {
     long double b = eval_node(m, n->a, e);
-    long double x = n->exp >= 0 ? (long double)n->exp : eval_node(m, n->b, e);
+    long double x = n->exp >= 0 ? cst_i128_to_ld(n->exp) : eval_node(m, n->b, e);
     if (b == 0 && x < 0) {
       e->domain = 1;
       if (!e->why) e->why = "zero to a negative power";
@@ -2595,7 +2644,7 @@ static int exact_value(cst_math_t *m, node *n, int var, rat_t v, rat_t *out,
     return 0;
   }
   if (p.n == 0) { /* every term cancelled: the value is exactly 0 */
-    *out = rat_i(0);
+    *out = rat_i(cst_i128_from_i64(0));
     return 1;
   }
   if (p.n == 1 && !p.head->mono) {
@@ -2826,7 +2875,7 @@ static int parse_subs(cst_math_t *m, const char *subs, env_t *e) {
       e->val[v] = rat_ld(val->num);
     } else if (val->kind == N_NEG && val->a && val->a->kind == N_NUM) {
       rat_t r = val->a->num;
-      r.n = -r.n;
+      r.n = cst_i128_neg(r.n);
       e->exact[v] = r;
       e->val[v] = rat_ld(r);
     } else {
@@ -2951,7 +3000,7 @@ static long double sample_diff(cst_math_t *m, node *na, node *nb, int *usable) {
     for (int i = 0; i < nv; i++) {
       /* deterministic scatter over (-1.7, 1.7), never exactly 0 or ±1 */
       int q = (s * 37 + i * 91 + 13) % 100;
-      long double x = (long double)q * 3.4L / 100.0L - 1.7L;
+      long double x = cst_i128_to_ld(q) * 3.4L / 100.0L - 1.7L;
       if (fabsl(x) < 0.05L)
         x += 0.37L;
       e.val[vs[i]] = x;
@@ -3190,7 +3239,7 @@ static int up_divmod(cst_math_t *m, const upoly_t *a, const upoly_t *b,
     scaled.deg = b->deg + shift;
     up_trim(&scaled);
     upoly_t next;
-    if (up_sub_scaled(m, r, &scaled, rat_i(1), &next) != 0)
+    if (up_sub_scaled(m, r, &scaled, rat_i(cst_i128_from_i64(1)), &next) != 0)
       return -1;
     *r = next;
     if (r->deg >= b->deg && rat_zero(r->c[r->deg]))
@@ -3251,7 +3300,7 @@ static int up_gcd(cst_math_t *m, const upoly_t *a0, const upoly_t *b0,
 
 static node *up_to_node(cst_math_t *m, const upoly_t *p, int var) {
   if (p->deg < 0)
-    return int_node(m, 0);
+    return int_node(m, cst_i128_from_i64(0));
   poly sp;
   poly_init(&sp);
   for (int i = 0; i <= p->deg; i++) {
@@ -3342,7 +3391,7 @@ static int up_rational(cst_math_t *m, node *n, int var, upoly_t *num,
   if (up_from_node(m, n, var, num) != 0)
     return -1;
   up_init(den);
-  den->c[0] = rat_i(1);
+  den->c[0] = rat_i(cst_i128_from_i64(1));
   den->deg = 0;
   return 0;
 }
@@ -3361,7 +3410,7 @@ static void cond_excluded(cst_math_t *m, const upoly_t *g, int var,
     rat_t r;
     if (rat_div(g->c[0], g->c[1], &r) != 0)
       return;
-    r.n = -r.n;
+    r.n = cst_i128_neg(r.n);
     rat_text(r, t, sizeof t);
     cst_buf_printf(b, "%s != %s", v, t);
     return;
@@ -3370,18 +3419,18 @@ static void cond_excluded(cst_math_t *m, const upoly_t *g, int var,
     rat_t disc, ac4, t4;
     if (rat_mul(g->c[1], g->c[1], &disc) != 0 ||
         rat_mul(g->c[2], g->c[0], &ac4) != 0 ||
-        rat_mul(rat_i(4), ac4, &t4) != 0 || rat_sub(disc, t4, &disc) != 0 ||
-        disc.n < 0 || disc.d != 1)
+        rat_mul(rat_i(cst_i128_from_i64(4)), ac4, &t4) != 0 || rat_sub(disc, t4, &disc) != 0 ||
+        (cst_i128_cmp(disc.n, cst_i128_from_i64(0)) < 0) || !cst_i128_eq(disc.d, cst_i128_from_i64(1)))
       goto name_the_factor;
     i128 sq;
-    if (i128_sqrt(disc.n, &sq) != 0 || sq * sq != disc.n)
+    if (i128_sqrt(disc.n, &sq) != 0 || cst_i128_mul_expr(sq, sq) != disc.n)
       goto name_the_factor;
     rat_t n2a, r1, r2;
-    if (rat_mul(rat_i(2), g->c[2], &n2a) != 0)
+    if (rat_mul(rat_i(cst_i128_from_i64(2)), g->c[2], &n2a) != 0)
       goto name_the_factor;
     rat_t nb = g->c[1];
-    nb.n = -nb.n;
-    rat_t s1 = {sq, 1}, s2 = {-sq, 1}, p1, p2;
+    nb.n = cst_i128_neg(nb.n);
+    rat_t s1 = {sq, 1}, s2 = {cst_i128_neg(sq), cst_i128_from_i64(1)}, p1, p2;
     if (rat_add(nb, s1, &p1) != 0 || rat_add(nb, s2, &p2) != 0 ||
         rat_div(p1, n2a, &r1) != 0 || rat_div(p2, n2a, &r2) != 0)
       goto name_the_factor;
@@ -3478,7 +3527,7 @@ static node *cancel_common_factor(cst_math_t *m, node *n, int var) {
     goto give_up;
   }
   if (num.deg < 0) { /* 0 / B is 0 wherever B is non-zero */
-    return int_node(m, 0);
+    return int_node(m, cst_i128_from_i64(0));
   }
   upoly_t g, qn, qd, r;
   if (up_gcd(m, &num, &den, &g) != 0)
@@ -3493,9 +3542,9 @@ static node *cancel_common_factor(cst_math_t *m, node *n, int var) {
    * (x-1)/(-x+1) should read -1, not (x-1)/(-x+1). */
   if (qd.deg >= 0 && rat_neg(qd.c[qd.deg])) {
     for (int i = 0; i <= qd.deg; i++)
-      qd.c[i].n = -qd.c[i].n;
+      qd.c[i].n = cst_i128_neg(qd.c[i].n);
     for (int i = 0; i <= qn.deg; i++)
-      qn.c[i].n = -qn.c[i].n;
+      qn.c[i].n = cst_i128_neg(qn.c[i].n);
   }
   node *nn = up_to_node(m, &qn, var);
   node *dd = up_to_node(m, &qd, var);
@@ -3586,7 +3635,7 @@ typedef struct {
 static long double bq_value(const bq_root *r) {
   if (!r->surd)
     return rat_ld(r->r);
-  return (long double)r->sign * sqrtl(rat_ld(r->y));
+  return cst_i128_to_ld(r->sign) * sqrtl(rat_ld(r->y));
 }
 
 static void bq_sort(bq_root *r, int n) {
@@ -3639,13 +3688,13 @@ static char *solve_biquadratic(cst_math_t *m, node *f, int var,
   rat_t a = q.c[2], bq = q.c[1], c0 = q.c[0];
   rat_t b2, four_ac, disc;
   if (rat_mul(bq, bq, &b2) != 0 || rat_mul(a, c0, &four_ac) != 0 ||
-      rat_mul(four_ac, rat_i(4), &four_ac) != 0 ||
+      rat_mul(four_ac, rat_i(cst_i128_from_i64(4)), &four_ac) != 0 ||
       rat_sub(b2, four_ac, &disc) != 0)
     return NULL;
   cst_buf_t out = {0};
   /* A negative discriminant in y means the y-equation has no real root at
    * all, so neither does f. That is an answer, not a refusal. */
-  if (disc.n < 0) {
+  if ((cst_i128_cmp(disc.n, cst_i128_from_i64(0)) < 0)) {
     char dt[96];
     rat_text(disc, dt, sizeof dt);
     cst_buf_printf(&out,
@@ -3658,8 +3707,8 @@ static char *solve_biquadratic(cst_math_t *m, node *f, int var,
   int ny = 0;
   if (rat_zero(disc)) {
     rat_t two_a, nb = bq;
-    nb.n = -nb.n;
-    if (rat_mul(rat_i(2), a, &two_a) != 0 ||
+    nb.n = cst_i128_neg(nb.n);
+    if (rat_mul(rat_i(cst_i128_from_i64(2)), a, &two_a) != 0 ||
         rat_div(nb, two_a, &yroot[0]) != 0)
       return NULL;
     ny = 1; /* a double root in y still gives two v values */
@@ -3667,8 +3716,8 @@ static char *solve_biquadratic(cst_math_t *m, node *f, int var,
     /* A rational y root needs the discriminant to be a perfect square of an
      * integer; a non-square one would put a nested radical (sqrt of sqrt)
      * into the answer, so it is refused instead of approximated. */
-    i128 sq = 0;
-    if (disc.d != 1 || i128_sqrt(disc.n, &sq) != 0 || sq * sq != disc.n) {
+    i128 sq = cst_i128_from_i64(0);
+    if (!cst_i128_eq(disc.d, cst_i128_from_i64(1)) || i128_sqrt(disc.n, &sq) != 0 || cst_i128_mul_expr(sq, sq) != disc.n) {
       /* An irrational y means v = sqrt((b +/- sqrt(D)) / 2a): a nested
        * radical. That is a real closed form, and this kernel does not have
        * one, so it says so rather than printing a decimal. */
@@ -3676,9 +3725,9 @@ static char *solve_biquadratic(cst_math_t *m, node *f, int var,
              "roots would need nested radicals";
       return NULL;
     }
-    rat_t two_a, nb = bq, p1, p2, s1 = {sq, 1}, s2 = {-sq, 1};
-    nb.n = -nb.n;
-    if (rat_mul(rat_i(2), a, &two_a) != 0 ||
+    rat_t two_a, nb = bq, p1, p2, s1 = {sq, 1}, s2 = {cst_i128_neg(sq), cst_i128_from_i64(1)};
+    nb.n = cst_i128_neg(nb.n);
+    if (rat_mul(rat_i(cst_i128_from_i64(2)), a, &two_a) != 0 ||
         rat_add(nb, s1, &p1) != 0 || rat_add(nb, s2, &p2) != 0 ||
         rat_div(p1, two_a, &yroot[0]) != 0 ||
         rat_div(p2, two_a, &yroot[1]) != 0)
@@ -3692,23 +3741,23 @@ static char *solve_biquadratic(cst_math_t *m, node *f, int var,
   for (int i = 0; i < ny; i++) {
     rat_t y = yroot[i];
     if (rat_zero(y)) {
-      roots[n].r = rat_i(0);
+      roots[n].r = rat_i(cst_i128_from_i64(0));
       roots[n].sign = 1;
       roots[n].surd = 0;
       n++;
       continue;
     }
-    if (y.n < 0) { /* this kernel is real-only: no complex pair is invented */
+    if ((cst_i128_cmp(y.n, cst_i128_from_i64(0)) < 0)) { /* this kernel is real-only: no complex pair is invented */
       no_real[nnr++] = y;
       continue;
     }
-    i128 sn = 0, sd = 0;
-    if (i128_sqrt(y.n, &sn) == 0 && sn * sn == y.n && i128_sqrt(y.d, &sd) == 0 &&
-        sd * sd == y.d) {
+    i128 sn = cst_i128_from_i64(0), sd = cst_i128_from_i64(0);
+    if (i128_sqrt(y.n, &sn) == 0 && cst_i128_mul_expr(sn, sn) == y.n && i128_sqrt(y.d, &sd) == 0 &&
+        cst_i128_mul_expr(sd, sd) == y.d) {
       rat_t r, rn;
       rat_norm(&r, sn, sd);
       rn = r;
-      rn.n = -rn.n;
+      rn.n = cst_i128_neg(rn.n);
       roots[n].r = rn;
       roots[n].sign = 1;
       roots[n].surd = 0;
@@ -3830,7 +3879,7 @@ char *cst_math_solve_text(cst_math_t *m, const char *eq, const char *var) {
     lhs = parse_all(m, eq);
     if (!lhs)
       return NULL;
-    rhs = int_node(m, 0);
+    rhs = int_node(m, cst_i128_from_i64(0));
   }
   int vi = resolve_var(m, v);
   if (vi < 0)
@@ -3862,7 +3911,7 @@ char *cst_math_solve_text(cst_math_t *m, const char *eq, const char *var) {
         }
       }
   }
-  rat_t c[3] = {{0, 1}, {0, 1}, {0, 1}};
+  rat_t c[3] = {{cst_i128_from_i64(0), cst_i128_from_i64(1)}, {cst_i128_from_i64(0), cst_i128_from_i64(1)}, {cst_i128_from_i64(0), cst_i128_from_i64(1)}};
   int other = 0;
   int deg = poly_coeffs(f, vi, c, &other, m);
   cst_buf_t b = {0};
@@ -3920,7 +3969,7 @@ char *cst_math_solve_text(cst_math_t *m, const char *eq, const char *var) {
       return cst_buf_steal(&b);
     }
     rat_t x;
-    if (rat_div(c[0], c[1], &x) != 0 || rat_mul(x, rat_i(-1), &x) != 0) {
+    if (rat_div(c[0], c[1], &x) != 0 || rat_mul(x, rat_i(cst_i128_from_i64(-1)), &x) != 0) {
       cst_buf_printf(&b, "coefficient overflow; not solved");
       return cst_buf_steal(&b);
     }
@@ -3942,7 +3991,7 @@ char *cst_math_solve_text(cst_math_t *m, const char *eq, const char *var) {
   rat_t a = c[2], bq = c[1], c0 = c[0];
   rat_t b2, four_ac, disc;
   if (rat_mul(bq, bq, &b2) != 0 || rat_mul(a, c0, &four_ac) != 0 ||
-      rat_mul(four_ac, rat_i(4), &four_ac) != 0 ||
+      rat_mul(four_ac, rat_i(cst_i128_from_i64(4)), &four_ac) != 0 ||
       rat_sub(b2, four_ac, &disc) != 0) {
     cst_buf_printf(&b, "quadratic coefficients overflow exact arithmetic; "
                        "not solved here");
@@ -3955,12 +4004,12 @@ char *cst_math_solve_text(cst_math_t *m, const char *eq, const char *var) {
                    dt);
     return cst_buf_steal(&b);
   }
-  i128 sn = 0, sd = 0;
+  i128 sn = cst_i128_from_i64(0), sd = cst_i128_from_i64(0);
   int perfect = !rat_neg(disc) && i128_sqrt(disc.n, &sn) == 0 &&
-                i128_sqrt(disc.d, &sd) == 0 && sn * sn == disc.n &&
-                sd * sd == disc.d;
+                i128_sqrt(disc.d, &sd) == 0 && cst_i128_mul_expr(sn, sn) == disc.n &&
+                cst_i128_mul_expr(sd, sd) == disc.d;
   rat_t two_a;
-  if (rat_mul(a, rat_i(2), &two_a) != 0) {
+  if (rat_mul(a, rat_i(cst_i128_from_i64(2)), &two_a) != 0) {
     cst_buf_printf(&b, "coefficient overflow; not solved");
     return cst_buf_steal(&b);
   }
@@ -3968,14 +4017,14 @@ char *cst_math_solve_text(cst_math_t *m, const char *eq, const char *var) {
     rat_t sq;
     rat_norm(&sq, sn, sd);
     rat_t r1, r2;
-    if (rat_add(rat_i(-1), rat_i(0), &r1) != 0 || rat_div(bq, two_a, &r1) != 0 ||
+    if (rat_add(rat_i(cst_i128_from_i64(-1)), rat_i(cst_i128_from_i64(0)), &r1) != 0 || rat_div(bq, two_a, &r1) != 0 ||
         rat_div(sq, two_a, &r2) != 0) {
       cst_buf_printf(&b, "coefficient overflow; not solved");
       return cst_buf_steal(&b);
     }
     /* roots are -b/(2a) ± sq/(2a) */
     rat_t mid;
-    if (rat_mul(r1, rat_i(-1), &mid) != 0) {
+    if (rat_mul(r1, rat_i(cst_i128_from_i64(-1)), &mid) != 0) {
       cst_buf_printf(&b, "coefficient overflow; not solved");
       return cst_buf_steal(&b);
     }
