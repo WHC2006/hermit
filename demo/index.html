@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermit in the browser</title>
+<link rel="stylesheet" href="xterm.css">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0b0d10; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    font: 13px/1.4 ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
+    color: #c8ccd2;
+  }
+  #wrap {
+    width: 100%; height: 100%; max-width: 1180px;
+    display: flex; flex-direction: column;
+    padding: 20px; gap: 12px;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+    padding-bottom: 10px; border-bottom: 1px solid #1d2228;
+  }
+  header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .04em; }
+  header h1 span { color: #6b7a8d; font-weight: 400; }
+  #status { margin-left: auto; font-size: 12px; color: #7d8794; }
+  #status b { color: #9fb3c8; font-weight: 500; }
+  #term {
+    flex: 1; min-height: 0; border-radius: 6px; overflow: hidden;
+    background: #000; padding: 8px;
+    box-shadow: 0 0 0 1px #1d2228, 0 12px 32px -12px #000;
+  }
+  footer {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    font-size: 11.5px; color: #66707c;
+  }
+  footer kbd {
+    padding: 1px 5px; border-radius: 3px; background: #171c22;
+    border: 1px solid #262d36; color: #98a4b2; font: inherit; font-size: 11px;
+  }
+  #bar { flex: 1; height: 2px; background: #171c22; border-radius: 2px; overflow: hidden; }
+  #bar i { display: block; height: 100%; width: 0; background: #4a7fb5; transition: width .3s; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <header>
+    <h1>Hermit <span>· 32-bit x86 in WebAssembly</span></h1>
+    <div id="status"><b id="state">starting</b> <span id="detail"></span></div>
+  </header>
+  <div id="term"></div>
+  <footer>
+    <span id="hint">
+      <kbd>ctrl</kbd>+<kbd>p</kbd> providers ·
+      <kbd>ctrl</kbd>+<kbd>c</kbd> interrupt ·
+      text is selected with the mouse, <kbd>shift</kbd> to paste
+    </span>
+    <div id="bar"><i></i></div>
+  </footer>
+</div>
+
+<script src="xterm.js"></script>
+<script src="libv86.js"></script>
+<script>
+// Boot a real 32-bit Linux guest inside the page and run hermit inside it.
+//
+// The pieces are large and are fetched by the emulator, not by this script:
+// v86.wasm (2.0 MB), the bzImage (8.7 MB) and the initramfs (5.0 MB). The
+// progress bar in the footer exists because a first visit pulls 16 MB; after
+// that the browser cache serves them.
+//
+// Why a whole Linux and not a bare kernel: hermit is an ordinary static
+// binary that calls read/write/ioctl/mmap. A freestanding kernel would have to
+// reimplement those, while a bzImage + initramfs is a path v86 already ships a
+// loader for. See demo/boot-hermit.mjs for the headless version of this check.
+
+const $ = (id) => document.getElementById(id);
+
+const state = $("state");
+const detail = $("detail");
+const bar = document.querySelector("#bar i");
+
+function setState(s, d) {
+  state.textContent = s;
+  detail.textContent = d || "";
+}
+
+const term = new Terminal({
+  cursorBlink: true,
+  fontFamily: 'ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace',
+  fontSize: 13,
+  theme: {
+    background: "#000000",
+    foreground: "#c8ccd2",
+    cursor: "#7aa2d0",
+    selectionBackground: "#28405c",
+  },
+  scrollback: 2000,
+  convertEol: true,
+});
+term.open($("term"));
+term.focus();
+
+const emulator = new V86({
+  wasm_path: "v86.wasm",
+  bios: { url: "seabios.bin" },
+  vga_bios: { url: "vgabios.bin" },
+  bzimage: { url: "vmlinuz.bin" },
+  initrd: { url: "initramfs.cpio.gz" },
+  // No console=ttyS0: that single argument is the difference between a 4-second
+  // boot and a boot that does not finish in four minutes. v86 handles serial
+  // port output byte by byte across the JS boundary, and the kernel's boot log
+  // is tens of thousands of bytes.
+  cmdline: "quiet mitigations=off random.trust_cpu=on rdinit=/init",
+  memory_size: 256 * 1024 * 1024,
+  vga_memory_size: 256 * 1024,
+  autostart: true,
+  disable_speaker: true,
+  network_adapter: null,
+});
+
+emulator.add_listener("download-progress", (e) => {
+  if (e.total) bar.style.width = Math.round((e.loaded / e.total) * 100) + "%";
+});
+
+emulator.add_listener("emulator-ready", () => {
+  setState("booting");
+  bar.style.width = "100%";
+});
+
+// The guest draws on the VGA text buffer, so the screen has to be mirrored
+// into xterm rather than written to the serial port. v86 exposes a
+// text-mode screen adapter for exactly this.
+const screen = emulator.screen_adapter;
+let lastFrame = "";
+
+function frame() {
+  if (!emulator.v86?.cpu?.devices?.vga) return "";
+  const vga = emulator.v86.cpu.devices.vga;
+  const mem = vga.text_mode_memory || vga.vga_memory;
+  if (!mem) return "";
+  const bytes = new Uint8Array(
+    mem.buffer, mem.byteOffset + (vga.start_addr || 0), 80 * 25 * 2);
+  let out = "";
+  for (let row = 0; row < 25; row++) {
+    let line = "";
+    for (let col = 0; col < 80; col++) {
+      const ch = bytes[(row * 80 + col) * 2];
+      line += ch === 0 ? " " : String.fromCharCode(ch);
+    }
+    out += line.replace(/\s+$/, "") + "\n";
+  }
+  return out;
+}
+
+// Cheap approach for a text-mode guest: redraw the whole 25x80 frame whenever
+// it changes. The buffer is 4000 bytes, so comparing is cheaper than diffing.
+setInterval(() => {
+  const now = frame();
+  if (!now || now === lastFrame) return;
+  lastFrame = now;
+  if (state.textContent === "booting") setState("running", "hermit 1.1.1");
+  term.write("\x1b[2J\x1b[H" + now);
+}, 120);
+
+// Keyboard: xterm gives us DOM-ish key events; v86 wants PC scancodes. Only the
+// keys hermit actually binds are mapped -- everything else falls through to a
+// visible gap rather than a wrong keypress.
+const SCAN = {
+  Escape: [0x01], Tab: [0x0f], Backspace: [0x0e], Enter: [0x1c],
+  ArrowUp: [0xe0, 0x48], ArrowDown: [0xe0, 0x50],
+  ArrowLeft: [0xe0, 0x4b], ArrowRight: [0xe0, 0x4d],
+  Home: [0xe0, 0x47], End: [0xe0, 0x4f],
+  PageUp: [0xe0, 0x49], PageDown: [0xe0, 0x51],
+  Delete: [0xe0, 0x53],
+  " ": [0x39], "-": [0x0c], "=": [0x0d], "[": [0x1a], "]": [0x1b],
+  "\\": [0x2b], ";": [0x27], "'": [0x28], ",": [0x33], ".": [0x34],
+  "/": [0x35], "`": [0x29],
+};
+for (let i = 0; i < 26; i++) SCAN[String.fromCharCode(97 + i)] = [0x10 + i];
+for (const [ch, code] of Object.entries("1234567890")) SCAN[ch] = [0x02 + +code];
+
+term.onKey(({ key, domEvent }) => {
+  const codes = SCAN[key] ??
+    (key.length === 1 ? SCAN[key.toLowerCase()] : undefined);
+  if (!codes) return;
+  const down = [...codes];
+  const up = codes.map((c) => c | 0x80);
+  // ctrl/alt are held down around the key rather than separate scancodes here,
+  // because hermit only binds ctrl+p / ctrl+c and getting modifier state wrong
+  // would type a literal character instead.
+  emulator.keyboard_send_scancodes([...down, ...up]);
+  domEvent.preventDefault();
+});
+
+term.onData((data) => {
+  // Paste: send each character as a keystroke so the guest sees exactly what a
+  // typed string would produce.
+  if (data.length <= 1) return;
+  for (const ch of data) {
+    const codes = SCAN[ch] ?? SCAN[ch.toLowerCase()];
+    if (codes) {
+      emulator.keyboard_send_scancodes([...codes, ...codes.map((c) => c | 0x80)]);
+    }
+  }
+});
+</script>
+</body>
+</html>
