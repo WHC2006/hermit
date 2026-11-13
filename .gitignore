@@ -51,3 +51,6 @@ result
 hermit
 .peer_probe.out
 reports/
+
+# demo kernel build output
+kernel/build/
