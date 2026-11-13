@@ -467,6 +467,26 @@ int main(void) {
   CHECK_TEXT(cst_math_simplify(k, "2x²"), "2*x^2");
   CHECK_TEXT(cst_math_simplify(k, "x⁻¹"), "1/x");
   CHECK_TEXT(cst_math_simplify(k, "x**2"), "x^2");
+  CHECK_TEXT(cst_math_simplify(k, "x²³"), "x^23");
+  CHECK_TEXT(cst_math_simplify(k, "x⁴"), "x^4");
+  /* symbols that a document or a phone keyboard produces: each has exactly one
+   * reading, so they are translated before the parse rather than refused */
+  CHECK_TEXT(cst_math_simplify(k, "2−1"), "1");      /* U+2212 minus */
+  CHECK_TEXT(cst_math_simplify(k, "2×3"), "6");      /* U+00D7 */
+  CHECK_TEXT(cst_math_simplify(k, "6÷2"), "3");      /* U+00F7 */
+  CHECK_TEXT(cst_math_simplify(k, "x·y"), "x*y");    /* U+00B7 */
+  CHECK_TEXT(cst_math_simplify(k, "2⋅3"), "6");      /* U+22C5 */
+  CHECK_TEXT(cst_math_simplify(k, "π"), "pi");
+  CHECK_TEXT(cst_math_simplify(k, "2π"), "2*pi");
+  CHECK_TEXT(cst_math_simplify(k, "cos π"), "-1");   /* exact, not 1.2e-16 */
+  CHECK_TEXT(cst_math_simplify(k, "√9"), "3");
+  CHECK_TEXT(cst_math_simplify(k, "√(x+1)"), "sqrt(x + 1)");
+  /* the space after √ matters: √x² is sqrt(x^2), not sqrt(x)^2 */
+  CHECK_TEXT(cst_math_simplify(k, "√x²"), "sqrt(x^2)");
+  /* braces group exactly like parentheses — LaTeX input pasted in */
+  CHECK_TEXT(cst_math_simplify(k, "(x+1)^{2}"), "x^2 + 2*x + 1");
+  CHECK_TEXT(cst_math_simplify(k, "x^{2}+1"), "x^2 + 1");
+  CHECK_TEXT(cst_math_simplify(k, "x^{-1}"), "1/x");
   /* sin x without parentheses; the argument is a power, so sin x^2 is
    * sin(x^2) and sin x + 1 is sin(x) + 1 — the conventional reading */
   CHECK_TEXT(cst_math_simplify(k, "sin x"), "sin(x)");

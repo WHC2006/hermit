@@ -1308,50 +1308,122 @@ static node *parse_expr(lex_t *L, int depth) {
   }
 }
 
+/* One superscript digit, or the superscript minus. Returns the number of bytes
+ * consumed and sets *d to 0..9, or -1 for the minus sign, and 0 when p is not
+ * a superscript at all. Superscripts are UTF-8 in two shapes: ¹²³ live in
+ * Latin-1 Supplement (C2 B9/B2/B3), the rest in U+2070..U+207B (E2 81 Bx). */
+static int superscript_at(const unsigned char *p, int *d) {
+  if (p[0] == 0xC2 && (p[1] == 0xB9 || p[1] == 0xB2 || p[1] == 0xB3)) {
+    *d = p[1] == 0xB9 ? 1 : p[1] == 0xB2 ? 2 : 3;
+    return 2;
+  }
+  if (p[0] == 0xE2 && p[1] == 0x81) {
+    if (p[2] == 0xBB) { /* ⁻ */
+      *d = -1;
+      return 3;
+    }
+    if (p[2] == 0xB0) { /* ⁰ */
+      *d = 0;
+      return 3;
+    }
+    if (p[2] >= 0xB4 && p[2] <= 0xB9) { /* ⁴..⁹ */
+      *d = 4 + (p[2] - 0xB4);
+      return 3;
+    }
+  }
+  return 0;
+}
+
 /* Ordinary notation -> this kernel's syntax, before anything is parsed.
- * Two substitutions, both meaning exactly one thing:
- *   `**`  -> `^`      (Python/Excel habit; there is no other reading of **)
- *   `x²`  -> `x^2`    (superscript digits, and the ⁻ of a negative exponent)
- * Only a digit run is rewritten, so a variable name is never touched, and a
- * bare '^' already in place is left alone (the '**' pass runs first, so a
- * rewritten '^' is not visited again). malloc'd; NULL on OOM. */
+ * Every substitution below has exactly one reading, which is why they can be
+ * done textually instead of guessed at:
+ *   `**`   -> `^`      Python/Excel habit
+ *   `x²`   -> `x^2`    superscript digits, including ⁻ for a negative one
+ *   `π`    -> `pi`     `√` -> `sqrt`, `−` -> `-`, `×·` -> `*`, `÷` -> `/`
+ *   `{…}`  -> `(…)`    braces are grouping, the kernel has no sets
+ * The characters in the third line are what a formula looks like after it has
+ * been copied out of a document or typed on a phone keyboard; refusing them
+ * was the single most common way a real expression failed to parse. Nothing
+ * here decides what an expression *means* — the parse tree still does, and a
+ * symbol this kernel does not know is still refused by name.
+ * malloc'd; NULL on OOM. */
 static char *normalise_input(const char *s) {
   cst_buf_t b = {0};
   for (const char *p = s; *p;) {
+    const unsigned char *u = (const unsigned char *)p;
     if (p[0] == '*' && p[1] == '*') {
       cst_buf_puts(&b, "^");
       p += 2;
       continue;
     }
-    /* superscripts are UTF-8: C2 B2 for ², C2 B3 for ³, E2 81 B0-… for ⁻¹ */
-    if ((unsigned char)p[0] == 0xC2 && (unsigned char)p[1] == 0xB2) {
-      cst_buf_puts(&b, "^2");
-      p += 2;
-      continue;
-    }
-    if ((unsigned char)p[0] == 0xC2 && (unsigned char)p[1] == 0xB3) {
-      cst_buf_puts(&b, "^3");
-      p += 2;
-      continue;
-    }
-    /* ⁻¹ ⁻² ⁻³ … : U+207B (E2 81 BB) followed by U+00B9/²/³, or E2 81 80+ */
-    if ((unsigned char)p[0] == 0xE2 && (unsigned char)p[1] == 0x81 &&
-        (unsigned char)p[2] == 0xBB) {
-      p += 3;
-      cst_buf_puts(&b, "^(-");
-      /* the digit that follows belongs inside the exponent */
-      if ((unsigned char)p[0] == 0xC2 && (unsigned char)p[1] == 0xB9) {
-        cst_buf_puts(&b, "1)");
-        p += 2;
-      } else if ((unsigned char)p[0] == 0xC2 && (unsigned char)p[1] == 0xB2) {
-        cst_buf_puts(&b, "2)");
-        p += 2;
-      } else if ((unsigned char)p[0] == 0xC2 && (unsigned char)p[1] == 0xB3) {
-        cst_buf_puts(&b, "3)");
-        p += 2;
-      } else {
-        cst_buf_puts(&b, "1)"); /* a bare ⁻: treat as ^(-1) */
+    int d = 0, n = superscript_at(u, &d);
+    if (n) {
+      /* A whole run of superscripts is one exponent: x²³ is x^23, x⁻¹ is
+       * x^(-1). Parenthesising always keeps a multi-digit or signed run from
+       * being read as ^2 followed by a stray 3. */
+      char digits[24];
+      size_t nd = 0;
+      int neg = 0;
+      while (n) {
+        if (d < 0)
+          neg = 1;
+        else if (nd + 1 < sizeof digits)
+          digits[nd++] = (char)('0' + d);
+        p += n;
+        n = superscript_at((const unsigned char *)p, &d);
       }
+      if (neg && !nd)
+        digits[nd++] = '1'; /* a bare ⁻ means ^(-1) */
+      digits[nd] = 0;
+      if (nd == 1 && !neg) {
+        cst_buf_printf(&b, "^%s", digits);
+      } else {
+        cst_buf_printf(&b, "^(%s%s)", neg ? "-" : "", digits);
+      }
+      continue;
+    }
+    /* Single-character symbols, each with one meaning. */
+    if (u[0] == 0xCF && u[1] == 0x80) { /* π U+03C0 */
+      cst_buf_puts(&b, "pi");
+      p += 2;
+      continue;
+    }
+    if (u[0] == 0xE2 && u[1] == 0x88 && u[2] == 0x9A) { /* √ U+221A */
+      /* `sqrt 2` and `sqrt (x+1)` both parse: the no-paren form takes one
+       * power as its argument, so the trailing space is what makes √x² come
+       * out as sqrt(x²) rather than sqrt(x)². */
+      cst_buf_puts(&b, "sqrt ");
+      p += 3;
+      continue;
+    }
+    if (u[0] == 0xE2 && u[1] == 0x88 && u[2] == 0x92) { /* − U+2212 */
+      cst_buf_puts(&b, "-");
+      p += 3;
+      continue;
+    }
+    if (u[0] == 0xC3 && (u[1] == 0x97 || u[1] == 0xB7)) { /* × U+00D7, ÷ U+00F7 */
+      cst_buf_puts(&b, u[1] == 0x97 ? "*" : "/");
+      p += 2;
+      continue;
+    }
+    if (u[0] == 0xC2 && u[1] == 0xB7) { /* · U+00B7 */
+      cst_buf_puts(&b, "*");
+      p += 2;
+      continue;
+    }
+    if (u[0] == 0xE2 && u[1] == 0x8B && u[2] == 0x85) { /* ⋅ U+22C5 */
+      cst_buf_puts(&b, "*");
+      p += 3;
+      continue;
+    }
+    if (p[0] == '{') {
+      cst_buf_puts(&b, "(");
+      p++;
+      continue;
+    }
+    if (p[0] == '}') {
+      cst_buf_puts(&b, ")");
+      p++;
       continue;
     }
     cst_buf_append(&b, p, 1);
