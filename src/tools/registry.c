@@ -161,11 +161,16 @@ static const cst_tool_def_t TOOLS[] = {
      "(verified by differentiating back) | cancel (rational function to lowest "
      "terms) | latex (the same expression as LaTeX, for a document) | mathml. "
      "`refused: <reason>` means the kernel cannot "
-     "decide it — report that, do not fill the gap with a guess.",
+     "decide it — report that, do not fill the gap with a guess. "
+     "Ordinary notation is accepted as written: `2x`, `x(x+1)`, `1/2 x`, "
+     "`sin x`, `sin 2x`, `sin^2(x)`, `|x|`, `x^2` or `x²`, `x**2`, braces for "
+     "grouping, and the symbols `− × ÷ · π √`. `log` is ln. Anything else is "
+     "refused by name rather than guessed.",
      NULL,
      {{"expr", S, 1, "the expression, e.g. \"(x+1)^2\" or \"x^2 - 5*x + 6 = 0\""},
       {"op", S, 0,
-       "simplify|latex|mathml|diff|eval|equiv|check|solve (default simplify)"},
+       "simplify|latex|mathml|diff|integrate|eval|equiv|check|solve|cancel "
+       "(default simplify)"},
       {"b", S, 0, "second expression for equiv, or F for check"},
       {"var", S, 0, "variable for diff/check/solve (default x)"},
       {"subs", S, 0, "substitutions for eval, e.g. \"x=1.3\""}},
