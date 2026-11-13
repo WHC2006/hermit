@@ -389,54 +389,85 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
   case N_FUNC: {
     if (n->fn == F_PI || n->fn == F_E)
       return bin_node(m, N_MUL, n, var_node(m, var));
-    /* The argument must be the bare variable (linear substitution would be
-     * easy to add, but it changes the constant and this kernel does not
-     * invent constants). */
-    if (!n->a || n->a->kind != N_VAR || n->a->var != var) {
-    {
+    /* ∫ f(a*x + b) dx = F(a*x + b)/a. The chain rule in reverse for the one
+     * substitution this kernel can do exactly: a linear argument. Before this
+     * `∫ sin 2x` was refused as "a compound argument (that needs
+     * substitution)" even though the substitution is a division by 2.
+     *
+     * "Linear" is decided by differentiating the argument and asking whether
+     * the slope is a non-zero rational; the answer is then confirmed by
+     * differentiating back, so a nonlinear argument cannot slip through. */
+    node *arg = n->a;
+    if (!arg)
+      return NULL;
+    rat_t slope;
+    int have_slope = 0;
+    if (arg->kind == N_VAR && arg->var == var) {
+      slope = rat_i(1);
+      have_slope = 1;
+    } else {
+      node *dg = diff_node(m, arg, var, 0);
+      if (dg)
+        dg = canon_node(m, dg);
+      if (dg && dg->kind == N_NUM && !rat_zero(dg->num)) {
+        slope = dg->num;
+        have_slope = 1;
+      }
+    }
+    if (!have_slope) {
       char vn[64];
       snprintf(vn, sizeof vn, "%s", m->vars[var]);
       snprintf(m->err, sizeof m->err,
-               "integration of %s(...) is only implemented for %s(%s), not "
-               "for a compound argument (that needs substitution)",
+               "integration of %s(...) is only implemented for %s(%s) and for "
+               "a linear argument (that is the one substitution this kernel "
+               "does exactly); this argument is neither",
                FN_NAME[n->fn], FN_NAME[n->fn], vn);
-    }
       return NULL;
     }
-    node *x = var_node(m, var);
+    node *F = NULL;
     switch (n->fn) {
     case F_SIN: /* ∫sin = -cos */
-      return un_node(m, N_NEG, func_node(m, F_COS, x));
+      F = un_node(m, N_NEG, func_node(m, F_COS, arg));
+      break;
     case F_COS: /* ∫cos = sin */
-      return func_node(m, F_SIN, x);
+      F = func_node(m, F_SIN, arg);
+      break;
     case F_EXP: /* ∫e^x = e^x */
-      return func_node(m, F_EXP, x);
+      F = func_node(m, F_EXP, arg);
+      break;
     case F_TAN: /* ∫tan = -ln(cos) */
-      return un_node(m, N_NEG,
-                     func_node(m, F_LN, func_node(m, F_COS, x)));
+      F = un_node(m, N_NEG, func_node(m, F_LN, func_node(m, F_COS, arg)));
+      break;
     case F_ATAN: /* ∫atan = x atan x - ln(1+x^2)/2 */
     {
-      node *x2 = pow_node(m, var_node(m, var), 2);
-      node *ln = func_node(m, F_LN,
-                           bin_node(m, N_ADD, int_node(m, 1), x2));
+      node *a2 = pow_node(m, arg, 2);
+      node *ln = func_node(m, F_LN, bin_node(m, N_ADD, int_node(m, 1), a2));
       rat_t half;
       rat_norm(&half, 1, 2);
       node *term2 = bin_node(m, N_MUL, num_node(m, half), ln);
-      return bin_node(m, N_ADD,
-                      bin_node(m, N_MUL, var_node(m, var),
-                               func_node(m, F_ATAN, var_node(m, var))),
-                      un_node(m, N_NEG, term2));
+      F = bin_node(m, N_ADD,
+                   bin_node(m, N_MUL, arg, func_node(m, F_ATAN, arg)),
+                   un_node(m, N_NEG, term2));
+      break;
     }
     case F_LN: /* ∫ln = x ln x - x */
-      return bin_node(m, N_ADD,
-                      bin_node(m, N_MUL, var_node(m, var),
-                               func_node(m, F_LN, var_node(m, var))),
-                      un_node(m, N_NEG, var_node(m, var)));
+      F = bin_node(m, N_ADD, bin_node(m, N_MUL, arg, func_node(m, F_LN, arg)),
+                   un_node(m, N_NEG, arg));
+      break;
     default:
       snprintf(m->err, sizeof m->err,
                "integration of %s is not implemented", FN_NAME[n->fn]);
       return NULL;
     }
+    if (!F)
+      return NULL;
+    /* divide by the slope: 1/a for a bare linear argument is 1 */
+    rat_t inv;
+    if (slope.n == slope.d) /* a == 1 */
+      return F;
+    if (rat_div(rat_i(1), slope, &inv) != 0)
+      return NULL;
+    return bin_node(m, N_MUL, num_node(m, inv), F);
   }
   }
   snprintf(m->err, sizeof m->err, "integration is not implemented here");

@@ -250,8 +250,9 @@ int-011 | integrate | 5 | 5*x
 # (see the bp-* group below); sin(x)*cos(x) is a substitution and stays out
 int-012 | integrate | x*exp(x) | x*exp(x) - exp(x)
 int-013 | integrate | sin(x)*cos(x) | !integration by parts
-# compound argument needs substitution: refused
-int-014 | integrate | sin(2*x) | !substitution
+# a linear argument is exact: ∫f(ax+b) = F(ax+b)/a
+int-014 | integrate | sin(2*x) | -1/2*cos(2*x)
+# a nonlinear argument still needs a substitution this kernel does not do
 int-015 | integrate | exp(x^2) | !substitution
 
 # ---------- integration by parts, one round ----------

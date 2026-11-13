@@ -249,8 +249,16 @@ int main(void) {
   CHECK_HAS(cst_math_integrate_text(k, "ln(x)", "x"), "x*ln(x) - x");
   /* the constant is always named, never silently dropped */
   CHECK_HAS(cst_math_integrate_text(k, "x", "x"), "+ C");
-  /* needs parts or substitution: refused by name, not guessed */
-  CHECK_REFUSED(cst_math_integrate_text(k, "sin(2*x)", "x"), "substitution");
+  /* a linear argument is the one substitution the kernel does exactly:
+   * ∫f(ax+b) = F(ax+b)/a. It used to be refused outright as "needs
+   * substitution", which was wrong about the maths — dividing by a is exact.
+   * A nonlinear argument still is refused, by name. */
+  CHECK_HAS(cst_math_integrate_text(k, "sin(2*x)", "x"), "-1/2*cos(2*x)");
+  CHECK_HAS(cst_math_integrate_text(k, "cos(3*x)", "x"), "1/3*sin(3*x)");
+  CHECK_HAS(cst_math_integrate_text(k, "sin(2*x+1)", "x"), "-1/2*cos(2*x + 1)");
+  CHECK_HAS(cst_math_integrate_text(k, "cos(x/2)", "x"), "2*sin(1/2*x)");
+  CHECK_HAS(cst_math_integrate_text(k, "exp(2*x)", "x"), "1/2*exp(2*x)");
+  CHECK_REFUSED(cst_math_integrate_text(k, "sin(x^2)", "x"), "linear");
 
   /* ---- exponential derivative and antiderivative ----
    * e^x is spelled as a base with a symbolic exponent, so the power branch
