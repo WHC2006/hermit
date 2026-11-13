@@ -469,6 +469,22 @@ int main(void) {
    * guessing whether it means 2*|x| or a nested bar */
   CHECK_REFUSED(cst_math_simplify(k, "2|x|"), "trailing input");
 
+  /* ---- a denominator is simplified before it is used ----
+   * The numerator was combined after poly_from_node but the divisor was not,
+   * so a constant written as anything but a literal — 2-1, x-x+1 — stayed a
+   * multi-term polynomial, missed the constant-divisor branch, and survived as
+   * an opaque atom printed verbatim: "1/1". Not a wrong answer, but one that
+   * makes the reader redo a step the kernel was supposed to have done. */
+  CHECK_TEXT(cst_math_simplify(k, "1/(2-1)"), "1");
+  CHECK_TEXT(cst_math_simplify(k, "(x+1)/(3-2)"), "x + 1");
+  CHECK_TEXT(cst_math_simplify(k, "1/(x-x+1)"), "1");
+  /* a divisor that combines away to nothing has no value anywhere, so 0/0 is
+   * refused rather than answered 0 by the "0 over anything is 0" rule */
+  CHECK_REFUSED(cst_math_simplify(k, "1/(x-x)"), "division by zero");
+  CHECK_REFUSED(cst_math_simplify(k, "0/0"), "division by zero");
+  /* zero over a real divisor is still zero */
+  CHECK_TEXT(cst_math_simplify(k, "0/x"), "0");
+
   /* ---- regression: a zeroed upoly_t is not a rational polynomial ----
    * memset left d == 0, which rat_add treated as a zero denominator and
    * collapsed to 0, so every cancellation silently failed. */

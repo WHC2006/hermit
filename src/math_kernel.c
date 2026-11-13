@@ -2089,6 +2089,19 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
      * polynomial; combine first so both spellings are seen the same way. */
     if (poly_combine(m, &num) != 0)
       return -1;
+    /* The divisor has to be combined too, or `1/(2-1)` arrives as a two-term
+     * sum, misses the constant-divisor branch below, and stays an opaque atom
+     * that prints its numerator over its denominator verbatim: "1/1". */
+    if (poly_combine(m, &d) != 0)
+      return -1;
+    /* A divisor that combines away to nothing is not "defined somewhere":
+     * 1/(x-x) has no value at all. Answering 0 for 0/0 — which the numerator
+     * rule below used to do, unconditionally — was this kernel quietly
+     * picking one, so the divisor is checked first. */
+    if (d.n == 0) {
+      snprintf(m->err, sizeof m->err, "division by zero");
+      return -1;
+    }
     if (!num.n || (num.n == 1 && !num.head->mono && rat_zero(num.head->coef))) {
       poly_init(out);
       return 0;
