@@ -86,8 +86,18 @@ int main(void) {
   CHECK_TEXT(cst_math_simplify(k, "3x + 2x"), "5*x");
   CHECK_TEXT(cst_math_simplify(k, "2(x+1)"), "2*x + 2");
   CHECK_TEXT(cst_math_simplify(k, "sin(x)*sin(x)"), "sin(x)^2");
-  /* an unknown name is a variable product, never an invented function */
-  CHECK_TEXT(cst_math_simplify(k, "foo(x)"), "x*foo");
+  /* a name followed by '(' is a call, and an unknown call is refused rather
+   * than read as a product. The old rule — "an unknown name is a variable
+   * product" — is what made log10(x) silently mean log10*x, and a wrong
+   * answer that looks settled is worse than a refusal naming the reason. */
+  CHECK_REFUSED(cst_math_simplify(k, "foo(x)"), "not a function");
+  CHECK_REFUSED(cst_math_simplify(k, "log10(x)"), "not a function");
+  CHECK_REFUSED(cst_math_simplify(k, "sinh(x)"), "not a function");
+  /* log and lg are the natural logarithm, as people write it */
+  CHECK_TEXT(cst_math_simplify(k, "log(x)"), "ln(x)");
+  CHECK_TEXT(cst_math_simplify(k, "lg(x)"), "ln(x)");
+  /* a bare name is still a variable: no parens, no call */
+  CHECK_TEXT(cst_math_simplify(k, "x*foo"), "x*foo");
 
   /* ---- a radical is x^(1/2), not an opaque atom ----
    * Keeping sqrt(x) as a function atom made it a different symbol from
@@ -395,6 +405,69 @@ int main(void) {
   CHECK_TEXT(cst_math_simplify(k, "-2^2"), "-4");
   CHECK_TEXT(cst_math_simplify(k, "-x^2+1"), "-x^2 + 1");
   CHECK_TEXT(cst_math_simplify(k, "x*-y"), "-x*y");
+
+  /* ---- a negative exponent keeps its sign through the canonical form ----
+   * The parser peeled the minus off ex_num so the integer path could see the
+   * magnitude, then stored that magnitude as the exponent: e^(-x) came back as
+   * e^(x) and evaluated to 2.718 instead of 0.368. A wrong answer that looks
+   * settled is the failure this kernel exists to prevent, so both the printed
+   * form and the value are pinned here. */
+  CHECK_TEXT(cst_math_simplify(k, "e^(-x)"), "e^(-x)");
+  CHECK_TEXT(cst_math_simplify(k, "2^(-x)"), "2^(-x)");
+  CHECK_TEXT(cst_math_simplify(k, "e^(-x^2)"), "e^(-x^2)");
+  {
+    long double v = 0;
+    ok(cst_math_eval_num(k, "e^(-x)", "x=1", &v) == 0 && fabsl(v - 0.36787944117L) < 1e-9L,
+       "e^-x evaluates to 1/e", "e^(-x) at x=1");
+    ok(cst_math_eval_num(k, "2^(-x)", "x=1", &v) == 0 && fabsl(v - 0.5L) < 1e-12L,
+       "2^-x evaluates to 1/2", "2^(-x) at x=1");
+    ok(cst_math_eval_num(k, "e^(-x^2)", "x=1", &v) == 0 &&
+           fabsl(v - 0.36787944117L) < 1e-9L,
+       "e^-x^2 evaluates to 1/e", "e^(-x^2) at x=1");
+  }
+  /* the LaTeX and MathML printers read the same node, so the sign is there too */
+  CHECK_TEXT(cst_math_to_latex(k, "e^(-x)"), "e^{-x}");
+  CHECK_TEXT(cst_math_to_latex(k, "2^(-x)"), "2^{-x}");
+
+  /* ---- implicit multiplication binds like '*', left to right ----
+   * It used to be a tighter unary loop, so "1/2 x" parsed as 1/(2x): the
+   * kernel divided by x where the writer multiplied by it. Nothing about the
+   * answer looks wrong afterwards, which is what made it worth a test. */
+  CHECK_TEXT(cst_math_simplify(k, "1/2 x"), "1/2*x");
+  CHECK_TEXT(cst_math_simplify(k, "1/2*x"), "1/2*x");
+  CHECK_TEXT(cst_math_simplify(k, "x/2"), "1/2*x");
+  CHECK_TEXT(cst_math_simplify(k, "8/2x"), "4*x");
+  CHECK_TEXT(cst_math_simplify(k, "6/2/3"), "1");
+  CHECK_TEXT(cst_math_simplify(k, "3(x+1)"), "3*x + 3");
+  CHECK_TEXT(cst_math_simplify(k, "2 sin(x)"), "2*sin(x)");
+  CHECK_TEXT(cst_math_simplify(k, "2^100 mod 1000"), "376");
+
+  /* ---- ordinary notation, accepted as people write it ---- */
+  /* |x| is abs(x); the argument may be a sum, which is the reason the bar is
+   * parsed by its own small loop rather than as one primary */
+  CHECK_TEXT(cst_math_simplify(k, "|x|"), "abs(x)");
+  CHECK_TEXT(cst_math_simplify(k, "|x-1|"), "abs(x - 1)");
+  CHECK_TEXT(cst_math_simplify(k, "|2x|"), "abs(2*x)");
+  CHECK_TEXT(cst_math_simplify(k, "|x+1|*2"), "2*abs(x + 1)");
+  /* superscripts and the Python habit */
+  CHECK_TEXT(cst_math_simplify(k, "x²"), "x^2");
+  CHECK_TEXT(cst_math_simplify(k, "x³"), "x^3");
+  CHECK_TEXT(cst_math_simplify(k, "2x²"), "2*x^2");
+  CHECK_TEXT(cst_math_simplify(k, "x⁻¹"), "1/x");
+  CHECK_TEXT(cst_math_simplify(k, "x**2"), "x^2");
+  /* sin x without parentheses; the argument is a power, so sin x^2 is
+   * sin(x^2) and sin x + 1 is sin(x) + 1 — the conventional reading */
+  CHECK_TEXT(cst_math_simplify(k, "sin x"), "sin(x)");
+  CHECK_TEXT(cst_math_simplify(k, "sin x^2"), "sin(x^2)");
+  CHECK_TEXT(cst_math_simplify(k, "sin x + 1"), "sin(x) + 1");
+  CHECK_TEXT(cst_math_simplify(k, "ln x"), "ln(x)");
+  CHECK_TEXT(cst_math_simplify(k, "sqrt 2"), "sqrt(2)");
+  /* sin^2(x) is (sin x)^2 */
+  CHECK_TEXT(cst_math_simplify(k, "sin^2(x)"), "sin(x)^2");
+  CHECK_TEXT(cst_math_simplify(k, "sin^2 x"), "sin(x)^2");
+  /* a bar attached to a following factor is not supported; refusing beats
+   * guessing whether it means 2*|x| or a nested bar */
+  CHECK_REFUSED(cst_math_simplify(k, "2|x|"), "trailing input");
 
   /* ---- regression: a zeroed upoly_t is not a rational polynomial ----
    * memset left d == 0, which rat_add treated as a zero denominator and

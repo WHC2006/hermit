@@ -842,6 +842,8 @@ static void fail(lex_t *L, const char *msg) {
 
 static node *parse_expr(lex_t *L, int depth);
 static node *parse_power(lex_t *L, int depth);
+static int starts_primary(lex_t *L);
+static node *parse_abs_arg(lex_t *L, int depth);
 
 static int word_at(const char *p, const char *w) {
   size_t n = strlen(w);
@@ -931,6 +933,23 @@ static node *parse_primary(lex_t *L, int depth) {
     return NULL;
   }
   int c = peek(L);
+  /* |x| is abs(x). A vertical bar has no other arithmetic meaning here, so
+   * reading it as an absolute value costs nothing and saves the user from
+   * remembering the function name. Nested bars ("||x||") would be ambiguous
+   * and are not attempted: they fall through to the argument parser and are
+   * refused there. */
+  if (c == '|') {
+    L->i++;
+    node *arg = parse_abs_arg(L, depth + 1);
+    if (!arg)
+      return NULL;
+    if (peek(L) != '|') {
+      fail(L, "expected a closing '|' for an absolute value");
+      return NULL;
+    }
+    L->i++;
+    return func_node(L->m, F_ABS, arg);
+  }
   if (c == '(') {
     L->i++;
     node *n = parse_expr(L, depth + 1);
@@ -978,27 +997,95 @@ static node *parse_primary(lex_t *L, int depth) {
         break;
       }
     }
+    /* log/lg are what people type for the natural logarithm. Without this
+     * they fell through to the variable path and `log(x)` parsed as log*x —
+     * a settled-looking wrong answer, the failure this kernel exists to
+     * avoid. Other bases are not aliased: `log10` must not silently become
+     * ln, so anything else named log* is refused below by parens. */
+    if (fn < 0 && (strcmp(name, "log") == 0 || strcmp(name, "lg") == 0))
+      fn = F_LN;
     if (fn >= 0) {
       L->i += k;
-      if (peek(L) != '(') {
-        fail(L, "expected '(' after a function name");
+      /* sin^2(x): the conventional reading is (sin x)^2, so take the
+       * exponent first and apply it to the whole call. */
+      int outer_exp = -1;
+      if (peek(L) == '^') {
+        size_t save = L->i;
+        L->i++;
+        node *ex = parse_power(L, depth + 1);
+        if (!ex) {
+          L->i = save;
+          return NULL;
+        }
+        if (ex->kind == N_NUM && rat_integer(ex->num) &&
+            ex->num.n >= 0 && ex->num.n <= MAX_INT_EXP) {
+          outer_exp = (int)ex->num.n;
+        } else if (ex->kind == N_NEG && ex->a && ex->a->kind == N_NUM &&
+                   rat_integer(ex->a->num) && ex->a->num.n >= 0 &&
+                   ex->a->num.n <= MAX_INT_EXP) {
+          outer_exp = -(int)ex->a->num.n;
+        } else {
+          fail(L, "the exponent on a function name must be a whole number "
+                  "(sin^2(x), not sin^x(x))");
+          return NULL;
+        }
+      }
+      if (peek(L) == '(') {
+        L->i++;
+        node *arg = parse_expr(L, depth + 1);
+        if (!arg)
+          return NULL;
+        if (peek(L) != ')') {
+          fail(L, "expected ')' closing a function argument");
+          return NULL;
+        }
+        L->i++;
+        node *call = func_node(L->m, fn, arg);
+        if (!call)
+          return NULL;
+        return outer_exp >= 0 ? pow_node(L->m, call, outer_exp) : call;
+      }
+      /* sin x — no parentheses. Only a single primary is taken as the
+       * argument, so `sin x^2` is sin(x^2) (power binds first) and
+       * `sin x + 1` is sin(x)+1. Anything wider has to be parenthesised:
+       * guessing where the argument ends is how a calculator silently
+       * answers a different question. */
+      if (!isdigit(peek(L)) && peek(L) != '.' && peek(L) != '(' &&
+          !isalpha(peek(L)) && peek(L) != '_') {
+        fail(L, "expected '(' or an argument after a function name");
         return NULL;
       }
-      L->i++;
-      node *arg = parse_expr(L, depth + 1);
+      node *arg = parse_power(L, depth + 1);
       if (!arg)
         return NULL;
-      if (peek(L) != ')') {
-        fail(L, "expected ')' closing a function argument");
+      node *call = func_node(L->m, fn, arg);
+      if (!call)
         return NULL;
-      }
-      L->i++;
-      return func_node(L->m, fn, arg);
+      if (outer_exp >= 0)
+        return pow_node(L->m, call, outer_exp);
+      return call;
     }
     int idx = var_index(L->m, name, k);
     if (idx < 0) {
       fail(L, "too many variables (max 16, names under 32 bytes)");
       return NULL;
+    }
+    /* `log10(x)`, `f(x)`, `sinh(x)`: a name followed by '(' is a function
+     * call, and this kernel does not know it. Reading it as a product
+     * (log10 * x) is a settled-looking wrong answer, so refuse instead. */
+    {
+      size_t at = L->i + k;
+      while (L->s[at] == ' ' || L->s[at] == '\t')
+        at++;
+      if (L->s[at] == '(') {
+        snprintf(L->m->err, sizeof L->m->err,
+                 "'%.*s(' is not a function this kernel knows. Available: "
+                 "sin cos tan asin acos atan sqrt exp ln log lg abs "
+                 "(and `log` is ln)",
+                 (int)(k > 24 ? 24 : k), name);
+        L->err = 1;
+        return NULL;
+      }
     }
     L->i += k;
     return var_node(L->m, idx);
@@ -1093,8 +1180,13 @@ static node *parse_power(lex_t *L, int depth) {
   n->a = base;
   /* Store the folded exponent, not the source tree: "x^(1/3)" arrives as a
    * division node, and keeping that node meant the exact-root folding below
-   * never recognised it as the rational 1/3. */
-  n->b = ex_num;
+   * never recognised it as the rational 1/3.
+   *
+   * The sign has to survive: ex_num is the *magnitude*, so e^(-x) stored it
+   * and printed as e^(x) — a silent wrong answer, and the worst kind, because
+   * the canonical form looked settled. Put the negation back when it came off
+   * (n->b is what the printers and the evaluator read). */
+  n->b = ex_neg ? un_node(L->m, N_NEG, ex_num) : ex_num;
   n->exp = -1;
   return n;
 }
@@ -1110,46 +1202,82 @@ static int starts_primary(lex_t *L) {
   int c = peek(L);
   if (at_mod_keyword(L))
     return 0;
+  /* Neither '|' nor a following factor belongs to an implicit product from
+   * inside an absolute value: `|x - 1|` would otherwise read the closing bar
+   * as the start of another factor. The bar is only a factor start where a
+   * primary is expected, which parse_primary handles. */
   return isdigit(c) || c == '.' || c == '(' || isalpha(c) || c == '_';
 }
 
-static node *parse_unary(lex_t *L, int depth) {
+/* Inside `|...|`: the argument runs to the matching bar. Terms and operators
+ * are read normally; only the bar itself ends it. */
+static node *parse_abs_arg(lex_t *L, int depth) {
   node *left = parse_power(L, depth);
   if (!left)
     return NULL;
-  while (starts_primary(L)) {
-    node *right = parse_power(L, depth);
-    if (!right)
-      return NULL;
-    left = bin_node(L->m, N_MUL, left, right); /* implicit product */
+  for (;;) {
+    int c = peek(L);
+    if (c == '*' || c == '/') {
+      L->i++;
+      node *r = parse_power(L, depth);
+      if (!r)
+        return NULL;
+      left = bin_node(L->m, c == '*' ? N_MUL : N_DIV, left, r);
+      continue;
+    }
+    if (c == '+' || c == '-') {
+      L->i++;
+      node *r = parse_power(L, depth);
+      if (!r)
+        return NULL;
+      left = bin_node(L->m, N_ADD, left, c == '+' ? r : un_node(L->m, N_NEG, r));
+      continue;
+    }
+    if (isdigit(c) || c == '.' || c == '(' || isalpha(c) || c == '_') {
+      node *r = parse_power(L, depth);
+      if (!r)
+        return NULL;
+      left = bin_node(L->m, N_MUL, left, r);
+      continue;
+    }
+    return left; /* the closing '|' */
   }
-  return left;
 }
 
+/* One multiplicative level: explicit '*', '/', implicit products, and the
+ * `mod` keyword all bind the same way and associate left to right, which is
+ * how the notation is read. */
 static node *parse_term(lex_t *L, int depth) {
-  node *left = parse_unary(L, depth);
+  node *left = parse_power(L, depth);
   if (!left)
     return NULL;
   for (;;) {
-    /* `mod` is a keyword, not a variable: it binds like * and / so that
-     * "2^100 mod 1000" parses as (2^100) mod 1000, the way it is written. */
+    /* `mod` is a keyword, not a variable: "2^100 mod 1000" is
+     * (2^100) mod 1000, the way it is written. */
     skip_ws(L); /* word_at() looks at the raw buffer, not through peek() */
     if (word_at(L->s + L->i, "mod")) {
       L->i += 3;
-      node *r = parse_unary(L, depth);
+      node *r = parse_power(L, depth);
       if (!r)
         return NULL;
       left = bin_node(L->m, N_MOD, left, r);
       continue;
     }
     int c = peek(L);
-    if (c != '*' && c != '/')
+    if (c == '*' || c == '/') {
+      L->i++;
+      node *r = parse_power(L, depth);
+      if (!r)
+        return NULL;
+      left = bin_node(L->m, c == '*' ? N_MUL : N_DIV, left, r);
+      continue;
+    }
+    if (!starts_primary(L))
       return left;
-    L->i++;
-    node *r = parse_unary(L, depth);
-    if (!r)
+    node *right = parse_power(L, depth);
+    if (!right)
       return NULL;
-    left = bin_node(L->m, c == '*' ? N_MUL : N_DIV, left, r);
+    left = bin_node(L->m, N_MUL, left, right); /* implicit product */
   }
 }
 
@@ -1174,10 +1302,82 @@ static node *parse_expr(lex_t *L, int depth) {
   }
 }
 
+/* Ordinary notation -> this kernel's syntax, before anything is parsed.
+ * Two substitutions, both meaning exactly one thing:
+ *   `**`  -> `^`      (Python/Excel habit; there is no other reading of **)
+ *   `x²`  -> `x^2`    (superscript digits, and the ⁻ of a negative exponent)
+ * Only a digit run is rewritten, so a variable name is never touched, and a
+ * bare '^' already in place is left alone (the '**' pass runs first, so a
+ * rewritten '^' is not visited again). malloc'd; NULL on OOM. */
+static char *normalise_input(const char *s) {
+  cst_buf_t b = {0};
+  for (const char *p = s; *p;) {
+    if (p[0] == '*' && p[1] == '*') {
+      cst_buf_puts(&b, "^");
+      p += 2;
+      continue;
+    }
+    /* superscripts are UTF-8: C2 B2 for ², C2 B3 for ³, E2 81 B0-… for ⁻¹ */
+    if ((unsigned char)p[0] == 0xC2 && (unsigned char)p[1] == 0xB2) {
+      cst_buf_puts(&b, "^2");
+      p += 2;
+      continue;
+    }
+    if ((unsigned char)p[0] == 0xC2 && (unsigned char)p[1] == 0xB3) {
+      cst_buf_puts(&b, "^3");
+      p += 2;
+      continue;
+    }
+    /* ⁻¹ ⁻² ⁻³ … : U+207B (E2 81 BB) followed by U+00B9/²/³, or E2 81 80+ */
+    if ((unsigned char)p[0] == 0xE2 && (unsigned char)p[1] == 0x81 &&
+        (unsigned char)p[2] == 0xBB) {
+      p += 3;
+      cst_buf_puts(&b, "^(-");
+      /* the digit that follows belongs inside the exponent */
+      if ((unsigned char)p[0] == 0xC2 && (unsigned char)p[1] == 0xB9) {
+        cst_buf_puts(&b, "1)");
+        p += 2;
+      } else if ((unsigned char)p[0] == 0xC2 && (unsigned char)p[1] == 0xB2) {
+        cst_buf_puts(&b, "2)");
+        p += 2;
+      } else if ((unsigned char)p[0] == 0xC2 && (unsigned char)p[1] == 0xB3) {
+        cst_buf_puts(&b, "3)");
+        p += 2;
+      } else {
+        cst_buf_puts(&b, "1)"); /* a bare ⁻: treat as ^(-1) */
+      }
+      continue;
+    }
+    cst_buf_append(&b, p, 1);
+    p++;
+  }
+  return cst_buf_steal(&b);
+}
+
 static node *parse_all(cst_math_t *m, const char *text) {
   lex_t L;
   memset(&L, 0, sizeof L);
-  L.s = text;
+  /* The normalised text has to outlive the parse: node_key() caches the text
+   * of atoms, and an atom pointing into freed memory would print garbage
+   * later. Handing it to the kernel's arena means it is freed with everything
+   * else in cst_math_free(). */
+  char *norm = normalise_input(text);
+  if (!norm) {
+    snprintf(m->err, sizeof m->err, "out of memory");
+    return NULL;
+  }
+  {
+    size_t n = strlen(norm) + 1;
+    char *kept = (char *)m_get(m, n);
+    if (!kept) {
+      free(norm);
+      snprintf(m->err, sizeof m->err, "out of memory");
+      return NULL;
+    }
+    memcpy(kept, norm, n);
+    free(norm);
+    L.s = kept;
+  }
   L.m = m;
   m->err[0] = 0;
   node *n = parse_expr(&L, 0);
