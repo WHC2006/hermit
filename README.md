@@ -69,7 +69,7 @@ Android 分支显式放弃 Landlock 并写明原因（`src/sandbox_exec.c:28-32`
 
 ### 1.4 数学内核：会把"做不到"当答案返回
 
-`calc` 不是把字符串丢给 Python `eval`，而是 `src/math_kernel.c`（4,025 行）里一棵
+`calc` 不是把字符串丢给 Python `eval`，而是 `src/math_kernel.c`（4,380 行）里一棵
 真正的表达式树：128 位精确有理数系数、符号求导、展开与同类项合并、精确等价判定、
 求积分后**反向求导自验**、一到二次方程精确求根、能因式分解的三次方程。
 
@@ -83,6 +83,22 @@ d/dx = x/abs(x)
 $ ./tools/calc_cli solve 'x^3-8'
 x = 2 (exact, cubic: the remaining quadratic, b^2-4ac = -12 < 0, contributes no further real root).
 ```
+
+**输入就按人写的样子认**，不为语法分歧多绕一轮：
+
+```
+$ ./tools/calc_cli simplify '1/2 x'      → 1/2*x        （不是 1/(2x)）
+$ ./tools/calc_cli simplify 'x(x+1)'     → x^2 + x
+$ ./tools/calc_cli simplify 'sin 2x'     → sin(2*x)     （不是 sin(2)*x）
+$ ./tools/calc_cli simplify '|x-1|'      → abs(x - 1)
+$ ./tools/calc_cli simplify '√(x+1)'     → sqrt(x + 1)
+$ ./tools/calc_cli simplify 'x²+2π'      → x^2 + 2*pi
+```
+
+`x**2`、`x²`、`{…}` 分组、`− × ÷ · ⋅ π √` 都在解析前翻译成内核语法；`log` 就是 `ln`。
+没有的一个都不猜：`log10(x)`、`sinh(x)`、`2|x|`、`1 000`、`x!` 一律
+`refused:` 并点名原因与可用写法。语法清单也写进了 `calc` 的工具描述，
+模型不必靠试错发现。
 
 `refused: <reason>` 是一等输出，和精确值同级。内核不会给出"看着对"的近似答案：
 128 位溢出时拒绝而不是四舍五入，积分做不出来时说明用不了哪种方法。`make test-math-eval`
