@@ -6,35 +6,50 @@
 <title>Hermit in the browser</title>
 <link rel="stylesheet" href="xterm.css">
 <style>
-  :root { color-scheme: dark; }
+  :root { color-scheme: dark; --panel: #0e0f12; --line: #1d2228; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: #0b0d10; }
+  html, body { margin: 0; height: 100%; }
   body {
     display: flex; align-items: center; justify-content: center;
-    font: 13px/1.4 ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
+    background: radial-gradient(120% 100% at 50% 0%, #12161c 0%, #0b0d10 55%, #06070a 100%);
     color: #c8ccd2;
+    font: 13px/1.4 ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
   }
   #wrap {
-    width: 100%; height: 100%; max-width: 1180px;
+    width: 100%; height: 100%; max-width: 1240px;
     display: flex; flex-direction: column;
-    padding: 20px; gap: 12px;
+    padding: 22px 24px 16px; gap: 14px;
   }
-  header {
-    display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
-    padding-bottom: 10px; border-bottom: 1px solid #1d2228;
+  header { display: flex; align-items: center; gap: 12px; }
+  header h1 {
+    margin: 0; font-size: 14px; font-weight: 600; letter-spacing: .06em;
+    color: #e6eaf0;
   }
-  header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .04em; }
-  header h1 span { color: #6b7a8d; font-weight: 400; }
-  #status { margin-left: auto; font-size: 12px; color: #7d8794; }
-  #status b { color: #9fb3c8; font-weight: 500; }
-  #term {
-    flex: 1; min-height: 0; border-radius: 6px; overflow: hidden;
-    background: #000; padding: 8px;
-    box-shadow: 0 0 0 1px #1d2228, 0 12px 32px -12px #000;
+  header h1 span { color: #5c6875; font-weight: 400; letter-spacing: .02em; }
+  #status {
+    margin-left: auto; display: flex; align-items: center; gap: 7px;
+    padding: 4px 10px; border-radius: 999px;
+    background: #11151a; border: 1px solid var(--line);
+    font-size: 11.5px; color: #7d8794;
   }
+  #status i {
+    width: 6px; height: 6px; border-radius: 50%; background: #4a7fb5;
+    box-shadow: 0 0 6px #4a7fb5;
+  }
+  #status[data-state=running] i { background: #57b87a; box-shadow: 0 0 6px #57b87a; }
+  #status b { color: #b7c4d2; font-weight: 500; }
+  #screen {
+    flex: 1; min-height: 0; display: flex;
+    border-radius: 10px; overflow: hidden;
+    background: var(--panel);
+    box-shadow: 0 0 0 1px var(--line), 0 24px 60px -24px #000, 0 2px 0 #ffffff06 inset;
+    padding: 10px;
+  }
+  #term { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; }
+  #term .xterm .xterm-viewport { background: transparent !important; }
   footer {
     display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
-    font-size: 11.5px; color: #66707c;
+    font-size: 11.5px; color: #5f6a76;
   }
   footer kbd {
     padding: 1px 5px; border-radius: 3px; background: #171c22;
@@ -48,14 +63,16 @@
 <div id="wrap">
   <header>
     <h1>Hermit <span>· 32-bit x86 in WebAssembly</span></h1>
-    <div id="status"><b id="state">starting</b> <span id="detail"></span></div>
+    <div id="status" data-state="starting">
+      <i></i><b id="state">starting</b><span id="detail"></span>
+    </div>
   </header>
-  <div id="term"></div>
+  <div id="screen"><div id="term"></div></div>
   <footer>
     <span id="hint">
-      <kbd>ctrl</kbd>+<kbd>p</kbd> providers ·
-      <kbd>ctrl</kbd>+<kbd>c</kbd> interrupt ·
-      text is selected with the mouse, <kbd>shift</kbd> to paste
+      <kbd>ctrl</kbd>+<kbd>p</kbd> commands ·
+      <kbd>esc</kbd> cancel ·
+      <kbd>ctrl</kbd>+<kbd>u</kbd> clear line
     </span>
     <div id="bar"><i></i></div>
   </footer>
@@ -69,7 +86,8 @@
 // The pieces are large and are fetched by the emulator, not by this script:
 // v86.wasm (2.0 MB), the bzImage (8.7 MB) and the initramfs (5.0 MB). The
 // progress bar in the footer exists because a first visit pulls 16 MB; after
-// that the browser cache serves them.
+// that the browser cache serves them. Measured on the deployed host: about
+// four seconds of guest work, and 30-40 s wall clock on a cold cache.
 //
 // Why a whole Linux and not a bare kernel: hermit is an ordinary static
 // binary that calls read/write/ioctl/mmap. A freestanding kernel would have to
@@ -78,30 +96,67 @@
 
 const $ = (id) => document.getElementById(id);
 
+const statusEl = $("status");
 const state = $("state");
 const detail = $("detail");
 const bar = document.querySelector("#bar i");
+const termEl = $("term");
 
 function setState(s, d) {
   state.textContent = s;
   detail.textContent = d || "";
+  statusEl.dataset.state = s;
 }
 
+// 80x25 is the VGA text grid the guest draws into. xterm is told exactly that
+// so nothing wraps or scrolls on its own; fitFont() then picks the largest
+// font size that still fits both dimensions, which is what makes the grid
+// fill the frame instead of floating in a sea of black.
+const COLS = 80, ROWS = 25;
+const FONT = 'ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace';
+const LINE_HEIGHT = 1.2;
+
 const term = new Terminal({
+  cols: COLS,
+  rows: ROWS,
   cursorBlink: true,
-  fontFamily: 'ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace',
-  fontSize: 13,
+  fontFamily: FONT,
+  fontSize: 15,
+  lineHeight: LINE_HEIGHT,
   theme: {
-    background: "#000000",
-    foreground: "#c8ccd2",
-    cursor: "#7aa2d0",
+    background: "#0e0f12",
+    foreground: "#d2d4da",
+    cursor: "#a9d9d7",
     selectionBackground: "#28405c",
   },
-  scrollback: 2000,
-  convertEol: true,
+  scrollback: 0,
+  convertEol: false,
+  allowProposedApi: true,
 });
-term.open($("term"));
-term.focus();
+term.open(termEl);
+
+// Measure once per font size: xterm's cell width follows the font's advance,
+// and inferring it (fontSize * 0.6) is off by enough to overflow by a column.
+const meas = document.createElement("canvas").getContext("2d");
+function advanceRatio() {
+  meas.font = `100px ${FONT}`;
+  return (meas.measureText("MMMMMMMMMM").width / 10) / 100;
+}
+
+let fitted = 0;
+function fitFont() {
+  const box = termEl.getBoundingClientRect();
+  if (!box.width || !box.height) return;
+  const ratio = advanceRatio();
+  const fs = Math.floor(Math.min(
+    box.width / (COLS * ratio),
+    box.height / (ROWS * LINE_HEIGHT)));
+  if (fs < 8 || fs === fitted) return;
+  fitted = fs;
+  term.options.fontSize = fs;
+}
+new ResizeObserver(fitFont).observe(termEl);
+fitFont();
 
 const emulator = new V86({
   wasm_path: "v86.wasm",
@@ -130,82 +185,374 @@ emulator.add_listener("emulator-ready", () => {
   bar.style.width = "100%";
 });
 
+// ---------- rendering ----------
+//
 // The guest draws on the VGA text buffer, so the screen has to be mirrored
-// into xterm rather than written to the serial port. v86 exposes a
-// text-mode screen adapter for exactly this.
-const screen = emulator.screen_adapter;
-let lastFrame = "";
+// into xterm rather than written to the serial port. Every cell there is two
+// bytes -- character, attribute -- and the attribute is what carries the
+// whole look: hermit paints a dark panel, muted labels, a teal accent, crab
+// orange for tools, and it highlights the selected list row by swapping
+// foreground and background. An earlier version copied only the characters,
+// which flattened every one of those into plain white-on-black: the UI was
+// still *usable* but looked like a 1985 terminal, and a selected row was
+// indistinguishable from the others.
+//
+const rawTheme = new URLSearchParams(location.search).get("theme") === "vga";
 
-function frame() {
-  if (!emulator.v86?.cpu?.devices?.vga) return "";
-  const vga = emulator.v86.cpu.devices.vga;
-  const mem = vga.text_mode_memory || vga.vga_memory;
-  if (!mem) return "";
-  const bytes = new Uint8Array(
-    mem.buffer, mem.byteOffset + (vga.start_addr || 0), 80 * 25 * 2);
-  let out = "";
-  for (let row = 0; row < 25; row++) {
-    let line = "";
-    for (let col = 0; col < 80; col++) {
-      const ch = bytes[(row * 80 + col) * 2];
-      line += ch === 0 ? " " : String.fromCharCode(ch);
-    }
-    out += line.replace(/\s+$/, "") + "\n";
+// Which 16 colours the console uses is decided by the guest, not by this page:
+// the kernel's VGA driver programs the DAC from hermit's init_color()/
+// init_pair() calls, so vga256_palette + dac_map hold hermit's actual theme
+// (#0f0f10 panel, #9857af eye purple, #d0d0d8 body text...). Reading it is
+// both faithful and self-maintaining -- recolour the TUI and the page follows.
+// The fallback is the stock VGA text palette for the window before the guest
+// has touched the DAC.
+const VGA17 = [
+  "#000000", "#0000aa", "#00aa00", "#00aaaa",
+  "#aa0000", "#aa00aa", "#aa5500", "#aaaaaa",
+  "#555555", "#5555ff", "#55ff55", "#55ffff",
+  "#ff5555", "#ff55ff", "#ffff55", "#ffffff",
+];
+
+function paletteOf(vga) {
+  const dac = vga?.vga256_palette, map = vga?.dac_map, mask = vga?.dac_mask ?? 255;
+  if (!dac || !map || rawTheme) return VGA17;
+  const out = new Array(16);
+  for (let i = 0; i < 16; i++) {
+    // v86 keeps colours as 0x00RRGGBB.
+    const c = dac[mask & map[i]] >>> 0;
+    out[i] = "#" + (c & 0xffffff).toString(16).padStart(6, "0");
   }
   return out;
 }
 
-// Cheap approach for a text-mode guest: redraw the whole 25x80 frame whenever
-// it changes. The buffer is 4000 bytes, so comparing is cheaper than diffing.
+// A VGA text cell does not hold a character, it holds a *glyph index* into the
+// console font, and that font is laid out as CP437. Writing the byte straight
+// to xterm (String.fromCharCode) decodes it as Latin-1, so 0xfa -- the middle
+// dot -- arrived as "ú", and every box-drawing glyph (0xb3 │, 0xc4 ─, 0xdb █,
+// 0xb2 ▓) became accented Latin letters. Hermit's whole chrome is drawn with
+// those glyphs, so the page looked like mojibake rather than the intended UI.
+// The kernel's console map is the identity on CP437 for the default font, so
+// the table below is the correct translation for everything the TUI emits.
+const CP437 = (() => {
+  const t = new Array(256);
+  for (let i = 0x20; i < 0x7f; i++) t[i] = String.fromCharCode(i);
+  const high =
+    "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒ" +
+    "áíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐" +
+    "└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀" +
+    "αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0";
+  for (let i = 0; i < high.length; i++) t[0x80 + i] = high[i];
+  // Control codes have glyphs in the font too (smileys, arrows), but the TUI
+  // never writes them; render them as blanks instead of escapes in the stream.
+  for (let i = 0; i < 0x20; i++) t[i] = " ";
+  t[0x7f] = " ";
+  return t;
+})();
+
+// Pre-built SGR fragments: rebuilding these per cell per frame was the only
+// thing that made this loop measurable. They are rebuilt only when the guest
+// reprograms the DAC, which is once at startup for a TUI.
+//
+// FG[fg][bg], not FG[fg]: the console only has 16 colours, and one pair of
+// them is unusable. Hermit's selected row is CP_SEL = (panel, accent), i.e.
+// black text on the teal/purple bar, and it asks for A_BOLD. ncurses resolves
+// that to palette index 8 -- "bright black" -- which at 16 colours is #575757
+// on #9857af: 2.4:1, so the highlighted row was the *least* readable thing on
+// the screen. On a 256-colour terminal hermit is fine (CP_SEL's foreground is
+// 233, and bold does not remap 233), so this is purely the console's colour
+// path, and the fix belongs here rather than in the TUI.
+//
+// So each foreground is checked against the background it is actually drawn
+// on, and any pair below WCAG's 3:1 floor for large text falls back to
+// near-white or to the panel colour, whichever the background calls for.
+let FG = [], BG = [], lastPaletteKey = "";
+
+function srgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+function luminance(hex) {
+  const [r, g, b] = srgb(hex).map((c) =>
+    c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function contrast(a, b) {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+function sgrFg(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return `\x1b[38;2;${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}m`;
+}
+function sgrBg(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return `\x1b[48;2;${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}m`;
+}
+
+// The two fallbacks: one that keeps text readable on a dark ground, one that
+// keeps it readable on a light ground.
+const LIGHT = "#f2f4f8", DARK = "#0b0d10";
+
+let palette16 = [];
+function setPalette(hexes) {
+  const key = hexes.join(",");
+  if (key === lastPaletteKey) return;
+  lastPaletteKey = key;
+  palette16 = hexes;
+  BG = hexes.map(sgrBg);
+  FG = hexes.map((fg) => hexes.map((bg) => {
+    if (fg === bg) return sgrFg(bg);
+    if (contrast(fg, bg) >= 3) return sgrFg(fg);
+    return sgrFg(luminance(bg) > 0.4 ? DARK : LIGHT);
+  }));
+  // The page background should be the panel colour the TUI paints, not a
+  // guess: index 0 is what ncurses uses for CP_PANEL's background.
+  document.documentElement.style.setProperty("--panel", hexes[0]);
+  term.options.theme = { ...term.options.theme, background: hexes[0] };
+}
+const PANEL_BG = 0; // index 0, the panel colour: same as the xterm background
+
+// Attribute byte -> {fg, bg}. Bit 7 is blink when blink is enabled and the
+// bright-background bit otherwise; either way the high nibble is the
+// background index. Reverse video needs no special case: ncurses has already
+// swapped the two nibbles by the time the byte reaches the buffer.
+function attrsOf(byte) {
+  return { fg: byte & 15, bg: (byte >> 4) & 15 };
+}
+
+let lastRows = new Array(ROWS).fill("");
+
+function drawRow(row, cells) {
+  let out = `\x1b[${row + 1};1H`;
+  let fg = -1, bg = -1;
+  // Trim the tail: trailing cells only ever hold spaces on the panel colour,
+  // and writing all 80 would waste a write (autowrap is off, so it cannot
+  // scroll, but the escape bytes add up over 25 rows at 8 fps).
+  let end = COLS - 1;
+  while (end >= 0 && cells[end].ch === " " && cells[end].bg === PANEL_BG) end--;
+  for (let col = 0; col <= end; col++) {
+    const c = cells[col];
+    if (c.bg !== bg) { out += BG[c.bg]; bg = c.bg; fg = -1; }
+    // Foreground depends on the background (see FG above), so a background
+    // change invalidates it and the check has to come second.
+    if (c.fg !== fg) { out += FG[c.fg][c.bg]; fg = c.fg; }
+    out += c.ch;
+  }
+  if (end < COLS - 1 && bg !== PANEL_BG) out += BG[PANEL_BG];
+  return out + "\x1b[0m\x1b[K";
+}
+
+function cellKey(c) {
+  return c.ch + ":" + c.fg + ":" + c.bg;
+}
+
+function frame() {
+  // emulator.v86 does not exist until the "emulator-ready" event, so the poll
+  // below must tolerate the window before it does.
+  const vga = emulator.v86?.cpu?.devices?.vga;
+  if (!vga) return null;
+  const mem = vga.text_mode_memory || vga.vga_memory;
+  if (!mem) return null;
+  // A DAC reprogram changes the meaning of every attribute byte, so the row
+  // cache has to be invalidated or the colours would never appear.
+  const before = lastPaletteKey;
+  setPalette(paletteOf(vga));
+  if (lastPaletteKey !== before) lastRows = new Array(ROWS).fill("");
+  const base = vga.start_addr || 0;
+  const bytes = new Uint8Array(mem.buffer, mem.byteOffset + base, COLS * ROWS * 2);
+  const rows = [];
+  for (let row = 0; row < ROWS; row++) {
+    const cells = [];
+    for (let col = 0; col < COLS; col++) {
+      const i = (row * COLS + col) * 2;
+      const { fg, bg } = attrsOf(bytes[i + 1]);
+      cells.push({ ch: CP437[bytes[i]], fg, bg });
+    }
+    rows.push(cells);
+  }
+  const cursor = (vga.cursor_address || 0) - base;
+  return { rows, cursor };
+}
+
+// Autowrap off: this is a mirror of an 80x25 buffer, not a scrolling terminal.
+// The guest has already decided where every character goes, and a write to the
+// last column would otherwise scroll the grid out from under the diff.
+term.write("\x1b[?7l");
+
+let haveFrame = false;
+let lastCursor = -1;
+
+function paint() {
+  const f = frame();
+  if (!f) return false;
+  let out = "";
+  for (let row = 0; row < ROWS; row++) {
+    const key = f.rows[row].map(cellKey).join("|");
+    if (key === lastRows[row]) continue;
+    lastRows[row] = key;
+    out += drawRow(row, f.rows[row]);
+  }
+  if (!haveFrame) {
+    // Clear once, on the first real screen, so boot noise cannot leave stale
+    // glyphs behind before the per-row diff takes over.
+    out = "\x1b[2J" + out;
+    haveFrame = true;
+  }
+  // Park xterm's cursor where the guest's cursor is, so the input line blinks
+  // in the right place instead of wherever the last write ended.
+  const row = Math.floor(f.cursor / COLS), col = f.cursor % COLS;
+  if (f.cursor !== lastCursor && row >= 0 && row < ROWS && col >= 0 && col < COLS) {
+    lastCursor = f.cursor;
+    out += `\x1b[${row + 1};${col + 1}H`;
+  }
+  if (out) term.write(out);
+  return haveFrame;
+}
+
+// Poll rather than hook the VGA: the emulator has no "screen changed" event,
+// and comparing 2000 cells is cheaper than the diff would be.
 setInterval(() => {
-  const now = frame();
-  if (!now || now === lastFrame) return;
-  lastFrame = now;
-  if (state.textContent === "booting") setState("running", "hermit 1.1.1");
-  term.write("\x1b[2J\x1b[H" + now);
+  if (paint() && state.textContent === "booting") setState("running", "hermit 1.1.1");
 }, 120);
 
-// Keyboard: xterm gives us DOM-ish key events; v86 wants PC scancodes. Only the
-// keys hermit actually binds are mapped -- everything else falls through to a
-// visible gap rather than a wrong keypress.
-const SCAN = {
-  Escape: [0x01], Tab: [0x0f], Backspace: [0x0e], Enter: [0x1c],
-  ArrowUp: [0xe0, 0x48], ArrowDown: [0xe0, 0x50],
-  ArrowLeft: [0xe0, 0x4b], ArrowRight: [0xe0, 0x4d],
-  Home: [0xe0, 0x47], End: [0xe0, 0x4f],
-  PageUp: [0xe0, 0x49], PageDown: [0xe0, 0x51],
-  Delete: [0xe0, 0x53],
-  " ": [0x39], "-": [0x0c], "=": [0x0d], "[": [0x1a], "]": [0x1b],
-  "\\": [0x2b], ";": [0x27], "'": [0x28], ",": [0x33], ".": [0x34],
-  "/": [0x35], "`": [0x29],
+// ---------- keyboard ----------
+//
+// v86 exposes several entry points and only one of them is usable here:
+//
+//   keyboard_send_scancodes(bytes)  raw set-1 bytes, one at a time, no
+//                                   press/release pairing -- and it is async,
+//                                   so calling it in a loop interleaves.
+//   keyboard_send_keys(keyCodes)    goes through v86's own table, but that
+//                                   table is keyed by *keyCode* for printable
+//                                   keys and by *code* for the extended ones.
+//
+// Wrong versions worth recording, because each looked plausible:
+//
+//   1. A hand-built scancode table generated as `SCAN[chr] = [0x10 + i]` over
+//      'a'..'z'. Set-1 scancodes follow the QWERTY order, not the alphabet
+//      ('a' is 0x1e, 'q' is 0x10), so pressing "hello" typed "it]]a".
+//   2. Passing 0xe048 / 0xe050 to keyboard_send_keys for the arrow keys. v86's
+//      charmap is keyed by plain keyCode, so the extended form misses and it
+//      logs "Missing char in map: keyCode=e050" -- the arrows did nothing.
+//   3. Driving the guest from xterm's *character* output, i.e. switching on
+//      key names like "ArrowDown" or on the escape sequence. xterm.js hands
+//      onKey the key *as the terminal would send it*, so ArrowDown arrives as
+//      the three-character string "\u001b[B" -- neither a name in KEYCODES nor
+//      a printable character, so it fell through both branches and the arrows
+//      were silently dropped. Escape (a bare "\u001b") did the same.
+//
+// The reliable route is to look at the DOM event itself: `keyCode` is exactly
+// what v86's charmap is keyed by, and for the extended keys that charmap holds
+// the 0xe0-prefixed scancode, so v86 emits the right sequence on its own.
+const XTERM_KEYCODES = {
+  "\x7f": 8, "\b": 8, "\r": 13, "\n": 13, "\t": 9, "\x1b": 27,
 };
-for (let i = 0; i < 26; i++) SCAN[String.fromCharCode(97 + i)] = [0x10 + i];
-for (const [ch, code] of Object.entries("1234567890")) SCAN[ch] = [0x02 + +code];
+
+// keyCodes present in v86's charmap: Backspace, Tab, Enter, Escape, the six
+// navigation keys, Insert/Delete and F1-F12. Everything else printable goes
+// through the character table below.
+const NAMED_KEYCODES = new Set([
+  8, 9, 13, 27, 33, 34, 35, 36, 37, 38, 39, 40, 45, 46,
+  112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123,
+]);
+
+// DOM keyCode for a single printable character, US layout.
+function baseKeyCode(ch) {
+  if (ch >= "a" && ch <= "z") return ch.toUpperCase().charCodeAt(0);
+  if (ch >= "A" && ch <= "Z") return ch.charCodeAt(0);
+  if (ch >= "0" && ch <= "9") return ch.charCodeAt(0);
+  return {
+    " ": 32, "-": 189, "=": 187, "[": 219, "]": 221, "\\": 220,
+    ";": 186, "'": 222, "`": 192, ",": 188, ".": 190, "/": 191,
+  }[ch] ?? 0;
+}
+
+const SHIFT_KEYS = { "!": 49, "@": 50, "#": 51, "$": 52, "%": 53, "^": 54,
+  "&": 55, "*": 56, "(": 57, ")": 48, "_": 189, "+": 187, "{": 219,
+  "}": 221, "|": 220, ":": 186, '"': 222, "~": 192, "<": 188, ">": 190,
+  "?": 191 };
+
+const SHIFT_SCAN = 0x2a;
+const SHIFT_RELEASE = 0xaa;
+const CTRL_SCAN = 0x1d;
+const CTRL_RELEASE = 0x9d;
+
+// Press and release one key. simulate_press emits both halves itself, so the
+// modifier scancodes are the only thing that has to be bracketed by hand.
+function pressKeyCode(code) {
+  emulator.keyboard_adapter.simulate_press(code);
+}
+
+function sendChar(ch) {
+  if (SHIFT_KEYS[ch] !== undefined) {
+    emulator.keyboard_send_scancodes([SHIFT_SCAN]);
+    pressKeyCode(SHIFT_KEYS[ch]);
+    emulator.keyboard_send_scancodes([SHIFT_RELEASE]);
+    return;
+  }
+  if (ch >= "A" && ch <= "Z") {
+    emulator.keyboard_send_scancodes([SHIFT_SCAN]);
+    pressKeyCode(ch.charCodeAt(0));
+    emulator.keyboard_send_scancodes([SHIFT_RELEASE]);
+    return;
+  }
+  const code = baseKeyCode(ch);
+  if (code) pressKeyCode(code);
+}
+
+term.attachCustomKeyEventHandler((e) => {
+  if (e.type !== "keydown") return true;
+  // Ctrl chords: hold ctrl, press the letter, release. The guest tty turns
+  // ctrl+letter into the control byte hermit's keymap expects, so ctrl+p
+  // arrives as the same 0x10 a real terminal would send.
+  if (e.ctrlKey && !e.altKey && !e.metaKey) {
+    const k = e.key.toLowerCase();
+    if (/^[a-z]$/.test(k)) {
+      emulator.keyboard_send_scancodes([CTRL_SCAN]);
+      pressKeyCode(k.toUpperCase().charCodeAt(0));
+      emulator.keyboard_send_scancodes([CTRL_RELEASE]);
+      e.preventDefault();
+      return false;
+    }
+  }
+  return true;
+});
 
 term.onKey(({ key, domEvent }) => {
-  const codes = SCAN[key] ??
-    (key.length === 1 ? SCAN[key.toLowerCase()] : undefined);
-  if (!codes) return;
-  const down = [...codes];
-  const up = codes.map((c) => c | 0x80);
-  // ctrl/alt are held down around the key rather than separate scancodes here,
-  // because hermit only binds ctrl+p / ctrl+c and getting modifier state wrong
-  // would type a literal character instead.
-  emulator.keyboard_send_scancodes([...down, ...up]);
-  domEvent.preventDefault();
+  if (domEvent.ctrlKey || domEvent.altKey || domEvent.metaKey) return;
+  // Named/extended keys first: the DOM keyCode is what v86's charmap wants,
+  // and it covers the control characters xterm reports by name-and-literal
+  // (Backspace "\x7f", Enter "\r", Escape "\x1b") in the same table.
+  const kc = domEvent.keyCode;
+  if (kc && (NAMED_KEYCODES.has(kc) || XTERM_KEYCODES[key] !== undefined)) {
+    pressKeyCode(kc);
+    domEvent.preventDefault();
+    return;
+  }
+  if (key.length === 1) {
+    sendChar(key);
+    domEvent.preventDefault();
+  }
 });
 
 term.onData((data) => {
-  // Paste: send each character as a keystroke so the guest sees exactly what a
-  // typed string would produce.
-  if (data.length <= 1) return;
-  for (const ch of data) {
-    const codes = SCAN[ch] ?? SCAN[ch.toLowerCase()];
-    if (codes) {
-      emulator.keyboard_send_scancodes([...codes, ...codes.map((c) => c | 0x80)]);
-    }
-  }
+  // Only genuine paste reaches here: onKey handles every physical key, so any
+  // multi-character string is a paste (or IME commit).
+  //
+  // Do NOT route this through sendChar for anything short. xterm.js also emits
+  // its own escape sequences on onData -- "\033[B" for ArrowDown, "\x7f" for
+  // Backspace -- and feeding those through the character table sent the ESC
+  // nowhere and typed a literal "[B". That is what turned "deep" into
+  // "deep[B[B" in the browser while the same keystrokes worked in the Node
+  // harness, where no onData listener existed.
+  if (data.length < 2) return;
+  // Control characters inside a paste would be keystrokes, not text.
+  if (/[\x00-\x1f\x7f]/.test(data)) return;
+  for (const ch of data) sendChar(ch);
 });
+
+term.focus();
+termEl.addEventListener("mousedown", () => term.focus());
 </script>
 </body>
 </html>
