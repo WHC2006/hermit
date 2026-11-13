@@ -252,6 +252,29 @@ int main(void) {
   /* needs parts or substitution: refused by name, not guessed */
   CHECK_REFUSED(cst_math_integrate_text(k, "sin(2*x)", "x"), "substitution");
 
+  /* ---- exponential derivative and antiderivative ----
+   * e^x is spelled as a base with a symbolic exponent, so the power branch
+   * used to refuse it as "a non-integer power": the most common exponential
+   * derivative and integral were both missing, and the refusal named the
+   * wrong reason. The base has to be provably positive (e, or a positive
+   * constant that is not 1), or the formula is real on half the line only —
+   * (-2)^x is not a real function, and a = 1 gives x, not a^x/ln(1). */
+  CHECK_HAS(cst_math_diff(k, "e^x", "x"), "e^(x)");
+  CHECK_HAS(cst_math_diff(k, "2^x", "x"), "2^(x)*ln(2)");
+  CHECK_HAS(cst_math_diff(k, "e^(2*x)", "x"), "2*e^(2*x)");
+  CHECK_HAS(cst_math_diff(k, "e^(-x)", "x"), "-e^(-x)");
+  /* ln(e) is exactly 1, so the printed derivative is e^(x), not e^(x)*ln(e) */
+  CHECK_TEXT(cst_math_simplify(k, "ln(e)"), "1");
+  /* the base must be positive and not 1, and u must be linear */
+  CHECK_REFUSED(cst_math_diff(k, "(-2)^x", "x"), "positive");
+  CHECK_REFUSED(cst_math_diff(k, "x^x", "x"), "u > 0");
+  CHECK_HAS(cst_math_integrate_text(k, "e^x", "x"), "e^(x)");
+  CHECK_HAS(cst_math_integrate_text(k, "2^x", "x"), "2^(x)/ln(2)");
+  CHECK_HAS(cst_math_integrate_text(k, "e^(2*x)", "x"), "1/2*e^(2*x)");
+  CHECK_HAS(cst_math_integrate_text(k, "e^(-x)", "x"), "-e^(-x)");
+  CHECK_REFUSED(cst_math_integrate_text(k, "1^x", "x"), "not 1");
+  CHECK_REFUSED(cst_math_integrate_text(k, "e^(x^2)", "x"), "linear");
+
   /* ---- one round of by parts, LIATE choosing u ----
    * The remaining integral has to be a table entry: the recursion is allowed
    * once, so every one of these is finished by the ordinary path. */

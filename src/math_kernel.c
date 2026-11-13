@@ -2055,6 +2055,17 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
       node *arg = canon_node(m, n->a);
       if (!arg)
         return -1;
+      /* ln(e) is exactly 1: e is not a rational, so the rational path below
+       * never sees it, and leaving it unfolded made every exponential
+       * derivative print as `e^x * ln(e)` — true, but a reader has to do a
+       * step the kernel should have done. */
+      if (n->fn == F_LN && arg->kind == N_FUNC && arg->fn == F_E) {
+        term *t = term_new(m, rat_i(1), NULL);
+        if (!t)
+          return -1;
+        poly_push(out, t);
+        return 0;
+      }
       rat_t r = {0, 1};
       int have = arg->kind == N_NUM;
       if (have) {
@@ -2746,13 +2757,49 @@ static node *diff_node(cst_math_t *m, node *n, int var, int depth) {
   }
   case N_POW: {
     if (n->exp < 0) {
-      {
-        char vn[MAX_NAME];
+      /* A symbolic exponent — e^x, 2^x, e^(2x). d/du a^u = a^u * ln(a) * u',
+       * which is real-valued only while a > 0: (-2)^x is not a real function
+       * and u^v needs u > 0 as well. Rather than write a formula that holds on
+       * part of the line only, the base has to be *provably* positive — e, or a
+       * positive numeric constant. ln(e) folds to 1 in the canonical form, so
+       * the common case prints as e^x * u'. */
+      int seenb[MAX_VARS] = {0}, maxvb = 0;
+      collect_vars(n->b, seenb, &maxvb);
+      int seena[MAX_VARS] = {0}, maxva = 0;
+      collect_vars(n->a, seena, &maxva);
+      int base_has = var >= 0 && var < MAX_VARS && seena[var];
+      int exp_has = var >= 0 && var < MAX_VARS && seenb[var];
+      if (base_has) {
+        /* The message names the variable three times, which overflows the
+         * error buffer when the name is long; a short buffer keeps it exact. */
+        char vn[24];
         snprintf(vn, sizeof vn, "%s", m->vars[var]);
         snprintf(m->err, sizeof m->err,
-                 "d/d%s of a non-integer power is not implemented here", vn);
+                 "d/d%s of u^v is not derived here: it needs both u > 0 and "
+                 "(for a constant base) a > 0, and this kernel expresses "
+                 "domains as inequalities it cannot state",
+                 vn);
+        return NULL;
       }
-      return NULL;
+      int positive = (n->a->kind == N_FUNC && n->a->fn == F_E) ||
+                     (n->a->kind == N_NUM && n->a->num.n > 0);
+      if (!positive) {
+        char vn[24];
+        snprintf(vn, sizeof vn, "%s", m->vars[var]);
+        snprintf(m->err, sizeof m->err,
+                 "d/d%s of a^u needs a base known to be positive; only e and "
+                 "positive constants qualify, and this base is neither", vn);
+        return NULL;
+      }
+      if (!exp_has)
+        return int_node(m, 0); /* a^const is a constant */
+      node *db = diff_node(m, n->b, var, depth + 1);
+      if (!db)
+        return NULL;
+      node *lnbase = func_node(m, F_LN, n->a);
+      if (!lnbase)
+        return NULL;
+      return bin_node(m, N_MUL, bin_node(m, N_MUL, n, lnbase), db);
     }
     if (n->exp == 0)
       return int_node(m, 0);

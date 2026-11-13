@@ -215,6 +215,57 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
     return NULL;
   }
   case N_POW: {
+    /* A constant base with a symbolic exponent: ∫a^x dx = a^x / ln(a), and for
+     * a^(k*x+c) the same divided by k. e^x is spelled exactly this way (F_E
+     * with a symbolic exponent), so without this branch the most common
+     * exponential integral was refused as a "negative power of a compound
+     * expression".
+     *
+     * Only a base known to be positive and not 1 qualifies: ∫a^x is real only
+     * for a > 0, and a = 1 is x, not a^x/ln(1). */
+    if (n->exp < 0 && n->b && n->a) {
+      int seenb[MAX_VARS] = {0}, maxvb = 0;
+      collect_vars(n->b, seenb, &maxvb);
+      int seena[MAX_VARS] = {0}, maxva = 0;
+      collect_vars(n->a, seena, &maxva);
+      if (seenb[var] && !seena[var]) {
+        int pos = (n->a->kind == N_FUNC && n->a->fn == F_E) ||
+                  (n->a->kind == N_NUM && n->a->num.n > 0 &&
+                   n->a->num.n != n->a->num.d);
+        if (!pos) {
+          char vn[MAX_NAME];
+          snprintf(vn, sizeof vn, "%s", m->vars[var]);
+          snprintf(m->err, sizeof m->err,
+                   "integration of a^(%s) needs a base known to be positive "
+                   "and not 1; only e and such constants qualify, and this "
+                   "base is neither", vn);
+          return NULL;
+        }
+        /* d/dvar of the exponent must be constant: a^(k*x+c) -> a^(...)/(k ln a) */
+        node *dn = diff_node(m, n->b, var, 0);
+        /* The raw product rule leaves `0*x + 2*1` for d(2x), which still
+         * mentions x. Canonicalise before asking whether x survives. */
+        if (dn)
+          dn = canon_node(m, dn);
+        int seend[MAX_VARS] = {0}, maxvd = 0;
+        if (dn)
+          collect_vars(dn, seend, &maxvd);
+        if (!dn || seend[var]) {
+          char vn[MAX_NAME];
+          snprintf(vn, sizeof vn, "%s", m->vars[var]);
+          snprintf(m->err, sizeof m->err,
+                   "integration of a^(u) needs u linear in %s; this exponent "
+                   "is not, and the substitution it would need is not "
+                   "implemented", vn);
+          return NULL;
+        }
+        node *lnbase = func_node(m, F_LN, n->a);
+        node *quot = lnbase ? bin_node(m, N_MUL, lnbase, dn) : NULL;
+        if (quot)
+          return bin_node(m, N_DIV, n, quot);
+        return NULL;
+      }
+    }
     if (n->exp < 0) {
       /* f(x)^-k: only the bare x^-k case */
       node *r = integrate_power(m, n->a, n->exp, var);
