@@ -1327,6 +1327,23 @@ static node *parse_term(lex_t *L, int depth) {
     }
     if (!starts_primary(L))
       return left;
+    /* Two numeric literals with nothing but space between them are not a
+     * product: "1 000" is a thousand separator written the European way, and
+     * reading it as 1*000 = 0 produced a settled-looking zero. There is no
+     * reading of it this kernel can justify, so it is refused rather than
+     * guessed. `2x`, `2(x+1)` and `2 sin x` are untouched: they start with a
+     * letter or a bracket. */
+    int c2 = peek(L);
+    if (isdigit(c2) || c2 == '.') {
+      size_t at = L->i;
+      while (at > 0 && (L->s[at - 1] == ' ' || L->s[at - 1] == '\t'))
+        at--;
+      if (at > 0 && (isdigit((unsigned char)L->s[at - 1]) || L->s[at - 1] == '.')) {
+        fail(L, "two numbers with only a space between them: write an "
+                "operator, or remove the space");
+        return NULL;
+      }
+    }
     node *right = parse_power(L, depth);
     if (!right)
       return NULL;

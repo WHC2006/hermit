@@ -512,6 +512,14 @@ int main(void) {
   /* a bar attached to a following factor is not supported; refusing beats
    * guessing whether it means 2*|x| or a nested bar */
   CHECK_REFUSED(cst_math_simplify(k, "2|x|"), "trailing input");
+  /* two numbers separated by a space are not a product: "1 000" is a thousands
+   * separator, and reading it as 1*000 answered 0 — a wrong value in a form
+   * that looks like an ordinary simplification. There is no reading of it this
+   * kernel can justify, so it is refused. `2x` and `2(x+1)` are unaffected. */
+  CHECK_REFUSED(cst_math_simplify(k, "1 000"), "only a space between them");
+  CHECK_REFUSED(cst_math_simplify(k, "12 34"), "only a space between them");
+  CHECK_TEXT(cst_math_simplify(k, "2x"), "2*x");
+  CHECK_TEXT(cst_math_simplify(k, "2 sin x"), "2*sin(x)");
 
   /* ---- a denominator is simplified before it is used ----
    * The numerator was combined after poly_from_node but the divisor was not,
