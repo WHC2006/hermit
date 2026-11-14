@@ -47,6 +47,14 @@
   }
   #term { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; }
   #term .xterm .xterm-viewport { background: transparent !important; }
+  /* Portrait phones: the 80-column grid is wider than the box, so the box
+     scrolls sideways instead of shrinking the font into illegibility. The
+     scrollbar is made visible on purpose -- without it the cut-off right-hand
+     columns look like a rendering bug rather than something to pan. */
+  #screen { overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: #40505f transparent; }
+  #screen::-webkit-scrollbar { height: 6px; }
+  #screen::-webkit-scrollbar-thumb { background: #40505f; border-radius: 3px; }
+  #screen::-webkit-scrollbar-track { background: transparent; }
   footer {
     display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
     font-size: 11.5px; color: #5f6a76;
@@ -57,6 +65,53 @@
   }
   #bar { flex: 1; height: 2px; background: #171c22; border-radius: 2px; overflow: hidden; }
   #bar i { display: block; height: 100%; width: 0; background: #4a7fb5; transition: width .3s; }
+
+  /* --- on-screen key bar -------------------------------------------------
+     A phone has no Esc, no Tab, no arrow keys and no Ctrl, and hermit is
+     driven almost entirely by those: ctrl+p for commands, esc to cancel,
+     arrows to move in the picker, ctrl+u to clear a line. Without this bar
+     the demo is read-only on touch devices.
+
+     It is shown when the pointer is coarse (a finger) or the viewport is
+     narrow, not by sniffing the user agent: an iPad with a keyboard should
+     keep the hardware path, and a desktop window dragged narrow should get
+     the buttons because the on-screen hints no longer fit anyway. */
+  #keys {
+    display: none; gap: 6px; flex-wrap: wrap;
+    padding-top: 2px;
+  }
+  #keys button {
+    flex: 1 1 auto; min-width: 46px; min-height: 40px;
+    padding: 0 10px; border-radius: 8px;
+    background: #151a21; border: 1px solid #262d36;
+    color: #aab6c4; font: inherit; font-size: 12px;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+  #keys button:active { background: #22303f; border-color: #3d5165; color: #e6eaf0; }
+  #keys button.wide { flex: 2 1 auto; }
+  #keys button.accent { color: #a9d9d7; border-color: #2f4650; }
+  @media (pointer: coarse), (max-width: 760px) {
+    #keys { display: flex; }
+    #hint { display: none; }
+  }
+
+  /* --- narrow viewports -------------------------------------------------- */
+  @media (max-width: 760px) {
+    #wrap { padding: 10px 10px 8px; gap: 8px; max-width: none; }
+    header h1 { font-size: 12.5px; letter-spacing: .03em; }
+    header h1 span { display: none; }
+    #status { padding: 3px 8px; font-size: 11px; }
+    #screen { border-radius: 8px; padding: 4px; }
+    footer { gap: 8px; font-size: 11px; }
+  }
+  /* Landscape phones: the grid is wide, so the chrome has to get out of the
+     way or the terminal ends up 12 rows tall. */
+  @media (max-height: 520px) {
+    #wrap { padding: 6px 8px; gap: 6px; }
+    header { display: none; }
+    footer { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -68,6 +123,19 @@
     </div>
   </header>
   <div id="screen"><div id="term"></div></div>
+  <div id="keys">
+    <button data-key="Escape" class="accent">esc</button>
+    <button data-key="Tab">tab</button>
+    <button data-ctrl="p" class="wide accent">ctrl+p</button>
+    <button data-key="ArrowUp">↑</button>
+    <button data-key="ArrowDown">↓</button>
+    <button data-key="ArrowLeft">←</button>
+    <button data-key="ArrowRight">→</button>
+    <button data-key="Enter" class="wide accent">enter</button>
+    <button data-key="Backspace" class="wide">⌫</button>
+    <button data-ctrl="u">ctrl+u</button>
+    <button data-ctrl="c">ctrl+c</button>
+  </div>
   <footer>
     <span id="hint">
       <kbd>ctrl</kbd>+<kbd>p</kbd> commands ·
@@ -148,25 +216,51 @@ function gridBox() {
   const s = termEl.querySelector(".xterm-screen");
   return s ? [s.offsetWidth, s.offsetHeight] : null;
 }
+// A phone in portrait cannot fit 80 columns at a readable size -- 80 cells in
+// 362 CSS px is 4.5px per cell, about a 7px font -- so shrinking to "fit" is
+// the wrong answer there: it produced a 9px grid that technically fit and was
+// unreadable. The grid keeps a legible size and the screen box scrolls
+// sideways instead, which is what an 80-column terminal forces on a phone
+// anyway. Anything with more room than this fits without scrolling.
+const MIN_FONT = 11;
 function fitFont() {
   const maxW = termEl.clientWidth, maxH = termEl.clientHeight;
   if (!maxW || !maxH) return;
   const ratio = advanceRatio();
-  let fs = Math.max(8, Math.floor(Math.min(maxW / (COLS * ratio), maxH / (ROWS * LINE_HEIGHT))));
-  if (fs === fitted) return;
+  const fsForWidth = Math.floor(maxW / (COLS * ratio));
+  const fsForHeight = Math.floor(maxH / (ROWS * LINE_HEIGHT));
+  // Scroll sideways only when width is the *only* thing standing between us
+  // and a legible grid. On a phone in landscape the height is just as tight
+  // (390px of screen minus chrome leaves room for 25 rows at ~8pt), and
+  // scrolling there would make the user pan in two directions for nothing --
+  // so height wins and the font shrinks.
+  const scrolls = fsForWidth < MIN_FONT && fsForHeight >= MIN_FONT;
+  const minFs = scrolls ? MIN_FONT : 8;
+  let fs = Math.max(minFs, Math.min(fsForWidth, fsForHeight));
+  if (fs === fitted) return scrolls !== fittedScrolls ? applyFit(fs, scrolls) : undefined;
   // Apply it, then correct against the size xterm actually rendered. Its cell
   // height is not fontSize*lineHeight -- it rounds up per cell -- so the
   // estimate can be a size or two too large, and because #term centres the
   // grid, an oversized one is clipped at *both* ends: the first line of the
   // TUI got cut in half instead of the font shrinking to fit.
-  for (let i = 0; i < 40 && fs > 7; i++) {
+  for (let i = 0; i < 40 && fs > minFs - 1; i++) {
     term.options.fontSize = fs;
     const box = gridBox();
     if (!box) return;
-    if (box[0] <= maxW && box[1] <= maxH) break;
+    const fitsW = scrolls || box[0] <= maxW;
+    if (fitsW && box[1] <= maxH) break;
+    if (fs <= minFs) break;
     fs--;
   }
+  applyFit(fs, scrolls);
+}
+let fittedScrolls = false;
+function applyFit(fs, scrolls) {
   fitted = fs;
+  fittedScrolls = scrolls;
+  // A scrolled grid has to be pinned to its left edge, or the overflow above
+  // pushes the first columns out of reach; otherwise centre it.
+  termEl.style.justifyContent = scrolls ? "flex-start" : "center";
 }
 new ResizeObserver(fitFont).observe(termEl);
 fitFont();
@@ -519,17 +613,25 @@ term.attachCustomKeyEventHandler((e) => {
   // ctrl+letter into the control byte hermit's keymap expects, so ctrl+p
   // arrives as the same 0x10 a real terminal would send.
   if (e.ctrlKey && !e.altKey && !e.metaKey) {
-    const k = e.key.toLowerCase();
-    if (/^[a-z]$/.test(k)) {
-      emulator.keyboard_send_scancodes([CTRL_SCAN]);
-      pressKeyCode(k.toUpperCase().charCodeAt(0));
-      emulator.keyboard_send_scancodes([CTRL_RELEASE]);
+    if (sendCtrl(e.key)) {
       e.preventDefault();
       return false;
     }
   }
   return true;
 });
+
+// One ctrl+<letter> chord, the way the guest tty expects to see it: modifier
+// down, letter, modifier up. Shared by the hardware path above and the
+// on-screen buttons below so the two cannot drift apart.
+function sendCtrl(letter) {
+  const k = letter.toLowerCase();
+  if (!/^[a-z]$/.test(k)) return false;
+  emulator.keyboard_send_scancodes([CTRL_SCAN]);
+  pressKeyCode(k.toUpperCase().charCodeAt(0));
+  emulator.keyboard_send_scancodes([CTRL_RELEASE]);
+  return true;
+}
 
 term.onKey(({ key, domEvent }) => {
   if (domEvent.ctrlKey || domEvent.altKey || domEvent.metaKey) return;
@@ -563,6 +665,68 @@ term.onData((data) => {
   if (/[\x00-\x1f\x7f]/.test(data)) return;
   for (const ch of data) sendChar(ch);
 });
+
+// ---------- on-screen keys ----------
+//
+// The buttons borrow the same two primitives the hardware path uses, so a tap
+// is indistinguishable from the physical key at the guest end. Two details
+// matter on a phone:
+//
+//   * the tap has to keep the focus on the terminal, or the soft keyboard
+//     closes and the next character goes nowhere; and
+//   * `pointerdown` is the right event, not `click`: click waits for the tap
+//     to finish, which is a visible delay on a slow guest, and it also fires
+//     after a scroll gesture the user did not mean as a keypress.
+const KEYS = $("keys");
+const NAMED_FOR_BUTTON = {
+  Escape: 27, Tab: 9, Enter: 13, Backspace: 8,
+  ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39,
+};
+
+function tapKey(btn) {
+  const ctrl = btn.dataset.ctrl;
+  if (ctrl) {
+    sendCtrl(ctrl);
+  } else if (btn.dataset.key) {
+    const code = NAMED_FOR_BUTTON[btn.dataset.key];
+    if (code !== undefined) pressKeyCode(code);
+  }
+  term.focus();
+}
+
+// Held arrows: one tap sends one step, but holding should repeat the way a
+// keyboard does, otherwise paging through a long list is dozens of taps.
+let repeatTimer = 0, repeatDelay = 0;
+function startRepeat(btn) {
+  stopRepeat();
+  repeatDelay = window.setTimeout(() => {
+    repeatTimer = window.setInterval(() => {
+      const code = NAMED_FOR_BUTTON[btn.dataset.key];
+      if (code !== undefined) pressKeyCode(code);
+    }, 90);
+  }, 420);
+}
+function stopRepeat() {
+  clearTimeout(repeatDelay);
+  clearInterval(repeatTimer);
+  repeatTimer = repeatDelay = 0;
+}
+
+KEYS.addEventListener("pointerdown", (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  e.preventDefault(); // no 300ms click delay, no focus steal from xterm
+  tapKey(btn);
+  if (/^Arrow/.test(btn.dataset.key || "")) startRepeat(btn);
+});
+KEYS.addEventListener("pointerup", stopRepeat);
+KEYS.addEventListener("pointercancel", stopRepeat);
+KEYS.addEventListener("pointerleave", stopRepeat);
+
+// Keep the soft keyboard alive across a tap: the terminal has a hidden
+// textarea that owns focus, and a focus loss closes the keyboard, after which
+// the next character is swallowed.
+KEYS.addEventListener("mousedown", (e) => e.preventDefault());
 
 term.focus();
 termEl.addEventListener("mousedown", () => term.focus());
