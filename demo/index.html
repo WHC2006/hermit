@@ -6,31 +6,81 @@
 <title>Hermit in the browser</title>
 <link rel="stylesheet" href="xterm.css">
 <style>
-  :root { color-scheme: dark; --panel: #0e0f12; --line: #1d2228; }
+  /* Self-hosted rather than a CDN link: the page is a single tarball on one
+     host, it has to work offline once cached, and a third-party font origin
+     would be one more thing to explain in a page that promises no server of
+     its own. Latin subset only -- the guest terminal cannot show CJK at all
+     (VGA text mode is one byte per cell), and the UI text that can is handled
+     by the system CJK stack below. */
+  @font-face {
+    font-family: "JetBrains Mono";
+    font-style: normal; font-weight: 400; font-display: swap;
+    src: url("fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2");
+  }
+  @font-face {
+    font-family: "JetBrains Mono";
+    font-style: normal; font-weight: 700; font-display: swap;
+    src: url("fonts/jetbrains-mono-latin-700-normal.woff2") format("woff2");
+  }
+
+  :root {
+    color-scheme: dark;
+    --panel: #0e0f12; --line: #1d2228;
+    /* One family for both layers. The terminal can only ever use the Latin
+       part, but sharing the stack keeps UI chrome and the grid on the same
+       rhythm instead of two subtly different monospaces. */
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    --ui: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace,
+          "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
+          "Source Han Sans SC", "WenQuanYi Micro Hei", sans-serif;
+    --fg: #c8ccd2;
+    --fg-dim: #7d8794;
+    --fg-bright: #e6eaf0;
+    --accent: #a9d9d7;
+  }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body {
     display: flex; align-items: center; justify-content: center;
     background: radial-gradient(120% 100% at 50% 0%, #12161c 0%, #0b0d10 55%, #06070a 100%);
-    color: #c8ccd2;
-    font: 13px/1.4 ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
+    color: var(--fg);
+    font: 13px/1.4 var(--ui);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
+  /* No max-width: the point of the page is a terminal, and a fixed 1240 px
+     column left 680 px of a 1920 px screen empty while the 80x25 grid inside
+     it stayed small. The panel takes the whole viewport and fitFont() scales
+     the grid to it. */
   #wrap {
-    width: 100%; height: 100%; max-width: 1240px;
+    width: 100%; height: 100%;
     display: flex; flex-direction: column;
-    padding: 22px 24px 16px; gap: 14px;
+    padding: 18px 20px 14px; gap: 12px;
   }
-  header { display: flex; align-items: center; gap: 12px; }
+  /* The guest grid is fixed at 80x25, so on a wide screen it is height-bound:
+     the grid stops growing once the 25 rows fill the panel. The leftover side
+     margin is therefore unavoidable, and the fix is to make it look deliberate
+     -- a hairline "screen bezel" around the glass plus a soft vignette, so the
+     black around the text reads as part of the display rather than as a page
+     that failed to stretch. */
+  #wrap::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+    background:
+      radial-gradient(120% 75% at 50% 0%, #ffffff07, transparent 60%),
+      radial-gradient(100% 100% at 50% 50%, transparent 55%, #00000055 100%);
+  }
+  #wrap > * { position: relative; z-index: 1; }
+  header { display: flex; align-items: center; gap: 12px; flex: none; }
   header h1 {
-    margin: 0; font-size: 14px; font-weight: 600; letter-spacing: .06em;
-    color: #e6eaf0;
+    margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .08em;
+    color: var(--fg-bright); text-transform: none;
   }
   header h1 span { color: #5c6875; font-weight: 400; letter-spacing: .02em; }
   #status {
     margin-left: auto; display: flex; align-items: center; gap: 7px;
     padding: 4px 10px; border-radius: 999px;
     background: #11151a; border: 1px solid var(--line);
-    font-size: 11.5px; color: #7d8794;
+    font-size: 11.5px; color: var(--fg-dim);
   }
   #status i {
     width: 6px; height: 6px; border-radius: 50%; background: #4a7fb5;
@@ -42,10 +92,14 @@
   #screen {
     flex: 1; min-height: 0; display: flex;
     position: relative;
-    border-radius: 10px; overflow: hidden;
+    border-radius: 12px; overflow: hidden;
     background: var(--panel);
-    box-shadow: 0 0 0 1px var(--line), 0 24px 60px -24px #000, 0 2px 0 #ffffff06 inset;
-    padding: 10px;
+    box-shadow:
+      0 0 0 1px var(--line),
+      0 0 0 1px #ffffff08 inset,
+      0 30px 70px -30px #000,
+      0 0 90px -50px #5f9ea0;
+    padding: 12px;
   }
   /* A cold visit spends ~20 s on the wire before the guest draws anything, and
      an empty panel with a blinking cursor reads as a broken page. This says
@@ -58,10 +112,10 @@
   }
   #boot[hidden] { display: none; }
   #boot b {
-    font-size: 13px; letter-spacing: .16em; text-transform: uppercase;
-    color: #a9d9d7; font-weight: 500;
+    font-size: 11.5px; letter-spacing: .2em; text-transform: uppercase;
+    color: var(--accent); font-weight: 700;
   }
-  #boot span { font-size: 12px; color: #7d8794; }
+  #boot span { font-size: 12px; color: var(--fg-dim); letter-spacing: .01em; }
   #boot em { font-style: normal; color: #b7c4d2; }
   #term { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; }
   #term .xterm .xterm-viewport { background: transparent !important; }
@@ -74,6 +128,7 @@
   #screen::-webkit-scrollbar-thumb { background: #40505f; border-radius: 3px; }
   #screen::-webkit-scrollbar-track { background: transparent; }
   footer {
+    flex: none;
     display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
     font-size: 11.5px; color: #5f6a76;
   }
@@ -100,15 +155,16 @@
   }
   #keys button {
     flex: 1 1 auto; min-width: 46px; min-height: 40px;
-    padding: 0 10px; border-radius: 8px;
-    background: #151a21; border: 1px solid #262d36;
+    padding: 0 10px; border-radius: 9px;
+    background: linear-gradient(#181e26, #131820);
+    border: 1px solid #262d36;
     color: #aab6c4; font: inherit; font-size: 12px;
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
   }
-  #keys button:active { background: #22303f; border-color: #3d5165; color: #e6eaf0; }
+  #keys button:active { background: #22303f; border-color: #3d5165; color: var(--fg-bright); }
   #keys button.wide { flex: 2 1 auto; }
-  #keys button.accent { color: #a9d9d7; border-color: #2f4650; }
+  #keys button.accent { color: var(--accent); border-color: #2f4650; }
   @media (pointer: coarse), (max-width: 760px) {
     #keys { display: flex; }
     #hint { display: none; }
@@ -116,11 +172,11 @@
 
   /* --- narrow viewports -------------------------------------------------- */
   @media (max-width: 760px) {
-    #wrap { padding: 10px 10px 8px; gap: 8px; max-width: none; }
+    #wrap { padding: 10px 10px 8px; gap: 8px; }
     header h1 { font-size: 12.5px; letter-spacing: .03em; }
     header h1 span { display: none; }
     #status { padding: 3px 8px; font-size: 11px; }
-    #screen { border-radius: 8px; padding: 4px; }
+    #screen { border-radius: 9px; padding: 4px; }
     footer { gap: 8px; font-size: 11px; }
   }
   /* Landscape phones: the grid is wide, so the chrome has to get out of the
@@ -133,22 +189,22 @@
 
   /* --- api key ----------------------------------------------------------- */
   #keybtn {
-    padding: 2px 9px; border-radius: 5px; cursor: pointer;
+    padding: 3px 10px; border-radius: 6px; cursor: pointer;
     background: #151a21; border: 1px solid #262d36; color: #98a4b2;
     font: inherit; font-size: 11px;
   }
   #keybtn:hover { background: #1b222b; border-color: #33404e; color: #cfd8e3; }
   #netwarn { color: #b08a4a; font-size: 11px; }
-  #netwarn a, #keydlg code { color: #a9d9d7; }
+  #netwarn a, #keydlg code { color: var(--accent); }
   #keydlg {
-    max-width: 430px; padding: 0; border-radius: 12px;
-    background: #101419; color: #c8ccd2;
+    max-width: 430px; padding: 0; border-radius: 14px;
+    background: #101419; color: var(--fg);
     border: 1px solid #232a33;
-    box-shadow: 0 24px 60px -20px #000;
+    box-shadow: 0 30px 70px -24px #000, 0 0 60px -40px #5f9ea0;
   }
   #keydlg::backdrop { background: #05070ac4; backdrop-filter: blur(2px); }
   #keydlg form { padding: 18px 20px 14px; margin: 0; }
-  #keydlg h2 { margin: 0 0 8px; font-size: 13px; letter-spacing: .05em; color: #e6eaf0; }
+  #keydlg h2 { margin: 0 0 8px; font-size: 13px; letter-spacing: .06em; color: var(--fg-bright); font-weight: 700; }
   #keydlg p { margin: 0 0 12px; font-size: 12px; line-height: 1.55; color: #8d97a4; }
   #keydlg p.formats { font-size: 11px; color: #6f7a87; margin: 10px 0 0; }
   #keydlg input {
@@ -175,10 +231,10 @@
   <header>
     <h1>Hermit <span>· 32-bit x86 in WebAssembly</span></h1>
     <div id="status" data-state="starting">
-      <i></i><b id="state">starting</b><span id="detail"></span>
+      <i></i><b id="state">启动中</b><span id="detail">加载镜像…</span>
     </div>
   </header>
-  <div id="screen"><div id="boot"><b>booting linux</b><span id="bootmsg">fetching machine image…</span></div><div id="term"></div></div>
+  <div id="screen"><div id="boot"><b>正在引导 Linux</b><span id="bootmsg">获取机器镜像…</span></div><div id="term"></div></div>
   <div id="keys">
     <button data-key="Escape" class="accent">esc</button>
     <button data-key="Tab">tab</button>
@@ -194,11 +250,11 @@
   </div>
   <footer>
     <span id="hint">
-      <kbd>ctrl</kbd>+<kbd>p</kbd> commands ·
-      <kbd>esc</kbd> cancel ·
-      <kbd>ctrl</kbd>+<kbd>u</kbd> clear line
+      <kbd>ctrl</kbd>+<kbd>p</kbd> 命令 ·
+      <kbd>esc</kbd> 取消 ·
+      <kbd>ctrl</kbd>+<kbd>u</kbd> 清空行
     </span>
-    <button id="keybtn" title="Send an API key to the guest">api key</button>
+    <button id="keybtn" title="把 API 密钥送进访客机">API 密钥</button>
     <span id="netwarn" hidden></span>
     <div id="bar"><i></i></div>
   </footer>
@@ -206,22 +262,21 @@
 
 <dialog id="keydlg">
   <form method="dialog">
-    <h2>API key</h2>
+    <h2>API 密钥</h2>
     <p>
-      Pasted here, never stored: it is typed into the guest's own
-      <code>/key</code> prompt, and the browser is the one that talks to the
-      provider. Requests leave from your IP with your key — this page keeps no
-      copy and has no server of its own.
+      粘贴在这里，不会被保存：密钥只是被送进访客机自己的 <code>/key</code>
+      提示符，真正访问模型服务的是你的浏览器。请求从你的 IP 带你的密钥发出 —
+      本页不留副本，也没有自己的服务器。
     </p>
     <input id="keyin" type="password" autocomplete="off" spellcheck="false"
            placeholder="sk-…">
     <p class="formats">
-      Works with any OpenAI-compatible endpoint; use <code>ctrl+p</code> →
-      provider to switch between DeepSeek, Kimi and TokenHub.
+      兼容任何 OpenAI 接口；按 <code>ctrl+p</code> → provider 可在 DeepSeek、
+      Kimi、TokenHub 之间切换。
     </p>
     <menu>
-      <button value="cancel">cancel</button>
-      <button id="keysend" value="send">send to guest</button>
+      <button value="cancel">取消</button>
+      <button id="keysend" value="send">送入访客机</button>
     </menu>
   </form>
 </dialog>
@@ -255,10 +310,17 @@ const detail = $("detail");
 const bar = document.querySelector("#bar i");
 const termEl = $("term");
 
-function setState(s, d) {
-  state.textContent = s;
+function setState(phase, label, d) {
+  statusEl.dataset.state = phase;
+  state.textContent = label;
   detail.textContent = d || "";
-  statusEl.dataset.state = s;
+}
+// The phase drives the dot colour and the "did the guest draw yet" check; the
+// label is free to be translated or reworded without touching either.
+let phase = "starting";
+function setPhase(p, label, d) {
+  phase = p;
+  setState(p, label, d);
 }
 
 // 80x25 is the VGA text grid the guest draws into. xterm is told exactly that
@@ -266,8 +328,16 @@ function setState(s, d) {
 // font size that still fits both dimensions, which is what makes the grid
 // fill the frame instead of floating in a sea of black.
 const COLS = 80, ROWS = 25;
-const FONT = 'ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace';
-const LINE_HEIGHT = 1.2;
+// Must match --mono in the stylesheet, and the names must match the @font-face
+// above or xterm silently falls back to the system monospace and the grid
+// stops lining up with the UI around it.
+const FONT = '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace';
+// Tighter than the 1.2 this used to be. The guest grid is a fixed 80x25, so
+// the panel can only be filled by growing the cells, and cell height comes out
+// of xterm's own font metrics (about 1.32em even at lineHeight 1). Measured at
+// 1920x1080: 1.2 -> 24px type filling 60% of the width, 1.0 -> 28px filling
+// 73%. The lower value is both bigger and closer to the terminal look.
+const LINE_HEIGHT = 1.0;
 
 const term = new Terminal({
   cols: COLS,
@@ -312,6 +382,11 @@ function fitFont() {
   const maxW = termEl.clientWidth, maxH = termEl.clientHeight;
   if (!maxW || !maxH) return;
   const ratio = advanceRatio();
+  // Fit the *grid* to the box, then floor to a whole pixel size. Cell height is
+  // not fontSize*lineHeight -- xterm rounds up per cell -- so start from the
+  // height estimate and let the correction loop below shrink it. Rounding down
+  // here rather than up leaves the one or two spare pixels the loop needs to
+  // land on a size that fits instead of oscillating.
   const fsForWidth = Math.floor(maxW / (COLS * ratio));
   const fsForHeight = Math.floor(maxH / (ROWS * LINE_HEIGHT));
   // Scroll sideways only when width is the *only* thing standing between us
@@ -349,6 +424,14 @@ function applyFit(fs, scrolls) {
 }
 new ResizeObserver(fitFont).observe(termEl);
 fitFont();
+// Canvas measureText with an unloaded webfont silently measures the fallback,
+// which has a different advance width -- the first fit would then be sized for
+// the wrong font and overflow by a column or two. Re-fit once the real one is
+// in. (font-display: swap means this actually happens on a cold visit.)
+if (document.fonts?.ready) document.fonts.ready.then(() => { fitted = 0; fitFont(); });
+for (const face of ["400 16px \"JetBrains Mono\"", "700 16px \"JetBrains Mono\""]) {
+  document.fonts?.load?.(face).then(() => { fitted = 0; fitFont(); }).catch(() => {});
+}
 
 const VM_CONFIG = {
   wasm_path: "v86.wasm",
@@ -393,11 +476,11 @@ globalThis.hermitDemo = { emulator, term };
 // adding an image cannot leave the bar lying about how many there are.
 const bootEl = $("boot"), bootMsg = $("bootmsg");
 const IMAGE_LABEL = {
-  wasm_path: "webassembly core",
-  bios: "firmware",
-  vga_bios: "firmware",
-  bzimage: "linux kernel",
-  initrd: "hermit image",
+  wasm_path: "WebAssembly 核心",
+  bios: "固件",
+  vga_bios: "固件",
+  bzimage: "Linux 内核",
+  initrd: "Hermit 镜像",
 };
 const STAGES = [];
 for (const [key, label] of Object.entries(IMAGE_LABEL)) {
@@ -424,21 +507,21 @@ function dlRender(e) {
   const pct = Math.min(100, Math.round(((k - 1 + frac) / n) * 100));
   bar.style.width = pct + "%";
   const kb = e.total ? ` · ${Math.round((e.loaded || 0) / 1024)}/${Math.round(e.total / 1024)} KB` : "";
-  bootMsg.innerHTML = `fetching <em>${which}</em> · ${k}/${n} · ${pct}%${kb}`;
+  bootMsg.innerHTML = `获取<em>${which}</em> · ${k}/${n} · ${pct}%${kb}`;
 }
 
 emulator.add_listener("download-progress", dlRender);
 
 emulator.add_listener("download-error", (e) => {
   const f = (e.file_name || "image").split("/").pop();
-  bootMsg.textContent = `${f}: download failed — reload to retry`;
-  setState("error", "download failed");
+  bootMsg.textContent = `${f} 下载失败 — 请刷新重试`;
+  setPhase("error", "下载失败");
 });
 
 emulator.add_listener("emulator-ready", () => {
-  setState("booting", "starting kernel…");
+  setPhase("booting", "启动中", "引导内核…");
   bar.style.width = "100%";
-  bootMsg.textContent = "starting kernel…";
+  bootMsg.textContent = "引导内核…";
 });
 
 // ---------- network ----------
@@ -472,7 +555,7 @@ function installTlsTerminator() {
     fetch(url.replace(plain, "https://"), opts).catch((e) => {
       // A mixed-content or CORS failure here is worth one visible line rather
       // than a silent 502 inside the guest.
-      netWarn(`request failed: ${e.message}`, true);
+      netWarn(`请求失败：${e.message}`, true);
       throw e;
     });
   relay.__tls = true;
@@ -480,10 +563,13 @@ function installTlsTerminator() {
 }
 
 const netwarnEl = $("netwarn");
-function netWarn(msg, sticky) {
+function netWarn(msg, sticky, ms) {
   netwarnEl.hidden = false;
   netwarnEl.textContent = msg;
-  if (!sticky) setTimeout(() => { if (!netwarnEl.dataset.stuck) netwarnEl.hidden = true; }, 6000);
+  if (!sticky) {
+    clearTimeout(netWarn.t);
+    netWarn.t = setTimeout(() => { if (!netwarnEl.dataset.stuck) netwarnEl.hidden = true; }, ms || 6000);
+  }
 }
 
 // The adapter is created during V86's async init, so it is not there on the
@@ -494,8 +580,10 @@ const netPoll = setInterval(() => {
     clearInterval(netPoll);
     if (emulator.network_adapter) {
       // No proxy support in the relay, so a visitor behind one sees the guest
-      // hang on connect rather than a clear error. Say so up front.
-      netWarn("network: guest HTTP goes through this page (direct fetch)");
+      // hang on connect rather than a clear error. Say so once, then get out of
+      // the footer: it is a caveat, not a status line, and leaving it up made
+      // the footer read as a permanent warning banner.
+      netWarn("网络：HTTP 经本页直连发出，不支持代理", false, 14000);
     }
   }
 }, 50);
@@ -729,7 +817,7 @@ function paint() {
 // Poll rather than hook the VGA: the emulator has no "screen changed" event,
 // and comparing 2000 cells is cheaper than the diff would be.
 setInterval(() => {
-  if (paint() && state.textContent === "booting") setState("running", "hermit 1.1.1");
+  if (paint() && phase === "booting") setPhase("running", "运行中", "hermit 1.1.1");
 }, 120);
 
 // ---------- keyboard ----------
@@ -977,7 +1065,7 @@ async function sendKeyToGuest(key) {
   const clean = key.trim();
   if (!clean) return;
   keybtn.disabled = true;
-  netWarn("preparing the guest…");
+  netWarn("正在准备访客机…");
   term.focus();
 
   // Never type a secret until hermit's own secret prompt is the thing on
@@ -999,15 +1087,15 @@ async function sendKeyToGuest(key) {
   if (!atKeyPrompt()) {
     // Last resort: ask for the prompt explicitly, then wait again.
     keybtn.disabled = false;
-    netWarn("could not reach hermit's key prompt — press esc in the terminal, then retry");
+    netWarn("没能进入 hermit 的密钥提示符 — 请在终端按 esc 后重试");
     return;
   }
 
-  netWarn("typing the key into the guest…");
+  netWarn("正在输入密钥…");
   await typeIntoGuest(clean, 16);
   pressKeyCode(13);
   keybtn.disabled = false;
-  netWarn("key sent");
+  netWarn("密钥已送入");
 }
 
 keybtn.addEventListener("click", () => {
