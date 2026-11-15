@@ -1,17 +1,24 @@
 // Boot the 32-bit demo rootfs in v86 and check that hermit actually starts.
 //
 // This is the end-to-end check the whole 32-bit detour exists for: it loads
-// the Alpine i386 bzImage that v86 ships a loader for, hands it our initramfs
-// (a static 32-bit hermit + tcc), and reads the screen back out of guest
-// memory. Passing means a visitor's browser would see the TUI.
+// the i386 bzImage that v86 ships a loader for, hands it our initramfs (a
+// static 32-bit hermit + tcc), and reads hermit's own output back out of the
+// serial port. Passing means a visitor's browser would see the TUI.
 //
 //   node boot-hermit.mjs [--kernel K] [--initrd I] [--serial] [--budget SEC]
 //
 // The budget is wall-clock seconds, not guest seconds, and the two differ by
 // two orders of magnitude here: v86 interprets every guest instruction, so a
 // run that spends 2.4 *guest* seconds unpacking the initramfs takes minutes of
-// real time. The script therefore polls the screen for a marker instead of
-// sleeping for a fixed period, and reports how long it actually took.
+// real time. The script therefore polls for a marker instead of sleeping for a
+// fixed period, and reports how long it actually took.
+//
+// Serial, not the VGA buffer. This used to mirror 0xB8000, which was correct
+// while hermit ran on the kernel console -- and which silently reported an
+// empty screen the moment init moved hermit's stdio to ttyS0, because the VGA
+// buffer then holds nothing but whatever the kernel printed before quiet took
+// effect. A check that reads the wrong channel does not fail, it just stops
+// meaning anything.
 
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -40,7 +47,11 @@ async function readImage(path) {
 
 const wasmPath = join(here, "node_modules/v86/build");
 
-const serial = [];
+const serial0 = [];
+const serial1 = [];
+const dec0 = new TextDecoder("utf-8");
+let out0 = "";
+
 // bzImage needs firmware: v86 loads it by installing a tiny option ROM that
 // calls the kernel's real-mode entry point, and it is seabios that executes
 // that ROM. (The multiboot path is the opposite -- boot-kernel.mjs must omit
@@ -55,69 +66,59 @@ const emulator = new V86({
   vga_bios: { buffer: await readImage(join(here, "vgabios.bin")) },
   bzimage: { buffer: await readImage(kernelPath) },
   initrd: { buffer: await readImage(initrdPath) },
-  // No console= here on purpose: a serial console moves the kernel's messages
-  // off the VGA buffer, and the point of this script is to see what a visitor
-  // would see. The kernel's own boot log scrolls the screen first, so the
-  // marker polled below is hermit's frame, not the log.
-  cmdline: "quiet mitigations=off random.trust_cpu=on rdinit=/init",
+  // console=ttyS0 to match the page. `quiet` matters: the kernel's boot log is
+  // tens of thousands of bytes and v86 crosses the JS boundary per byte, so
+  // without it this poll spends its whole budget on printk.
+  cmdline: "console=ttyS0 quiet mitigations=off random.trust_cpu=on rdinit=/init",
   memory_size: 256 * 1024 * 1024,
   vga_memory_size: 256 * 1024,
   autostart: true,
   disable_speaker: true,
   network_adapter: null,
+  // The page opens a second port to push window sizes; without it the guest's
+  // reader exits immediately and the resize half of this check cannot run.
+  uart1: true,
 });
 
 emulator.add_listener("serial0-output-byte", (byte) => {
-  serial.push(byte);
-  if (showSerial) process.stdout.write(String.fromCharCode(byte));
+  serial0.push(byte);
+  const text = dec0.decode(Uint8Array.of(byte), { stream: true });
+  if (!text) return;
+  out0 += text;
+  if (showSerial) process.stdout.write(text);
 });
+emulator.add_listener("serial1-output-byte", (byte) => serial1.push(byte));
 
-function screenText() {
-  // emulator.v86 does not exist until the "emulator-ready" event, so the poll
-  // below must tolerate the window before it does.
-  const vga = emulator.v86?.cpu?.devices?.vga;
-  if (!vga) return "";
-  const mem = vga.text_mode_memory || vga.vga_memory;
-  if (!mem) return "";
-  const page = vga.start_addr || 0;
-  const bytes = new Uint8Array(mem.buffer, mem.byteOffset + page, 80 * 25 * 2);
-  let out = "";
-  for (let row = 0; row < 25; row++) {
-    let line = "";
-    for (let col = 0; col < 80; col++) {
-      const ch = bytes[(row * 80 + col) * 2];
-      line += ch === 0 ? " " : String.fromCharCode(ch);
-    }
-    out += line.replace(/\s+$/, "") + "\n";
+// hermit's output is ANSI escapes plus text. Strip the escapes for the marker
+// tests and keep the raw stream for the cursor-position measurement below --
+// CUP is how ncurses says where it is about to draw, which is the only direct
+// read of the screen size the guest believes it has.
+const stripAnsi = (s) =>
+  s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\x1b[()][A-Z0-9]/g, "").replace(/\x1b[=>]/g, "");
+
+function cupExtent(chunk) {
+  let rows = 0, cols = 0;
+  for (const m of chunk.matchAll(/\x1b\[(\d+);(\d+)H/g)) {
+    rows = Math.max(rows, Number(m[1]));
+    cols = Math.max(cols, Number(m[2]));
   }
-  return out;
+  return [rows, cols];
 }
 
-// Two markers, because a kernel must get past one before the other can appear.
-// Neither can use the serial log: with no console= argument the kernel's
-// messages go to the VGA buffer, so the log is empty. Both read the screen.
-// The boot-log marker is the inverse test -- kernel timestamps have scrolled
-// away, which only happens once the kernel has handed over to userspace. The
-// hermit marker is the status bar, which is drawn on every frame: the version
-// on the right and the workspace path on the left.
-const serialText = () => Buffer.from(serial).toString("latin1");
-const gotInit = () => {
-  const t = screenText();
-  return t.trim().length > 0 && !/\[\s*\d+\.\d+\]/.test(t);
-};
+// The hermit marker is its footer: the workspace path on the left and the
+// version on the right, drawn on every frame once the TUI is up.
 const gotHermit = () => {
-  const t = screenText();
+  const t = stripAnsi(out0);
   return /\/workspace/.test(t) && /\d+\.\d+\.\d+/.test(t);
 };
+// A panic is the failure this check exists to catch, and it is the one thing
+// that still reaches the serial port with `quiet`.
+const panicked = () => /Kernel panic|Failed to execute|No working init/.test(stripAnsi(out0));
 
 const t0 = Date.now();
 let hermitAt = 0;
-let initAt = 0;
 while ((Date.now() - t0) / 1000 < budgetSec) {
-  if (!initAt && gotInit()) {
-    initAt = (Date.now() - t0) / 1000;
-    console.log(`[${initAt.toFixed(0)}s] kernel handed off to /init`);
-  }
+  if (panicked()) break;
   if (gotHermit()) {
     hermitAt = (Date.now() - t0) / 1000;
     console.log(`[${hermitAt.toFixed(0)}s] hermit drew its first frame`);
@@ -126,19 +127,45 @@ while ((Date.now() - t0) / 1000 < budgetSec) {
   await new Promise((r) => setTimeout(r, 500));
 }
 
-const text = screenText();
-const log = serialText();
+// ---- resize ---------------------------------------------------------------
+// init starts the guest at 80x24. Push a different size down ttyS1 the way the
+// page does and require two things: the guest acknowledges exactly that size,
+// and hermit then draws outside the 80x24 box it started in. Both, because the
+// ack alone would pass even if stty-and-SIGWINCH did nothing.
+const WANT = "40 100";
+let resized = null;
+if (hermitAt && !panicked()) {
+  const before = cupExtent(out0);
+  const mark0 = out0.length;
+  const mark1 = serial1.length;
+  emulator.serial_send_bytes(1, [...Buffer.from(WANT + "\n")]);
+  const t1 = Date.now();
+  let ack = "";
+  while ((Date.now() - t1) / 1000 < 60) {
+    ack = Buffer.from(serial1.slice(mark1)).toString("latin1").trim();
+    if (ack === WANT) break;
+    if (Date.now() - t1 > 8000) emulator.serial_send_bytes(1, [...Buffer.from(WANT + "\n")]);
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  await new Promise((r) => setTimeout(r, 4000));
+  const after = cupExtent(out0.slice(mark0));
+  resized = { ack, before, after };
+  console.log(
+    `resize ${WANT}: ack=${JSON.stringify(ack)} ` +
+    `CUP ${before.join("x")} -> ${after.join("x")}`,
+  );
+}
 
-console.log("\n=== screen (VGA text buffer) ===");
-console.log(text);
-if (showSerial) console.log("=== serial ===\n" + log.slice(-4000));
+const text = stripAnsi(out0);
+console.log("\n=== serial (hermit's screen) ===");
+console.log(text.slice(-3000) || "(nothing)");
 
 const checks = [
-  ["kernel booted", /Linux version|Freeing unused kernel/.test(log) || text.trim().length > 0],
-  ["reached /init", Boolean(initAt) || /Run \/init/.test(log)],
   ["hermit started", Boolean(hermitAt)],
-  ["not stuck in kernel panic", !/Kernel panic/.test(log)],
-  ["no init failure", !/Failed to execute|No working init/.test(log)],
+  ["not stuck in kernel panic", !panicked()],
+  ["TUI drew a footer", /ctrl\+p|commands/.test(text)],
+  ["guest acknowledged the window size", Boolean(resized && resized.ack === WANT)],
+  ["guest re-laid out at the new size", Boolean(resized && resized.after[0] > 24)],
 ];
 
 let ok = true;
@@ -147,8 +174,7 @@ for (const [name, pass] of checks) {
   if (!pass) ok = false;
 }
 console.log(
-  `\ntiming: init ${initAt ? initAt.toFixed(0) + "s" : "not reached"}, ` +
-  `hermit ${hermitAt ? hermitAt.toFixed(0) + "s" : "not reached"} ` +
+  `\ntiming: hermit ${hermitAt ? hermitAt.toFixed(0) + "s" : "not reached"} ` +
   `(wall clock, budget ${budgetSec}s)`,
 );
 console.log(ok ? "BOOT OK" : "BOOT FAILED");
