@@ -49,20 +49,17 @@
     text-rendering: optimizeLegibility;
   }
   /* No max-width: the point of the page is a terminal, and a fixed 1240 px
-     column left 680 px of a 1920 px screen empty while the 80x25 grid inside
-     it stayed small. The panel takes the whole viewport and fitFont() scales
-     the grid to it. */
+     column left 680 px of a 1920 px screen empty. The panel takes the whole
+     viewport, and fitGrid() turns that space into more columns and rows rather
+     than into margin. */
   #wrap {
     width: 100%; height: 100%;
     display: flex; flex-direction: column;
     padding: 18px 20px 14px; gap: 12px;
   }
-  /* The guest grid is fixed at 80x25, so on a wide screen it is height-bound:
-     the grid stops growing once the 25 rows fill the panel. The leftover side
-     margin is therefore unavoidable, and the fix is to make it look deliberate
-     -- a hairline "screen bezel" around the glass plus a soft vignette, so the
-     black around the text reads as part of the display rather than as a page
-     that failed to stretch. */
+  /* A hairline "screen bezel" around the glass plus a soft vignette: with the
+     grid sized to the panel there is no margin left to justify, but the bezel
+     still keeps the terminal from looking pasted onto the page. */
   #wrap::before {
     content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
     background:
@@ -117,12 +114,13 @@
   }
   #boot span { font-size: 12px; color: var(--fg-dim); letter-spacing: .01em; }
   #boot em { font-style: normal; color: #b7c4d2; }
-  #term { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; }
+  #term { flex: 1; min-width: 0; display: flex; align-items: flex-start; }
   #term .xterm .xterm-viewport { background: transparent !important; }
-  /* Portrait phones: the 80-column grid is wider than the box, so the box
-     scrolls sideways instead of shrinking the font into illegibility. The
-     scrollbar is made visible on purpose -- without it the cut-off right-hand
-     columns look like a rendering bug rather than something to pan. */
+  /* The grid is clamped to at least MIN_COLS x MIN_ROWS, which on a phone in
+     portrait can still be wider than the box, so the box scrolls sideways
+     rather than shrinking the font into illegibility. The scrollbar is made
+     visible on purpose -- without it cut-off right-hand columns look like a
+     rendering bug rather than something to pan. */
   #screen { overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: #40505f transparent; }
   #screen::-webkit-scrollbar { height: 6px; }
   #screen::-webkit-scrollbar-thumb { background: #40505f; border-radius: 3px; }
@@ -323,16 +321,32 @@ function setPhase(p, label, d) {
   setState(p, label, d);
 }
 
-// 80x25 is the VGA text grid the guest draws into. xterm is told exactly that
-// so nothing wraps or scrolls on its own; fitFont() then picks the largest
-// font size that still fits both dimensions, which is what makes the grid
-// fill the frame instead of floating in a sea of black.
-const COLS = 80, ROWS = 25;
+// The grid follows the window. An earlier version pinned it at 80x24 and
+// scaled the font to fill the panel, which is the wrong way round for a
+// terminal: it left the extra width as margin and rendered 24 rows of 28px type
+// on a 1440px screen. Here the font stays in a readable range and the *grid*
+// grows, and the guest is told the new size over a second serial port so hermit
+// actually re-lays out its panels -- stretching glyphs would just clip the TUI.
+//
+// These are only the size xterm is constructed with; fitGrid() replaces them
+// once the panel has been measured, and init starts the guest at the same
+// 80x24 so the first frames agree.
+const START_COLS = 80, START_ROWS = 24;
+// hermit clamps anything below 20 columns to 20 and needs ~10 rows before it
+// gives up its top bar and input padding; outside these bounds the layout it
+// draws stops matching the size it was told.
+const MIN_COLS = 24, MAX_COLS = 240;
+const MIN_ROWS = 10, MAX_ROWS = 80;
+// Target grid at which the font is left alone. A bigger window then buys a
+// bigger font rather than 300 columns of 11px type; a smaller one shrinks the
+// grid first and only then the font.
+const COLS_TARGET = 120, ROWS_TARGET = 32;
+const MIN_FONT = 11, MAX_FONT = 26;
 // Must match --mono in the stylesheet, and the names must match the @font-face
 // above or xterm silently falls back to the system monospace and the grid
 // stops lining up with the UI around it.
 const FONT = '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace';
-// Tighter than the 1.2 this used to be. The guest grid is a fixed 80x25, so
+// Tighter than the 1.2 this used to be. The guest grid is a fixed 80x24, so
 // the panel can only be filled by growing the cells, and cell height comes out
 // of xterm's own font metrics (about 1.32em even at lineHeight 1). Measured at
 // 1920x1080: 1.2 -> 24px type filling 60% of the width, 1.0 -> 28px filling
@@ -340,8 +354,8 @@ const FONT = '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace';
 const LINE_HEIGHT = 1.0;
 
 const term = new Terminal({
-  cols: COLS,
-  rows: ROWS,
+  cols: START_COLS,
+  rows: START_ROWS,
   cursorBlink: true,
   fontFamily: FONT,
   fontSize: 15,
@@ -358,6 +372,14 @@ const term = new Terminal({
 });
 term.open(termEl);
 
+// Size the terminal to the window: pick a font, then as many whole cells as
+// fit at that font, then tell the guest what it got.
+//
+// The order is forced by the metrics -- xterm's cell size follows the font, so
+// the grid can only be counted once the font is fixed. Cell height is read back
+// off the rendered grid rather than derived from fontSize, because xterm rounds
+// the cell box up per row and the result is not fontSize*lineHeight.
+const CELL_H_PER_EM = 1.32;
 // Measure once per font size: xterm's cell width follows the font's advance,
 // and inferring it (fontSize * 0.6) is off by enough to overflow by a column.
 const meas = document.createElement("canvas").getContext("2d");
@@ -366,71 +388,129 @@ function advanceRatio() {
   return (meas.measureText("MMMMMMMMMM").width / 10) / 100;
 }
 
-let fitted = 0;
-function gridBox() {
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+// Cell metrics for a font size, cached. Caching is what keeps this from
+// oscillating: the DOM rounds the rendered grid to whole pixels, so recomputing
+// the cell size after every resize can flip one column either way and re-trigger
+// the observer. Measured once per size, it cannot.
+let metricsAt = 0, cellW = 0, cellH = 0;
+function cellMetrics(fs) {
+  if (metricsAt === fs && cellW > 0) return [cellW, cellH];
   const s = termEl.querySelector(".xterm-screen");
-  return s ? [s.offsetWidth, s.offsetHeight] : null;
+  if (!s || !term.cols || !term.rows) return null;
+  // offsetWidth/Height round *up*, so the cell size is over-estimated and the
+  // column count under-estimated: the grid lands inside the panel, never a
+  // pixel over it.
+  cellW = s.offsetWidth / term.cols;
+  cellH = s.offsetHeight / term.rows;
+  if (!(cellW > 0 && cellH > 0)) return null;
+  metricsAt = fs;
+  return [cellW, cellH];
 }
-// A phone in portrait cannot fit 80 columns at a readable size -- 80 cells in
-// 362 CSS px is 4.5px per cell, about a 7px font -- so shrinking to "fit" is
-// the wrong answer there: it produced a 9px grid that technically fit and was
-// unreadable. The grid keeps a legible size and the screen box scrolls
-// sideways instead, which is what an 80-column terminal forces on a phone
-// anyway. Anything with more room than this fits without scrolling.
-const MIN_FONT = 11;
-function fitFont() {
+
+let curFont = 0, curCols = START_COLS, curRows = START_ROWS;
+let wantedSize = "", ackedSize = "", guestUp = false, retryTimer = 0;
+
+// Second serial port, not the console: the console is hermit's stdio, and a
+// window size written into it would show up as garbage in the middle of the
+// TUI. init runs a reader on ttyS1 that turns "rows cols" into
+// `stty -F /dev/ttyS0 rows R cols C` plus a SIGWINCH, which is how ncurses
+// learns about it -- there is no pty layer here to do that for us.
+//
+// The guest echoes back the size it applied, and that echo is not decoration:
+// this UART's receive buffer holds a handful of bytes and nothing reads it
+// until init's reader is running, so a size sent too early is partly dropped
+// and never parses. Measured, not assumed -- the first frame stayed 80x24 on a
+// 1440px window until this retry loop existed.
+function sendSize() {
+  if (!guestUp || !wantedSize) return;
+  // The newline is what ends the guest's `read`. Without it the two numbers
+  // sit in the tty line discipline unsplit, the reader blocks forever, and the
+  // only thing that ever comes back is whatever the terminal handed back
+  // mid-line -- a bare "125" that no retry could ever match.
+  emulator.serial_send_bytes(1, Array.from(new TextEncoder().encode(wantedSize + "\n")));
+}
+function syncSize() {
+  clearTimeout(retryTimer);
+  retryTimer = 0;
+  if (!guestUp || !wantedSize || wantedSize === ackedSize) return;
+  sendSize();
+  retryTimer = setTimeout(syncSize, 500);
+}
+function tellGuestSize(rows, cols) {
+  wantedSize = `${rows} ${cols}`;
+  syncSize();
+}
+
+// The guest's acknowledgement, once per applied change. Registered below, once
+// the emulator exists -- all of this runs at script load, and `emulator` is a
+// const further down.
+function onAckByte(byte) {
+  ackBuf += serial1Dec.decode(Uint8Array.of(byte), { stream: true });
+  let nl;
+  while ((nl = ackBuf.indexOf("\n")) >= 0) {
+    const line = ackBuf.slice(0, nl).trim();
+    ackBuf = ackBuf.slice(nl + 1);
+    if (!line) continue;
+    ackedSize = line;
+    if (wantedSize === ackedSize) { clearTimeout(retryTimer); retryTimer = 0; }
+    else syncSize();
+  }
+  if (ackBuf.length > 64) ackBuf = ackBuf.slice(-64);
+}
+const serial1Dec = new TextDecoder("utf-8");
+let ackBuf = "";
+
+function fitGrid() {
   const maxW = termEl.clientWidth, maxH = termEl.clientHeight;
   if (!maxW || !maxH) return;
+
+  // 1. Font. The size at which a COLS_TARGET x ROWS_TARGET grid would fill the
+  //    panel, clamped to a legible range. A phone in portrait lands on
+  //    MIN_FONT and a 4K monitor on MAX_FONT; in between the font grows with
+  //    the window instead of the text staying small with margin all around it.
   const ratio = advanceRatio();
-  // Fit the *grid* to the box, then floor to a whole pixel size. Cell height is
-  // not fontSize*lineHeight -- xterm rounds up per cell -- so start from the
-  // height estimate and let the correction loop below shrink it. Rounding down
-  // here rather than up leaves the one or two spare pixels the loop needs to
-  // land on a size that fits instead of oscillating.
-  const fsForWidth = Math.floor(maxW / (COLS * ratio));
-  const fsForHeight = Math.floor(maxH / (ROWS * LINE_HEIGHT));
-  // Scroll sideways only when width is the *only* thing standing between us
-  // and a legible grid. On a phone in landscape the height is just as tight
-  // (390px of screen minus chrome leaves room for 25 rows at ~8pt), and
-  // scrolling there would make the user pan in two directions for nothing --
-  // so height wins and the font shrinks.
-  const scrolls = fsForWidth < MIN_FONT && fsForHeight >= MIN_FONT;
-  const minFs = scrolls ? MIN_FONT : 8;
-  let fs = Math.max(minFs, Math.min(fsForWidth, fsForHeight));
-  if (fs === fitted) return scrolls !== fittedScrolls ? applyFit(fs, scrolls) : undefined;
-  // Apply it, then correct against the size xterm actually rendered. Its cell
-  // height is not fontSize*lineHeight -- it rounds up per cell -- so the
-  // estimate can be a size or two too large, and because #term centres the
-  // grid, an oversized one is clipped at *both* ends: the first line of the
-  // TUI got cut in half instead of the font shrinking to fit.
-  for (let i = 0; i < 40 && fs > minFs - 1; i++) {
+  const fsW = maxW / (COLS_TARGET * ratio);
+  const fsH = maxH / (ROWS_TARGET * CELL_H_PER_EM);
+  const fs = clamp(Math.floor(Math.min(fsW, fsH)), MIN_FONT, MAX_FONT);
+  if (fs !== curFont) {
+    curFont = fs;
     term.options.fontSize = fs;
-    const box = gridBox();
-    if (!box) return;
-    const fitsW = scrolls || box[0] <= maxW;
-    if (fitsW && box[1] <= maxH) break;
-    if (fs <= minFs) break;
-    fs--;
   }
-  applyFit(fs, scrolls);
+
+  // 2. Grid: as many whole cells as the panel holds at that font.
+  const cell = cellMetrics(fs);
+  if (!cell) return;
+  const cols = clamp(Math.floor(maxW / cell[0]), MIN_COLS, MAX_COLS);
+  const rows = clamp(Math.floor(maxH / cell[1]), MIN_ROWS, MAX_ROWS);
+  if (cols !== curCols || rows !== curRows) {
+    curCols = cols;
+    curRows = rows;
+    term.resize(cols, rows);
+    // A resized xterm re-renders at the new grid; nothing here needs to wait
+    // for it, but the guest does need the new size before it draws again.
+  }
+  tellGuestSize(rows, cols);
 }
-let fittedScrolls = false;
-function applyFit(fs, scrolls) {
-  fitted = fs;
-  fittedScrolls = scrolls;
-  // A scrolled grid has to be pinned to its left edge, or the overflow above
-  // pushes the first columns out of reach; otherwise centre it.
-  termEl.style.justifyContent = scrolls ? "flex-start" : "center";
-}
-new ResizeObserver(fitFont).observe(termEl);
-fitFont();
+
+// Re-fit on any panel size change. Coalesced into one frame: a window drag
+// fires dozens of these, and each one that reaches the guest costs it a full
+// relayout.
+let fitQueued = 0;
+new ResizeObserver(() => {
+  if (fitQueued) return;
+  fitQueued = requestAnimationFrame(() => { fitQueued = 0; fitGrid(); });
+}).observe(termEl);
+fitGrid();
 // Canvas measureText with an unloaded webfont silently measures the fallback,
 // which has a different advance width -- the first fit would then be sized for
 // the wrong font and overflow by a column or two. Re-fit once the real one is
 // in. (font-display: swap means this actually happens on a cold visit.)
-if (document.fonts?.ready) document.fonts.ready.then(() => { fitted = 0; fitFont(); });
+const refit = () => { metricsAt = 0; fitGrid(); };
+if (document.fonts?.ready) document.fonts.ready.then(refit);
 for (const face of ["400 16px \"JetBrains Mono\"", "700 16px \"JetBrains Mono\""]) {
-  document.fonts?.load?.(face).then(() => { fitted = 0; fitFont(); }).catch(() => {});
+  document.fonts?.load?.(face).then(refit).catch(() => {});
 }
 
 const VM_CONFIG = {
@@ -439,15 +519,29 @@ const VM_CONFIG = {
   vga_bios: { url: "vgabios.bin" },
   bzimage: { url: "vmlinuz.bin" },
   initrd: { url: "initramfs.cpio.gz" },
-  // No console=ttyS0: that single argument is the difference between a 4-second
-  // boot and a boot that does not finish in four minutes. v86 handles serial
-  // port output byte by byte across the JS boundary, and the kernel's boot log
-  // is tens of thousands of bytes.
-  cmdline: "quiet mitigations=off random.trust_cpu=on rdinit=/init",
+  // console=ttyS0 on purpose, and it is not a pessimisation any more: hermit's
+  // stdio is the serial port, so its own UTF-8 reaches the page byte for byte.
+  //
+  // This used to read "no console=ttyS0" because the kernel boot log is tens of
+  // thousands of bytes and v86 crosses the JS boundary per byte. `quiet` keeps
+  // that log off the wire, and the measured cost of the whole serial path is
+  // *lower* than the VGA one: ~3.4 KB and about 2 s to hermit's picker here,
+  // against an 80x25 framebuffer poll at 120 ms.
+  //
+  // The reason it has to be serial: a VGA text cell holds a glyph *index* into
+  // a 256-entry console font, so Chinese cannot be represented at all -- the
+  // kernel drops it before the page ever sees it. A serial line is a byte
+  // stream with no glyph table, so UTF-8 survives intact.
+  cmdline: "console=ttyS0 quiet mitigations=off random.trust_cpu=on rdinit=/init",
   memory_size: 256 * 1024 * 1024,
   vga_memory_size: 256 * 1024,
   autostart: true,
   disable_speaker: true,
+  // A second 16550 at 0x2F8. The console port is hermit's stdio and cannot
+  // also carry control traffic, so window-size changes go out on this one and
+  // init reads them off ttyS1. Without it the grid could not follow the
+  // browser window: there is no pty here to turn a resize into a SIGWINCH.
+  uart1: true,
   // The guest has no network stack of its own. v86's "fetch" relay gives it a
   // virtual router at 192.168.86.1 whose port 80 becomes a real fetch() here in
   // the page, so this page -- not the emulated kernel -- terminates TLS. The
@@ -456,6 +550,10 @@ const VM_CONFIG = {
   net_device: { type: "ne2k", relay_url: "fetch" },
 };
 const emulator = new V86(VM_CONFIG);
+
+// The other half of the resize handshake (see onAckByte above); wired here
+// because listeners can only be added once the emulator exists.
+emulator.add_listener("serial1-output-byte", onAckByte);
 
 // Debug handle. The emulator and terminal are script-scoped otherwise, which
 // makes a deployed page impossible to inspect from the console -- and the
@@ -592,326 +690,91 @@ const netPoll = setInterval(() => {
 
 // ---------- rendering ----------
 //
-// The guest draws on the VGA text buffer, so the screen has to be mirrored
-// into xterm rather than written to the serial port. Every cell there is two
-// bytes -- character, attribute -- and the attribute is what carries the
-// whole look: hermit paints a dark panel, muted labels, a teal accent, crab
-// orange for tools, and it highlights the selected list row by swapping
-// foreground and background. An earlier version copied only the characters,
-// which flattened every one of those into plain white-on-black: the UI was
-// still *usable* but looked like a 1985 terminal, and a selected row was
-// indistinguishable from the others.
+// hermit's stdio is the guest's serial port, so what this page renders is
+// hermit's own output bytes: ANSI escapes, and UTF-8 text. That is the whole
+// reason the demo moved off the VGA framebuffer.
 //
-const rawTheme = new URLSearchParams(location.search).get("theme") === "vga";
-
-// Which 16 colours the console uses is decided by the guest, not by this page:
-// the kernel's VGA driver programs the DAC from hermit's init_color()/
-// init_pair() calls, so vga256_palette + dac_map hold hermit's actual theme
-// (#0f0f10 panel, #9857af eye purple, #d0d0d8 body text...). Reading it is
-// both faithful and self-maintaining -- recolour the TUI and the page follows.
-// The fallback is the stock VGA text palette for the window before the guest
-// has touched the DAC.
-const VGA17 = [
-  "#000000", "#0000aa", "#00aa00", "#00aaaa",
-  "#aa0000", "#aa00aa", "#aa5500", "#aaaaaa",
-  "#555555", "#5555ff", "#55ff55", "#55ffff",
-  "#ff5555", "#ff55ff", "#ffff55", "#ffffff",
-];
-
-function paletteOf(vga) {
-  const dac = vga?.vga256_palette, map = vga?.dac_map, mask = vga?.dac_mask ?? 255;
-  if (!dac || !map || rawTheme) return VGA17;
-  const out = new Array(16);
-  for (let i = 0; i < 16; i++) {
-    // v86 keeps colours as 0x00RRGGBB.
-    const c = dac[mask & map[i]] >>> 0;
-    out[i] = "#" + (c & 0xffffff).toString(16).padStart(6, "0");
-  }
-  return out;
-}
-
-// A VGA text cell does not hold a character, it holds a *glyph index* into the
-// console font, and that font is laid out as CP437. Writing the byte straight
-// to xterm (String.fromCharCode) decodes it as Latin-1, so 0xfa -- the middle
-// dot -- arrived as "ú", and every box-drawing glyph (0xb3 │, 0xc4 ─, 0xdb █,
-// 0xb2 ▓) became accented Latin letters. Hermit's whole chrome is drawn with
-// those glyphs, so the page looked like mojibake rather than the intended UI.
-// The kernel's console map is the identity on CP437 for the default font, so
-// the table below is the correct translation for everything the TUI emits.
-const CP437 = (() => {
-  const t = new Array(256);
-  for (let i = 0x20; i < 0x7f; i++) t[i] = String.fromCharCode(i);
-  const high =
-    "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒ" +
-    "áíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐" +
-    "└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀" +
-    "αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0";
-  for (let i = 0; i < high.length; i++) t[0x80 + i] = high[i];
-  // Control codes have glyphs in the font too (smileys, arrows), but the TUI
-  // never writes them; render them as blanks instead of escapes in the stream.
-  for (let i = 0; i < 0x20; i++) t[i] = " ";
-  t[0x7f] = " ";
-  return t;
-})();
-
-// Pre-built SGR fragments: rebuilding these per cell per frame was the only
-// thing that made this loop measurable. They are rebuilt only when the guest
-// reprograms the DAC, which is once at startup for a TUI.
+// The previous version mirrored the 80x25 text buffer out of guest memory. It
+// worked, and it carried the guest's colours, but a VGA text cell holds a glyph
+// *index* into a 256-entry console font -- there is nowhere to put a CJK
+// codepoint. Typing Chinese into it produced nothing, and I wrongly reported
+// that as "the terminal cannot show Chinese". It cannot, through that channel.
+// hermit itself is fine: its TUI writes UTF-8 (verified: 你 arrives as E4BDA0
+// in its output stream), and wcwidth/iswprint already handle wide characters.
 //
-// FG[fg][bg], not FG[fg]: the console only has 16 colours, and one pair of
-// them is unusable. Hermit's selected row is CP_SEL = (panel, accent), i.e.
-// black text on the teal/purple bar, and it asks for A_BOLD. ncurses resolves
-// that to palette index 8 -- "bright black" -- which at 16 colours is #575757
-// on #9857af: 2.4:1, so the highlighted row was the *least* readable thing on
-// the screen. On a 256-colour terminal hermit is fine (CP_SEL's foreground is
-// 233, and bold does not remap 233), so this is purely the console's colour
-// path, and the fix belongs here rather than in the TUI.
-//
-// So each foreground is checked against the background it is actually drawn
-// on, and any pair below WCAG's 3:1 floor for large text falls back to
-// near-white or to the panel colour, whichever the background calls for.
-let FG = [], BG = [], lastPaletteKey = "";
+// A serial line has no glyph table, so the bytes arrive intact and xterm.js
+// does the rest -- including wide-cell advance, which it derives from the font.
+// The cost is also *lower* than the framebuffer poll: ~3.4 KB and ~2 s to the
+// picker, against polling 2000 cells every 120 ms.
 
-function srgb(hex) {
-  const n = parseInt(hex.slice(1), 16);
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-}
-function luminance(hex) {
-  const [r, g, b] = srgb(hex).map((c) =>
-    c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-function contrast(a, b) {
-  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
-  return (x + 0.05) / (y + 0.05);
-}
-function sgrFg(hex) {
-  const n = parseInt(hex.slice(1), 16);
-  return `\x1b[38;2;${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}m`;
-}
-function sgrBg(hex) {
-  const n = parseInt(hex.slice(1), 16);
-  return `\x1b[48;2;${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}m`;
-}
+// v86 hands over serial output one byte at a time. Decoding per byte would
+// break every multi-byte UTF-8 sequence, so bytes are collected and decoded
+// with a streaming decoder that holds back an incomplete tail until the rest
+// arrives.
+const serialDec = new TextDecoder("utf-8");
+let sawSerial = false;
 
-// The two fallbacks: one that keeps text readable on a dark ground, one that
-// keeps it readable on a light ground.
-const LIGHT = "#f2f4f8", DARK = "#0b0d10";
-
-let palette16 = [];
-function setPalette(hexes) {
-  const key = hexes.join(",");
-  if (key === lastPaletteKey) return;
-  lastPaletteKey = key;
-  palette16 = hexes;
-  BG = hexes.map(sgrBg);
-  FG = hexes.map((fg) => hexes.map((bg) => {
-    if (fg === bg) return sgrFg(bg);
-    if (contrast(fg, bg) >= 3) return sgrFg(fg);
-    return sgrFg(luminance(bg) > 0.4 ? DARK : LIGHT);
-  }));
-  // The page background should be the panel colour the TUI paints, not a
-  // guess: index 0 is what ncurses uses for CP_PANEL's background.
-  document.documentElement.style.setProperty("--panel", hexes[0]);
-  term.options.theme = { ...term.options.theme, background: hexes[0] };
-}
-const PANEL_BG = 0; // index 0, the panel colour: same as the xterm background
-
-// Attribute byte -> {fg, bg}. Bit 7 is blink when blink is enabled and the
-// bright-background bit otherwise; either way the high nibble is the
-// background index. Reverse video needs no special case: ncurses has already
-// swapped the two nibbles by the time the byte reaches the buffer.
-function attrsOf(byte) {
-  return { fg: byte & 15, bg: (byte >> 4) & 15 };
-}
-
-let lastRows = new Array(ROWS).fill("");
-
-function drawRow(row, cells) {
-  let out = `\x1b[${row + 1};1H`;
-  let fg = -1, bg = -1;
-  // Trim the tail: trailing cells only ever hold spaces on the panel colour,
-  // and writing all 80 would waste a write (autowrap is off, so it cannot
-  // scroll, but the escape bytes add up over 25 rows at 8 fps).
-  let end = COLS - 1;
-  while (end >= 0 && cells[end].ch === " " && cells[end].bg === PANEL_BG) end--;
-  for (let col = 0; col <= end; col++) {
-    const c = cells[col];
-    if (c.bg !== bg) { out += BG[c.bg]; bg = c.bg; fg = -1; }
-    // Foreground depends on the background (see FG above), so a background
-    // change invalidates it and the check has to come second.
-    if (c.fg !== fg) { out += FG[c.fg][c.bg]; fg = c.fg; }
-    out += c.ch;
-  }
-  if (end < COLS - 1 && bg !== PANEL_BG) out += BG[PANEL_BG];
-  return out + "\x1b[0m\x1b[K";
-}
-
-function cellKey(c) {
-  return c.ch + ":" + c.fg + ":" + c.bg;
-}
-
-function frame() {
-  // emulator.v86 does not exist until the "emulator-ready" event, so the poll
-  // below must tolerate the window before it does.
-  const vga = emulator.v86?.cpu?.devices?.vga;
-  if (!vga) return null;
-  const mem = vga.text_mode_memory || vga.vga_memory;
-  if (!mem) return null;
-  // A DAC reprogram changes the meaning of every attribute byte, so the row
-  // cache has to be invalidated or the colours would never appear.
-  const before = lastPaletteKey;
-  setPalette(paletteOf(vga));
-  if (lastPaletteKey !== before) lastRows = new Array(ROWS).fill("");
-  const base = vga.start_addr || 0;
-  const bytes = new Uint8Array(mem.buffer, mem.byteOffset + base, COLS * ROWS * 2);
-  const rows = [];
-  for (let row = 0; row < ROWS; row++) {
-    const cells = [];
-    for (let col = 0; col < COLS; col++) {
-      const i = (row * COLS + col) * 2;
-      const { fg, bg } = attrsOf(bytes[i + 1]);
-      cells.push({ ch: CP437[bytes[i]], fg, bg });
-    }
-    rows.push(cells);
-  }
-  const cursor = (vga.cursor_address || 0) - base;
-  return { rows, cursor };
-}
-
-// Autowrap off: this is a mirror of an 80x25 buffer, not a scrolling terminal.
-// The guest has already decided where every character goes, and a write to the
-// last column would otherwise scroll the grid out from under the diff.
-term.write("\x1b[?7l");
-
-let haveFrame = false;
-let lastCursor = -1;
-
-function paint() {
-  const f = frame();
-  if (!f) return false;
-  let out = "";
-  for (let row = 0; row < ROWS; row++) {
-    const key = f.rows[row].map(cellKey).join("|");
-    if (key === lastRows[row]) continue;
-    lastRows[row] = key;
-    out += drawRow(row, f.rows[row]);
-  }
-  if (!haveFrame) {
-    // Clear once, on the first real screen, so boot noise cannot leave stale
-    // glyphs behind before the per-row diff takes over.
-    out = "\x1b[2J" + out;
-    haveFrame = true;
-    // The guest is drawing: the loading panel has done its job.
+emulator.add_listener("serial0-output-byte", (byte) => {
+  const text = serialDec.decode(Uint8Array.of(byte), { stream: true });
+  if (!text) return;
+  if (!sawSerial) {
+    sawSerial = true;
+    // First real byte from the guest: the loading panel has done its job.
     bootEl.hidden = true;
+    if (phase === "booting") setPhase("running", "运行中", "hermit 1.1.1");
+    // The guest's size reader only exists once init has run, which is now --
+    // anything written to ttyS1 before this point went into a FIFO nothing was
+    // draining. Start the handshake: send the current size and keep resending
+    // it until the guest acknowledges it.
+    guestUp = true;
+    syncSize();
   }
-  // Park xterm's cursor where the guest's cursor is, so the input line blinks
-  // in the right place instead of wherever the last write ended.
-  const row = Math.floor(f.cursor / COLS), col = f.cursor % COLS;
-  if (f.cursor !== lastCursor && row >= 0 && row < ROWS && col >= 0 && col < COLS) {
-    lastCursor = f.cursor;
-    out += `\x1b[${row + 1};${col + 1}H`;
-  }
-  if (out) term.write(out);
-  return haveFrame;
-}
+  term.write(text);
+});
 
-// Poll rather than hook the VGA: the emulator has no "screen changed" event,
-// and comparing 2000 cells is cheaper than the diff would be.
-setInterval(() => {
-  if (paint() && phase === "booting") setPhase("running", "运行中", "hermit 1.1.1");
-}, 120);
 
 // ---------- keyboard ----------
 //
-// v86 exposes several entry points and only one of them is usable here:
+// The serial port made this simple. The guest line discipline does the editing
+// hermit expects, so a keystroke is just its bytes: xterm already produces
+// exactly what a terminal would send (\r for Enter, \x7f for Backspace, \x1b[A
+// for Up, \x01..\x1a for ctrl+letter), and writing that to ttyS0 is the whole
+// job.
 //
-//   keyboard_send_scancodes(bytes)  raw set-1 bytes, one at a time, no
-//                                   press/release pairing -- and it is async,
-//                                   so calling it in a loop interleaves.
-//   keyboard_send_keys(keyCodes)    goes through v86's own table, but that
-//                                   table is keyed by *keyCode* for printable
-//                                   keys and by *code* for the extended ones.
+// What this replaced, and why it is worth not going back:
 //
-// Wrong versions worth recording, because each looked plausible:
+//   The VGA path had to synthesise PS/2 scancodes. That meant a hand-written
+//   set-1 table (QWERTY order, so `SCAN[chr] = 0x10 + i` typed "it]]a" for
+//   "hello"), correct shift bracketing per character, and a third table because
+//   v86's charmap is keyed by *keyCode* for printable keys but by *code* for
+//   extended ones. It worked, but it only ever carried ASCII -- and a
+//   synthesised key cannot express a codepoint the console font has no glyph
+//   for.
 //
-//   1. A hand-built scancode table generated as `SCAN[chr] = [0x10 + i]` over
-//      'a'..'z'. Set-1 scancodes follow the QWERTY order, not the alphabet
-//      ('a' is 0x1e, 'q' is 0x10), so pressing "hello" typed "it]]a".
-//   2. Passing 0xe048 / 0xe050 to keyboard_send_keys for the arrow keys. v86's
-//      charmap is keyed by plain keyCode, so the extended form misses and it
-//      logs "Missing char in map: keyCode=e050" -- the arrows did nothing.
-//   3. Driving the guest from xterm's *character* output, i.e. switching on
-//      key names like "ArrowDown" or on the escape sequence. xterm.js hands
-//      onKey the key *as the terminal would send it*, so ArrowDown arrives as
-//      the three-character string "\u001b[B" -- neither a name in KEYCODES nor
-//      a printable character, so it fell through both branches and the arrows
-//      were silently dropped. Escape (a bare "\u001b") did the same.
-//
-// The reliable route is to look at the DOM event itself: `keyCode` is exactly
-// what v86's charmap is keyed by, and for the extended keys that charmap holds
-// the 0xe0-prefixed scancode, so v86 emits the right sequence on its own.
-const XTERM_KEYCODES = {
-  "\x7f": 8, "\b": 8, "\r": 13, "\n": 13, "\t": 9, "\x1b": 27,
-};
-
-// keyCodes present in v86's charmap: Backspace, Tab, Enter, Escape, the six
-// navigation keys, Insert/Delete and F1-F12. Everything else printable goes
-// through the character table below.
-const NAMED_KEYCODES = new Set([
-  8, 9, 13, 27, 33, 34, 35, 36, 37, 38, 39, 40, 45, 46,
-  112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123,
-]);
-
-// DOM keyCode for a single printable character, US layout.
-function baseKeyCode(ch) {
-  if (ch >= "a" && ch <= "z") return ch.toUpperCase().charCodeAt(0);
-  if (ch >= "A" && ch <= "Z") return ch.charCodeAt(0);
-  if (ch >= "0" && ch <= "9") return ch.charCodeAt(0);
-  return {
-    " ": 32, "-": 189, "=": 187, "[": 219, "]": 221, "\\": 220,
-    ";": 186, "'": 222, "`": 192, ",": 188, ".": 190, "/": 191,
-  }[ch] ?? 0;
+// On the serial line the same bytes also carry CJK, because xterm's onData
+// hands over UTF-8 and the guest decodes it. Pasted Chinese and IME commits
+// arrive the same way, with nothing to translate.
+function sendSerial(text) {
+  if (!text) return;
+  const bytes = new TextEncoder().encode(text);
+  emulator.serial_send_bytes(0, Array.from(bytes));
 }
 
-const SHIFT_KEYS = { "!": 49, "@": 50, "#": 51, "$": 52, "%": 53, "^": 54,
-  "&": 55, "*": 56, "(": 57, ")": 48, "_": 189, "+": 187, "{": 219,
-  "}": 221, "|": 220, ":": 186, '"': 222, "~": 192, "<": 188, ">": 190,
-  "?": 191 };
-
-const SHIFT_SCAN = 0x2a;
-const SHIFT_RELEASE = 0xaa;
-const CTRL_SCAN = 0x1d;
-const CTRL_RELEASE = 0x9d;
-
-// Press and release one key. simulate_press emits both halves itself, so the
-// modifier scancodes are the only thing that has to be bracketed by hand.
-function pressKeyCode(code) {
-  emulator.keyboard_adapter.simulate_press(code);
-}
-
-function sendChar(ch) {
-  if (SHIFT_KEYS[ch] !== undefined) {
-    emulator.keyboard_send_scancodes([SHIFT_SCAN]);
-    pressKeyCode(SHIFT_KEYS[ch]);
-    emulator.keyboard_send_scancodes([SHIFT_RELEASE]);
-    return;
-  }
-  if (ch >= "A" && ch <= "Z") {
-    emulator.keyboard_send_scancodes([SHIFT_SCAN]);
-    pressKeyCode(ch.charCodeAt(0));
-    emulator.keyboard_send_scancodes([SHIFT_RELEASE]);
-    return;
-  }
-  const code = baseKeyCode(ch);
-  if (code) pressKeyCode(code);
+// One ctrl+<letter> chord as the byte a terminal sends: the letter's ASCII
+// value masked to its control range (ctrl+p -> 0x10). Shared by the hardware
+// path and the on-screen buttons so the two cannot drift apart.
+function sendCtrl(letter) {
+  const k = letter.toLowerCase();
+  if (!/^[a-z]$/.test(k)) return false;
+  sendSerial(String.fromCharCode(k.charCodeAt(0) - 96));
+  return true;
 }
 
 term.attachCustomKeyEventHandler((e) => {
   if (e.type !== "keydown") return true;
-  // Ctrl chords: hold ctrl, press the letter, release. The guest tty turns
-  // ctrl+letter into the control byte hermit's keymap expects, so ctrl+p
-  // arrives as the same 0x10 a real terminal would send.
+  // xterm would translate ctrl chords itself, but doing it here keeps one code
+  // path with the on-screen buttons and avoids the browser stealing some of
+  // them (ctrl+p is print, ctrl+u is view-source in some browsers).
   if (e.ctrlKey && !e.altKey && !e.metaKey) {
     if (sendCtrl(e.key)) {
       e.preventDefault();
@@ -921,50 +784,11 @@ term.attachCustomKeyEventHandler((e) => {
   return true;
 });
 
-// One ctrl+<letter> chord, the way the guest tty expects to see it: modifier
-// down, letter, modifier up. Shared by the hardware path above and the
-// on-screen buttons below so the two cannot drift apart.
-function sendCtrl(letter) {
-  const k = letter.toLowerCase();
-  if (!/^[a-z]$/.test(k)) return false;
-  emulator.keyboard_send_scancodes([CTRL_SCAN]);
-  pressKeyCode(k.toUpperCase().charCodeAt(0));
-  emulator.keyboard_send_scancodes([CTRL_RELEASE]);
-  return true;
-}
+// onData is the single input path: xterm has already converted the key event
+// into the bytes a terminal sends, including escape sequences, control
+// characters and UTF-8 for anything a keyboard can type.
+term.onData((data) => sendSerial(data));
 
-term.onKey(({ key, domEvent }) => {
-  if (domEvent.ctrlKey || domEvent.altKey || domEvent.metaKey) return;
-  // Named/extended keys first: the DOM keyCode is what v86's charmap wants,
-  // and it covers the control characters xterm reports by name-and-literal
-  // (Backspace "\x7f", Enter "\r", Escape "\x1b") in the same table.
-  const kc = domEvent.keyCode;
-  if (kc && (NAMED_KEYCODES.has(kc) || XTERM_KEYCODES[key] !== undefined)) {
-    pressKeyCode(kc);
-    domEvent.preventDefault();
-    return;
-  }
-  if (key.length === 1) {
-    sendChar(key);
-    domEvent.preventDefault();
-  }
-});
-
-term.onData((data) => {
-  // Only genuine paste reaches here: onKey handles every physical key, so any
-  // multi-character string is a paste (or IME commit).
-  //
-  // Do NOT route this through sendChar for anything short. xterm.js also emits
-  // its own escape sequences on onData -- "\033[B" for ArrowDown, "\x7f" for
-  // Backspace -- and feeding those through the character table sent the ESC
-  // nowhere and typed a literal "[B". That is what turned "deep" into
-  // "deep[B[B" in the browser while the same keystrokes worked in the Node
-  // harness, where no onData listener existed.
-  if (data.length < 2) return;
-  // Control characters inside a paste would be keystrokes, not text.
-  if (/[\x00-\x1f\x7f]/.test(data)) return;
-  for (const ch of data) sendChar(ch);
-});
 
 // ---------- on-screen keys ----------
 //
@@ -978,9 +802,13 @@ term.onData((data) => {
 //     to finish, which is a visible delay on a slow guest, and it also fires
 //     after a scroll gesture the user did not mean as a keypress.
 const KEYS = $("keys");
-const NAMED_FOR_BUTTON = {
-  Escape: 27, Tab: 9, Enter: 13, Backspace: 8,
-  ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39,
+// The bytes a real terminal sends for each named key. The serial line means
+// there is no scancode table to keep in sync -- these are just what xterm
+// itself emits for the same physical keys.
+const KEY_BYTES = {
+  Escape: "\x1b", Tab: "\t", Enter: "\r", Backspace: "\x7f",
+  ArrowUp: "\x1b[A", ArrowDown: "\x1b[B", ArrowRight: "\x1b[C",
+  ArrowLeft: "\x1b[D",
 };
 
 function tapKey(btn) {
@@ -988,8 +816,8 @@ function tapKey(btn) {
   if (ctrl) {
     sendCtrl(ctrl);
   } else if (btn.dataset.key) {
-    const code = NAMED_FOR_BUTTON[btn.dataset.key];
-    if (code !== undefined) pressKeyCode(code);
+    const bytes = KEY_BYTES[btn.dataset.key];
+    if (bytes) sendSerial(bytes);
   }
   term.focus();
 }
@@ -1001,8 +829,8 @@ function startRepeat(btn) {
   stopRepeat();
   repeatDelay = window.setTimeout(() => {
     repeatTimer = window.setInterval(() => {
-      const code = NAMED_FOR_BUTTON[btn.dataset.key];
-      if (code !== undefined) pressKeyCode(code);
+      const bytes = KEY_BYTES[btn.dataset.key];
+      if (bytes) sendSerial(bytes);
     }, 90);
   }, 420);
 }
@@ -1051,14 +879,17 @@ function pageScreenText() {
   return s;
 }
 
-// Hermit's startup frame asks for a key with "/key", so the dialog types the
-// command, the key, and Enter. The delay between characters is not cosmetic:
-// the guest's keyboard controller raises IRQ 1 per scancode, and at v86's
-// interpreted speed a tight loop overruns the 8042 output buffer and drops
-// keys -- which for a secret would silently truncate it.
+// hermit's startup frame asks for a key at its own `key:` prompt, so the dialog
+// types the secret there and presses Enter.
+//
+// The delay is not cosmetic even on the serial path: the guest is running under
+// an interpreter, so its tty input buffer is filled faster than a 16550 with a
+// 16-byte FIFO can drain it if the whole secret is written at once, and a
+// silent truncation is the worst possible failure for a key. Sending in small
+// chunks with a pause keeps every byte.
 async function typeIntoGuest(text, perChar = 12) {
   for (const ch of text) {
-    sendChar(ch);
+    sendSerial(ch);
     await new Promise((r) => setTimeout(r, perChar));
   }
 }
@@ -1083,7 +914,7 @@ async function sendKeyToGuest(key) {
   const pickerUp = () => /^\s*Provider\s/m.test(pageScreenText());
 
   for (let i = 0; i < 12 && !atKeyPrompt(); i++) {
-    if (pickerUp()) pressKeyCode(27);       // Esc out of the picker
+    if (pickerUp()) sendSerial("\x1b");      // Esc out of the picker
     await new Promise((r) => setTimeout(r, 900));
   }
   if (!atKeyPrompt()) {
@@ -1095,7 +926,7 @@ async function sendKeyToGuest(key) {
 
   netWarn("正在输入密钥…");
   await typeIntoGuest(clean, 16);
-  pressKeyCode(13);
+  sendSerial("\r");
   keybtn.disabled = false;
   netWarn("密钥已送入");
 }

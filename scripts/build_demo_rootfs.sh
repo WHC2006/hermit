@@ -109,7 +109,7 @@ cp "$WORK/busybox" "$R/bin/busybox"
 for a in sh ls cat cp mv rm mkdir echo grep sed awk sleep mount umount \
          ps kill date head tail wc sort uniq find xargs chmod true false \
          printf test env id touch df du readlink dirname basename cut tr \
-         ifconfig; do
+         ifconfig stty; do
   ln -sf busybox "$R/bin/$a"
 done
 
@@ -164,22 +164,25 @@ mkdir -p "$R/etc"
 cp -a "$WORK/terminfo/." "$R/etc/terminfo/"
 
 # ---------------------------------------------------------------- init
-# init execs hermit directly: no login prompt, no agetty, no boot log to
+# init runs hermit straight away: no login prompt, no agetty, no boot log to
 # scroll through. The visitor's first frame is the TUI.
 cat > "$R/init" <<'INIT'
 #!/bin/sh
 # Mount the pseudo-filesystems the engine touches, then hand the console to
-# hermit. exec (not fork) so signals reach it and there is no extra process.
+# hermit. No init system: the whole boot is these mounts plus one program.
 mount -t proc     proc /proc     2>/dev/null
 mount -t sysfs    sysfs /sys     2>/dev/null
 mount -t devtmpfs dev  /dev      2>/dev/null
 export HOME=/root
 export XDG_CONFIG_HOME=/workspace/.config
 export PATH=/usr/bin:/bin:/opt/tcc/bin
-# The browser talks to this through xterm.js, which advertises xterm-256color;
-# the kernel console (a local qemu check) needs "linux". Honour what the
-# emulator passed in, and fall back to the console entry when there is none.
-export TERM="${TERM:-linux}"
+# hermit runs on the serial port (see the ttyS0 note below), so the terminfo
+# entry has to be a serial-capable terminal: xterm-256color, which is also
+# what xterm.js in the page advertises.
+export TERM="${TERM:-xterm-256color}"
+# hermit writes UTF-8 to its stdio; a UTF-8 locale is what makes wcwidth()
+# report CJK as two columns wide instead of -1.
+export LANG="${LANG:-C.UTF-8}" LC_ALL="${LC_ALL:-C.UTF-8}"
 export HERMIT_API_KEY="${HERMIT_API_KEY:-}"
 
 # --- networking -------------------------------------------------------------
@@ -213,8 +216,64 @@ if command -v ifconfig >/dev/null 2>&1; then
 fi
 
 cd /workspace || cd /
-clear 2>/dev/null
-exec /usr/bin/hermit
+
+# hermit's stdio is the serial port, not the VGA text console.
+#
+# This is what makes Chinese work in the terminal. A VGA text cell holds a
+# glyph *index* into a 256-entry console font, so a CJK codepoint has nowhere
+# to go and the kernel drops it -- typing CJK into the VGA console produced
+# nothing at all. ttyS0 is a byte stream with no glyph table, so hermit's own
+# UTF-8 reaches the page intact (verified: the bytes for a CJK run arrive
+# unchanged in v86's serial0-output-byte callback).
+#
+# It is also cheaper: ~3.4 KB and ~2 s to hermit's first frame, against
+# polling an 80x25 framebuffer every 120 ms, even though v86 crosses the JS
+# boundary per byte.
+# The kernel gives ttyS0 a default winsize of 80x24 and there is no getty to
+# set it. hermit reads it to lay out its panels, so state it explicitly rather
+# than relying on a default that differs between kernels. The page overrides it
+# a moment later with the size that actually fits the browser window.
+stty rows 24 cols 80 < /dev/ttyS0 2>/dev/null
+
+# Keep the TUI the size of the window.
+#
+# There is no pty in this image, so nothing turns a window resize into a
+# SIGWINCH -- that is normally the pty layer's job. The page therefore sends
+# "rows cols" lines on a second serial port (ttyS1) when its grid changes, and
+# this loop is the other half: set the console's winsize, then signal hermit so
+# ncurses re-reads it. `stty -F` and an explicit kill are the whole mechanism;
+# both are busybox applets already in this image.
+#
+# ttyS1 is not hermit's stdio, so none of this can be read as input by the TUI
+# or echoed into the middle of a frame.
+/usr/bin/hermit </dev/ttyS0 >/dev/ttyS0 2>&1 &
+hermit_pid=$!
+export hermit_pid
+(
+  exec 3</dev/ttyS1 || exit 0
+  # Echo has to go: with it on, the kernel bounces every size straight back to
+  # the page, which would read that as "applied" even when this loop had not
+  # run yet. The acknowledgement below is written by hand for that reason.
+  stty -F /dev/ttyS1 -echo 2>/dev/null
+  while read -r rows cols <&3; do
+    # Anything but two plain numbers is noise (the port is also where a stray
+    # byte from the page would land); ignore rather than stty it.
+    case "$rows$cols" in ''|*[!0-9]*) continue ;; esac
+    stty -F /dev/ttyS0 rows "$rows" cols "$cols" 2>/dev/null || continue
+    kill -WINCH "$hermit_pid" 2>/dev/null
+    # Acknowledge only what was applied. The page retries until it sees this:
+    # the UART's receive FIFO is a few bytes deep and nothing was draining it
+    # before this loop started, so the first size sent often arrives truncated.
+    echo "$rows $cols" >/dev/ttyS1 2>/dev/null
+  done
+) &
+resize_loop=$!
+
+# Hold init here for as long as hermit runs: if init returned, the kernel would
+# panic on "attempted to kill init", and the page would show a panic instead of
+# the TUI.
+wait "$hermit_pid"
+kill "$resize_loop" 2>/dev/null
 INIT
 chmod +x "$R/init"
 
