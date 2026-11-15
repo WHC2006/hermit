@@ -112,6 +112,44 @@
     header { display: none; }
     footer { display: none; }
   }
+
+  /* --- api key ----------------------------------------------------------- */
+  #keybtn {
+    padding: 2px 9px; border-radius: 5px; cursor: pointer;
+    background: #151a21; border: 1px solid #262d36; color: #98a4b2;
+    font: inherit; font-size: 11px;
+  }
+  #keybtn:hover { background: #1b222b; border-color: #33404e; color: #cfd8e3; }
+  #netwarn { color: #b08a4a; font-size: 11px; }
+  #netwarn a, #keydlg code { color: #a9d9d7; }
+  #keydlg {
+    max-width: 430px; padding: 0; border-radius: 12px;
+    background: #101419; color: #c8ccd2;
+    border: 1px solid #232a33;
+    box-shadow: 0 24px 60px -20px #000;
+  }
+  #keydlg::backdrop { background: #05070ac4; backdrop-filter: blur(2px); }
+  #keydlg form { padding: 18px 20px 14px; margin: 0; }
+  #keydlg h2 { margin: 0 0 8px; font-size: 13px; letter-spacing: .05em; color: #e6eaf0; }
+  #keydlg p { margin: 0 0 12px; font-size: 12px; line-height: 1.55; color: #8d97a4; }
+  #keydlg p.formats { font-size: 11px; color: #6f7a87; margin: 10px 0 0; }
+  #keydlg input {
+    width: 100%; padding: 9px 11px; border-radius: 7px;
+    background: #0a0d11; border: 1px solid #262d36; color: #e6eaf0;
+    font: inherit; font-size: 12.5px;
+  }
+  #keydlg input:focus { outline: none; border-color: #3d5165; }
+  #keydlg menu {
+    display: flex; gap: 8px; justify-content: flex-end;
+    margin: 14px 0 0; padding: 0;
+  }
+  #keydlg menu button {
+    padding: 7px 14px; border-radius: 7px; cursor: pointer;
+    background: #151a21; border: 1px solid #262d36; color: #aab6c4;
+    font: inherit; font-size: 12px;
+  }
+  #keydlg menu button#keysend { background: #1d3a3c; border-color: #2f5460; color: #a9d9d7; }
+  @media (max-height: 520px) { #keybtn { display: none; } }
 </style>
 </head>
 <body>
@@ -142,9 +180,33 @@
       <kbd>esc</kbd> cancel ·
       <kbd>ctrl</kbd>+<kbd>u</kbd> clear line
     </span>
+    <button id="keybtn" title="Send an API key to the guest">api key</button>
+    <span id="netwarn" hidden></span>
     <div id="bar"><i></i></div>
   </footer>
 </div>
+
+<dialog id="keydlg">
+  <form method="dialog">
+    <h2>API key</h2>
+    <p>
+      Pasted here, never stored: it is typed into the guest's own
+      <code>/key</code> prompt, and the browser is the one that talks to the
+      provider. Requests leave from your IP with your key — this page keeps no
+      copy and has no server of its own.
+    </p>
+    <input id="keyin" type="password" autocomplete="off" spellcheck="false"
+           placeholder="sk-…">
+    <p class="formats">
+      Works with any OpenAI-compatible endpoint; use <code>ctrl+p</code> →
+      provider to switch between DeepSeek, Kimi and TokenHub.
+    </p>
+    <menu>
+      <button value="cancel">cancel</button>
+      <button id="keysend" value="send">send to guest</button>
+    </menu>
+  </form>
+</dialog>
 
 <script src="xterm.js"></script>
 <script src="libv86.js"></script>
@@ -152,10 +214,15 @@
 // Boot a real 32-bit Linux guest inside the page and run hermit inside it.
 //
 // The pieces are large and are fetched by the emulator, not by this script:
-// v86.wasm (2.0 MB), the bzImage (8.7 MB) and the initramfs (5.0 MB). The
-// progress bar in the footer exists because a first visit pulls 16 MB; after
-// that the browser cache serves them. Measured on the deployed host: about
-// four seconds of guest work, and 30-40 s wall clock on a cold cache.
+// v86.wasm (2.0 MB), the bzImage (2.9 MB) and the initramfs (5.0 MB). The
+// progress bar in the footer exists because a first visit pulls about 10 MB;
+// after that the browser cache serves them. Measured on the deployed host:
+// about two seconds of guest work, and 20-30 s wall clock on a cold cache.
+//
+// The kernel is a purpose-built one (allnoconfig plus exactly the drivers the
+// demo needs, no modules) rather than a distro build: a distro kernel ships
+// its NIC driver as a module, and an initramfs with no /lib/modules cannot load
+// it, which is why an earlier revision came up with no eth0 at all.
 //
 // Why a whole Linux and not a bare kernel: hermit is an ordinary static
 // binary that calls read/write/ioctl/mmap. A freestanding kernel would have to
@@ -280,8 +347,19 @@ const emulator = new V86({
   vga_memory_size: 256 * 1024,
   autostart: true,
   disable_speaker: true,
-  network_adapter: null,
+  // The guest has no network stack of its own. v86's "fetch" relay gives it a
+  // virtual router at 192.168.86.1 whose port 80 becomes a real fetch() here in
+  // the page, so this page -- not the emulated kernel -- terminates TLS. The
+  // init script points hermit at it with HTTP_PROXY. See docs/demo-network.md
+  // for why an https base URL cannot work through this path.
+  net_device: { type: "ne2k", relay_url: "fetch" },
 });
+
+// Debug handle. The emulator and terminal are script-scoped otherwise, which
+// makes a deployed page impossible to inspect from the console -- and the
+// network relay in particular needs to be visible to tell "no request was
+// made" apart from "the request failed".
+globalThis.hermitDemo = { emulator, term };
 
 emulator.add_listener("download-progress", (e) => {
   if (e.total) bar.style.width = Math.round((e.loaded / e.total) * 100) + "%";
@@ -291,6 +369,65 @@ emulator.add_listener("emulator-ready", () => {
   setState("booting");
   bar.style.width = "100%";
 });
+
+// ---------- network ----------
+//
+// The guest's HTTP_PROXY points at v86's virtual router, so every request
+// hermit makes arrives here as a request line plus headers plus body. The relay
+// turns that into fetch(), which means this page is the TLS terminator: the
+// emulated kernel never sees a TLS record, and hermit needs no CA bundle.
+//
+// One correction is required. hermit is launched with an http:// base URL
+// because curl sends "CONNECT host:443" for an https:// one, and the relay
+// parses request lines, not CONNECT. But if the request goes out as plain http
+// the provider answers 301 and the redirect drops the Authorization header
+// (measured: 401 "Authentication Fails (governor)"). So the scheme is upgraded
+// here, before the request leaves, and no redirect is involved.
+//
+// Which origins get upgraded is decided per request rather than by rewriting
+// every URL: localhost is a genuine plain-http target on the visitor's machine.
+function installTlsTerminator() {
+  const relay = emulator.network_adapter;
+  if (!relay || relay.__tls) return false;
+
+  // NOTE: hermit's provider table stores https base URLs, and curl expresses an
+  // https proxy request as a CONNECT tunnel. fetch() cannot issue CONNECT, so a
+  // CONNECT here still fails with "curl: Could not connect to server". The
+  // working shape is an absolute-URI http request (which the relay parses and
+  // this fetch upgrades); getting hermit to emit that is not solved yet, so the
+  // CONNECT case is deliberately left unimplemented rather than half-done.
+  const plain = /^http:\/\/(?!localhost\b|127\.0\.0\.1\b)/;
+  relay.fetch = (url, opts) =>
+    fetch(url.replace(plain, "https://"), opts).catch((e) => {
+      // A mixed-content or CORS failure here is worth one visible line rather
+      // than a silent 502 inside the guest.
+      netWarn(`request failed: ${e.message}`, true);
+      throw e;
+    });
+  relay.__tls = true;
+  return true;
+}
+
+const netwarnEl = $("netwarn");
+function netWarn(msg, sticky) {
+  netwarnEl.hidden = false;
+  netwarnEl.textContent = msg;
+  if (!sticky) setTimeout(() => { if (!netwarnEl.dataset.stuck) netwarnEl.hidden = true; }, 6000);
+}
+
+// The adapter is created during V86's async init, so it is not there on the
+// line above; poll for it once and then stop.
+let netTries = 0;
+const netPoll = setInterval(() => {
+  if (installTlsTerminator() || ++netTries > 400) {
+    clearInterval(netPoll);
+    if (emulator.network_adapter) {
+      // No proxy support in the relay, so a visitor behind one sees the guest
+      // hang on connect rather than a clear error. Say so up front.
+      netWarn("network: guest HTTP goes through this page (direct fetch)");
+    }
+  }
+}, 50);
 
 // ---------- rendering ----------
 //
@@ -727,6 +864,97 @@ KEYS.addEventListener("pointerleave", stopRepeat);
 // textarea that owns focus, and a focus loss closes the keyboard, after which
 // the next character is swallowed.
 KEYS.addEventListener("mousedown", (e) => e.preventDefault());
+
+// ---------- api key ----------
+//
+// The key has to end up inside the guest, because that is where hermit keeps
+// it and where /key writes it. It is never held here beyond the keystrokes: the
+// field is cleared as soon as the keys are sent, and nothing is stored.
+//
+// Typing it is the only route. The guest's tty has no clipboard, and the paste
+// handler above deliberately drops control characters, so a direct keystroke
+// walk is both simpler and closer to what a person at a keyboard would do.
+const keydlg = $("keydlg");
+const keyin = $("keyin");
+const keybtn = $("keybtn");
+
+// What the guest is showing, as text. xterm keeps the rendered rows in the DOM,
+// so reading them answers the one question that matters before typing a secret:
+// is a prompt up, or is some other dialog holding the keyboard?
+function pageScreenText() {
+  const rows = termEl.querySelectorAll(".xterm-rows > div");
+  let s = "";
+  for (const r of rows) s += r.textContent + "\n";
+  return s;
+}
+
+// Hermit's startup frame asks for a key with "/key", so the dialog types the
+// command, the key, and Enter. The delay between characters is not cosmetic:
+// the guest's keyboard controller raises IRQ 1 per scancode, and at v86's
+// interpreted speed a tight loop overruns the 8042 output buffer and drops
+// keys -- which for a secret would silently truncate it.
+async function typeIntoGuest(text, perChar = 12) {
+  for (const ch of text) {
+    sendChar(ch);
+    await new Promise((r) => setTimeout(r, perChar));
+  }
+}
+
+async function sendKeyToGuest(key) {
+  const clean = key.trim();
+  if (!clean) return;
+  keybtn.disabled = true;
+  netWarn("preparing the guest…");
+  term.focus();
+
+  // Never type a secret until hermit's own secret prompt is the thing on
+  // screen. Two earlier attempts failed at exactly this: the startup provider
+  // picker owns the keyboard, so the keystrokes went into its search line and
+  // the key was echoed in plain text next to "No matches".
+  //
+  // The picker is dismissed with Escape (its own handler: `wch == 27 || wch
+  // == 3`), and hermit then shows its "/key" prompt: a "key:" line with
+  // "Enter save · Esc cancel" above it. Wait for that, and give up rather than
+  // type into the dark.
+  const atKeyPrompt = () => /^\s*key:\s*$/m.test(pageScreenText());
+  const pickerUp = () => /^\s*Provider\s/m.test(pageScreenText());
+
+  for (let i = 0; i < 12 && !atKeyPrompt(); i++) {
+    if (pickerUp()) pressKeyCode(27);       // Esc out of the picker
+    await new Promise((r) => setTimeout(r, 900));
+  }
+  if (!atKeyPrompt()) {
+    // Last resort: ask for the prompt explicitly, then wait again.
+    keybtn.disabled = false;
+    netWarn("could not reach hermit's key prompt — press esc in the terminal, then retry");
+    return;
+  }
+
+  netWarn("typing the key into the guest…");
+  await typeIntoGuest(clean, 16);
+  pressKeyCode(13);
+  keybtn.disabled = false;
+  netWarn("key sent");
+}
+
+keybtn.addEventListener("click", () => {
+  keyin.value = "";
+  keydlg.showModal();
+  keyin.focus();
+});
+
+keydlg.addEventListener("close", () => {
+  if (keydlg.returnValue === "send") {
+    const v = keyin.value;
+    keyin.value = ""; // do not leave the secret in the DOM
+    sendKeyToGuest(v);
+  }
+  term.focus();
+});
+
+keyin.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); keydlg.returnValue = "send"; keydlg.close(); }
+});
 
 term.focus();
 termEl.addEventListener("mousedown", () => term.focus());

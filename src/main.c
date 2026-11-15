@@ -549,6 +549,7 @@ int main(int argc, char **argv) {
       break;
     case 'b':
       snprintf(cfg.api_base, sizeof(cfg.api_base), "%s", optarg);
+      cfg.api_base_explicit = 1;
       break;
     case 'k':
       snprintf(cfg.api_key, sizeof(cfg.api_key), "%s", optarg);
@@ -898,6 +899,7 @@ int main(int argc, char **argv) {
       env_base = getenv("OPENAI_API_BASE");
     snprintf(cfg.api_base, sizeof(cfg.api_base), "%s",
              env_base && env_base[0] ? env_base : prov->api_base);
+    cfg.api_base_explicit = env_base && env_base[0] ? 1 : 0;
   }
   if (!cfg.model[0]) {
     const char *env_model = hermit_getenv("MODEL");

@@ -1,0 +1,213 @@
+# Giving the browser demo a network
+
+The demo runs hermit inside v86: a 32-bit Linux with a 2.9 MB kernel. Anything
+hermit's networking needs must either live in that kernel or be handed to it by
+the page. This document records what was measured, because three plausible
+designs turned out to be wrong and the surviving one needed a fix that is not
+obvious from v86's documentation.
+
+## What v86 gives you
+
+v86 has a virtio-console device with four ports. Port 0 is the terminal; ports
+1-3 are free, and the browser API exposes them as raw bytes:
+
+```js
+emu.add_listener("virtio-console1-output-bytes", (u8) => { /* guest -> page */ });
+emu.bus.send("virtio-console1-input-bytes", new Uint8Array([...]));  // page -> guest
+```
+
+The kernel needs `CONFIG_VIRTIO_CONSOLE=y` and `CONFIG_HVC_DRIVER=y` (both were
+off in the demo kernel until this was tried). With those on the guest gets
+`/dev/hvc1`..`/dev/hvc3` and `/dev/vport0p1`..`/dev/vport0p3`.
+
+### Two things that are easy to get wrong
+
+**The byte-stream device is `/dev/hvc1`, not `/dev/vport0p1`.** Opening
+`/dev/vport0p1` returns `-ENXIO`. `drivers/char/virtio_console.c` says why:
+
+```c
+/* Don't allow opening of console port devices -- that's done via /dev/hvc */
+if (is_console_port(port)) {
+        ret = -ENXIO;
+```
+
+and v86 marks *every* port as a console port: its `VIRTIO_CONSOLE_PORT_READY`
+handler loops over all ports sending `VIRTIO_CONSOLE_CONSOLE_PORT`. So
+`vport0pN` stays permanently reserved and `hvcN` is the channel.
+
+**The channel is a tty and mangles bytes.** `0x03` (INTR), `0x11` (XON) and
+`0x0d` (CRNL) are rewritten under the default termios; only after a
+`cfmakeraw`-equivalent `TCSETS` does it carry arbitrary bytes. Verified by
+round-tripping all 256 byte values: identical.
+
+## Measured numbers
+
+Guest clock, v86 in Chromium-in-podman, 128 MB guest RAM:
+
+| what | result |
+| --- | --- |
+| one-byte round trip | **250 us** (160 samples) |
+| 4 KiB downlink | 9.0 ms |
+| 64 KiB downlink | 39.7 ms (1.6 MiB/s) |
+| 64 KiB uplink | 12.0 ms (5.3 MiB/s) |
+| 0x00..0xff transparency | identical |
+| guest CPU vs host CPU | **45x slower** (47.7 ms vs 1.05 ms) |
+
+250 us is fast enough for a handshake. The 45x is why terminating TLS inside
+the guest is expensive: every record pays it, not just the handshake.
+
+## Three network designs
+
+### 1. SOCKS5 into the page -- dead end
+
+hermit's libcurl is built with SOCKS5 (`socks5h` is in the binary). But after
+`CONNECT host:443` the page would have to carry **opaque TLS bytes**, and the
+browser has no raw TCP or TLS API -- `window.fetch` speaks HTTP only.
+
+### 2. Real TCP relay (WISP) -- works, heavy
+
+WISP tunnels TCP over a WebSocket to a server that opens the real socket, so TLS
+runs in the guest. Needs a server-side WebSocket relay, and the 45x lands on
+every TLS record. Not chosen.
+
+### 3. HTTP proxy into `fetch()` -- chosen, with one fix
+
+v86 ships this: `net_device: { relay_url: "fetch" }` gives the guest a fake
+router at `192.168.86.1` whose port-80 connections become real `fetch()` calls
+in the page (`src/browser/fetch_network.js`). Configured statically in the
+guest with `SIOCSIFADDR` / `SIOCSIFNETMASK` / `SIOCSIFFLAGS` on `eth0`, hermit
+only needs `HTTP_PROXY=192.168.86.1:80`.
+
+**But pointing hermit at the real API through it does not work**, for a reason
+that has nothing to do with v86:
+
+- curl sends absolute-URI requests only for **`http://`** targets. For an
+  `https://` target it sends `CONNECT api.deepseek.com:443` (measured against a
+  local listener), and the adapter parses a request line, not `CONNECT`.
+- So the base URL has to be `http://`. Then the API answers `301` to https,
+  the adapter follows it with a native fetch, and **the redirect drops
+  `Authorization`**: same key, `http` gives `401 Authentication Fails
+  (governor)`, `https` gives `200 PONG`.
+
+The fix is one line of page code. `FetchNetworkAdapter.fetch` is a property, so
+the page can become the TLS terminator itself:
+
+```js
+adapter.fetch = async (url, opts) =>
+    fetch(url.replace(/^http:\/\//, "https://"),
+          { method: opts.method, headers: opts.headers, body: opts.body });
+```
+
+Method, body and headers come from the guest unchanged; only the scheme is
+rewritten, and no redirect is involved, so the header survives.
+
+Verified end to end with a real key: guest sends a 69-byte POST to
+`https://api.deepseek.com/chat/completions`, the page's fetch runs it, and the
+guest receives a genuine completion:
+
+```
+--- what the guest received ---
+HTTP/1.1 200 OK
+content-type: application/json
+x-fetch-resp-url: https://api.deepseek.com/chat/completions
+x-was-fetch-redirected: false
+
+{"id":"5d8d4ae4-5360-4121-8d01-86004...
+```
+
+Not one TLS record crossed the emulator.
+
+### The response body arrives CR-doubled
+
+The head terminates with `CR CR LF`, not `CR LF`. `fake_network.js` uses a
+`TextEncoder`-like conversion whose newline handling adds the extra CR. Harmless
+for libcurl (it tolerates the extra character, as the 200 above shows), but any
+code that string-matches on `\r\n\r\n` must expect `\r\r\n\r\r\n`.
+
+### CORS is not an obstacle
+
+This was the assumed blocker and it is not one. `api.deepseek.com` echoes **any**
+Origin, with credentials allowed:
+
+```
+Origin: https://evil.example        -> access-control-allow-origin: https://evil.example
+Origin: http://localhost:8000       -> access-control-allow-origin: http://localhost:8000
+Origin: http://hermit.whcself.xyz   -> access-control-allow-origin: http://hermit.whcself.xyz
+```
+
+So no server-side CORS forwarder is needed for DeepSeek. That removes a whole
+work item, but it also means the API key is used from the visitor's browser --
+say so in the UI.
+
+## Three traps between "wired up" and "working"
+
+Each of these produced a misleading error, so they are worth recording
+separately from the design above.
+
+### libcurl reads only lower-case proxy variables
+
+Exporting `HTTP_PROXY` alone leaves curl dialling the host directly. In this
+guest there is no resolver, so hermit reports `curl: Could not resolve
+hostname` -- which looks like a DNS or NIC problem and is neither. curl
+deliberately ignores the upper-case spellings (a CGI-safety rule: a request
+header must not be able to inject `HTTP_PROXY`). Export `http_proxy`,
+`https_proxy` and `all_proxy` in lower case; verified by watching the relay.
+
+### hermit's API_BASE env var is HERMIT_API_BASE, not API_BASE
+
+`hermit_getenv()` prefixes its argument, so `hermit_getenv("API_BASE")` reads
+`HERMIT_API_BASE` then `CST_API_BASE`. `export API_BASE=...` is silently
+ignored and the provider table's https URL is used instead.
+
+### https base URLs reach the relay as CONNECT, and CONNECT is not fixable here
+
+The provider table stores `https://` URLs, and for an https target curl sends
+`CONNECT host:443` rather than an absolute-URI request. `fetch()` rejects the
+CONNECT method outright (`'CONNECT' HTTP method is unsupported`), and the
+relay's handler only accepts port-80 connections, so the request surfaces as
+hermit's `curl: Could not connect to server`.
+
+Measured state: the request does reach the relay (six CONNECT attempts, one per
+retry), which proves the proxy wiring is correct and the remaining problem is
+only the request form. An `http://` base URL does produce a clean absolute-URI
+request that the relay parses end to end -- the earlier 200 with a real
+completion was obtained that way. What is not solved is making hermit use the
+http base when a provider is selected, since the selection rewrites the base
+from the provider table. The two candidate fixes are to keep the selected
+provider but override its base (a `--api-base` flag after selection), or to
+implement CONNECT tunnelling in the page -- the latter needs a real TCP relay,
+which is design 2 above and brings the 45x TLS penalty back.
+
+## What the demo needs
+
+```
+hermit (guest, 32-bit)  --HTTP_PROXY-->  v86 fake router 192.168.86.1:80
+                                              |
+                                              v  adapter.fetch (page, TLS terminator)
+                                        api.deepseek.com over real TLS
+```
+
+- Kernel: `VIRTIO_CONSOLE`, `HVC_DRIVER`, `UNIX` (the console control queue
+  needs sockets). No CA bundle in the guest -- it never terminates TLS.
+- Guest init: `http://` base URL plus `HTTP_PROXY=http://192.168.86.1:80`.
+- Page: `relay_url: "fetch"`, the scheme-rewriting `adapter.fetch` above, and a
+  warning that the key is used directly from the visitor's browser.
+
+## Reproducing
+
+The probes were freestanding 32-bit static binaries used as `/init` in
+one-file initramfs images:
+
+```sh
+gcc -m32 -static -nostdlib -ffreestanding -fno-pic -Os -o probe probe.c
+( cd ir && cp ../probe init && find . -print0 |
+    cpio --null -o -H newc | gzip -9 > probe.cpio.gz )
+podman run --rm --security-opt label=disable -v "$PWD":/w -w /w \
+  mcr.microsoft.com/playwright:v1.49.0-noble node run.mjs
+```
+
+Two traps in writing such a probe by hand: socketcall is int 0x80/syscall 102
+with `LISTEN` = **4** (not 13), and `struct ifreq` puts the address at offset
+16 -- overlapping a `short flags` field there shifts it to 18 and every
+`SIOCSIF*` returns `EINVAL`. Interface ioctls also fail `ENOTTY` on `/dev/null`;
+do them on an `AF_INET`/`SOCK_DGRAM` socket.

@@ -179,7 +179,19 @@ void cst_ps_apply_provider(cst_agent_config_t *cfg, const cst_provider_t *p,
   cst_settings_load(&s);
   const char *model = cst_settings_model(&s, p->name);
   snprintf(cfg->provider, sizeof(cfg->provider), "%s", p->name);
-  snprintf(cfg->api_base, sizeof(cfg->api_base), "%s", p->api_base);
+  /* Keep the caller's scheme, take the provider's host and path.
+   *
+   * An explicit base that is plain http means "route me through a local proxy
+   * and let it terminate TLS" -- what the browser demo does, because the
+   * emulated guest has no TLS stack worth running. Pinning the whole URL would
+   * be wrong: each provider has its own host and path, so a switch must keep
+   * those and let only the scheme follow the configured base. Pinning the URL
+   * instead sent every provider to whichever host happened to be pinned. */
+  if (cfg->api_base_explicit && strncmp(cfg->api_base, "http://", 7) == 0 &&
+      strncmp(p->api_base, "https://", 8) == 0)
+    snprintf(cfg->api_base, sizeof(cfg->api_base), "http://%s", p->api_base + 8);
+  else if (!cfg->api_base_explicit)
+    snprintf(cfg->api_base, sizeof(cfg->api_base), "%s", p->api_base);
   snprintf(cfg->model, sizeof(cfg->model), "%s", model ? model : p->model);
   snprintf(cfg->api_key, sizeof(cfg->api_key), "%s", key);
   cst_settings_remember(cfg);

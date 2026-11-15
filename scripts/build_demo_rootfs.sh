@@ -108,7 +108,8 @@ cp /bin/busybox /out/busybox
 cp "$WORK/busybox" "$R/bin/busybox"
 for a in sh ls cat cp mv rm mkdir echo grep sed awk sleep mount umount \
          ps kill date head tail wc sort uniq find xargs chmod true false \
-         printf test env id touch df du readlink dirname basename cut tr; do
+         printf test env id touch df du readlink dirname basename cut tr \
+         ifconfig; do
   ln -sf busybox "$R/bin/$a"
 done
 
@@ -180,6 +181,37 @@ export PATH=/usr/bin:/bin:/opt/tcc/bin
 # emulator passed in, and fall back to the console entry when there is none.
 export TERM="${TERM:-linux}"
 export HERMIT_API_KEY="${HERMIT_API_KEY:-}"
+
+# --- networking -------------------------------------------------------------
+# The guest has no real NIC stack. v86's "fetch" relay presents a virtual
+# router at 192.168.86.1 whose port 80 turns into a real fetch() in the page,
+# so the browser is the TLS terminator and the guest only ever speaks plain
+# HTTP to it. Two consequences, both measured (docs/demo-network.md):
+#
+#   * the base URL must be http:// -- curl sends CONNECT for an https://
+#     target, which the relay cannot parse;
+#   * the page must upgrade the scheme itself, because letting the API answer
+#     the http->https redirect drops the Authorization header (401).
+#
+# Without that upgrade the requests still leave the guest, they just come back
+# 401, so this is safe to leave on even when the page does not implement it.
+export HERMIT_API_BASE="http://api.deepseek.com/v1"
+# Lower-case on purpose. libcurl ignores the upper-case HTTP_PROXY spellings --
+# a deliberate CGI-safety rule, since a request header can inject env vars --
+# so exporting only HTTP_PROXY leaves curl dialling the host directly, which in
+# this guest means "curl: Could not resolve hostname". Measured, not assumed.
+export http_proxy="http://192.168.86.1:80"
+export https_proxy="$http_proxy"
+export all_proxy="$http_proxy"
+export no_proxy="${no_proxy:-127.0.0.1,localhost}"
+
+# Configure the virtual NIC before hermit starts: no DHCP client in this
+# initramfs, and the relay's addresses are fixed. busybox ip is absent from the
+# minimal image, so this is the raw ioctl path ifconfig would take.
+if command -v ifconfig >/dev/null 2>&1; then
+  ifconfig eth0 192.168.86.100 netmask 255.255.255.0 up 2>/dev/null
+fi
+
 cd /workspace || cd /
 clear 2>/dev/null
 exec /usr/bin/hermit
