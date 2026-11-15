@@ -507,7 +507,9 @@ function dlRender(e) {
   const pct = Math.min(100, Math.round(((k - 1 + frac) / n) * 100));
   bar.style.width = pct + "%";
   const kb = e.total ? ` · ${Math.round((e.loaded || 0) / 1024)}/${Math.round(e.total / 1024)} KB` : "";
-  bootMsg.innerHTML = `获取<em>${which}</em> · ${k}/${n} · ${pct}%${kb}`;
+  // Space after the verb: mixing a CJK glyph straight into "Linux" reads as one
+  // token. Chinese typography wants a gap at the script boundary.
+  bootMsg.innerHTML = `获取 <em>${which}</em> · ${k}/${n} · ${pct}%${kb}`;
 }
 
 emulator.add_listener("download-progress", dlRender);
