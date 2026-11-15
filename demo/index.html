@@ -37,14 +37,32 @@
     box-shadow: 0 0 6px #4a7fb5;
   }
   #status[data-state=running] i { background: #57b87a; box-shadow: 0 0 6px #57b87a; }
+  #status[data-state=error] i { background: #c9614f; box-shadow: 0 0 6px #c9614f; }
   #status b { color: #b7c4d2; font-weight: 500; }
   #screen {
     flex: 1; min-height: 0; display: flex;
+    position: relative;
     border-radius: 10px; overflow: hidden;
     background: var(--panel);
     box-shadow: 0 0 0 1px var(--line), 0 24px 60px -24px #000, 0 2px 0 #ffffff06 inset;
     padding: 10px;
   }
+  /* A cold visit spends ~20 s on the wire before the guest draws anything, and
+     an empty panel with a blinking cursor reads as a broken page. This says
+     what is happening instead, and hides itself on the first real frame. */
+  #boot {
+    position: absolute; inset: 0; z-index: 2;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 12px; padding: 20px; text-align: center;
+    background: var(--panel); pointer-events: none;
+  }
+  #boot[hidden] { display: none; }
+  #boot b {
+    font-size: 13px; letter-spacing: .16em; text-transform: uppercase;
+    color: #a9d9d7; font-weight: 500;
+  }
+  #boot span { font-size: 12px; color: #7d8794; }
+  #boot em { font-style: normal; color: #b7c4d2; }
   #term { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; }
   #term .xterm .xterm-viewport { background: transparent !important; }
   /* Portrait phones: the 80-column grid is wider than the box, so the box
@@ -160,7 +178,7 @@
       <i></i><b id="state">starting</b><span id="detail"></span>
     </div>
   </header>
-  <div id="screen"><div id="term"></div></div>
+  <div id="screen"><div id="boot"><b>booting linux</b><span id="bootmsg">fetching machine image…</span></div><div id="term"></div></div>
   <div id="keys">
     <button data-key="Escape" class="accent">esc</button>
     <button data-key="Tab">tab</button>
@@ -332,7 +350,7 @@ function applyFit(fs, scrolls) {
 new ResizeObserver(fitFont).observe(termEl);
 fitFont();
 
-const emulator = new V86({
+const VM_CONFIG = {
   wasm_path: "v86.wasm",
   bios: { url: "seabios.bin" },
   vga_bios: { url: "vgabios.bin" },
@@ -353,7 +371,8 @@ const emulator = new V86({
   // init script points hermit at it with HTTP_PROXY. See docs/demo-network.md
   // for why an https base URL cannot work through this path.
   net_device: { type: "ne2k", relay_url: "fetch" },
-});
+};
+const emulator = new V86(VM_CONFIG);
 
 // Debug handle. The emulator and terminal are script-scoped otherwise, which
 // makes a deployed page impossible to inspect from the console -- and the
@@ -361,13 +380,65 @@ const emulator = new V86({
 // made" apart from "the request failed".
 globalThis.hermitDemo = { emulator, term };
 
-emulator.add_listener("download-progress", (e) => {
-  if (e.total) bar.style.width = Math.round((e.loaded / e.total) * 100) + "%";
+// v86 loads its files one at a time (libv86.js: `p(q+1)` chains the next
+// download from the previous onload), and each reports its own 0-100%.
+// Driving the bar from e.loaded/e.total therefore made it jump backwards at
+// every file boundary (measured: 95% then 47%), which reads as a stall.
+//
+// A byte-weighted bar cannot fix that: a file's size is only known once it
+// starts, so the denominator keeps growing under the bar. Stage the bar
+// instead -- one equal slice per image this page hands the emulator -- and keep
+// the byte counts in the label, where they can grow without moving the bar
+// backwards. The stage list is read back off VM_CONFIG rather than repeated, so
+// adding an image cannot leave the bar lying about how many there are.
+const bootEl = $("boot"), bootMsg = $("bootmsg");
+const IMAGE_LABEL = {
+  wasm_path: "webassembly core",
+  bios: "firmware",
+  vga_bios: "firmware",
+  bzimage: "linux kernel",
+  initrd: "hermit image",
+};
+const STAGES = [];
+for (const [key, label] of Object.entries(IMAGE_LABEL)) {
+  const v = VM_CONFIG[key];
+  const url = typeof v === "string" ? v : v && v.url;
+  if (url) STAGES.push({ name: url.split("/").pop(), label });
+}
+
+function dlRender(e) {
+  const name = (e.file_name || "").split("/").pop();
+  const stage = STAGES.findIndex((s) => s.name === name);
+  // Fraction of this file, and the "k of n" counter that matches the bar.
+  const frac = e.total ? Math.min(1, (e.loaded || 0) / e.total) : 0;
+  let k, n, which;
+  if (stage >= 0) {
+    k = stage + 1;
+    n = STAGES.length;
+    which = STAGES[stage].label;
+  } else {
+    k = Math.max(1, Math.min((e.file_index || 0) + 1, e.file_count || 1));
+    n = e.file_count || 1;
+    which = name || "image";
+  }
+  const pct = Math.min(100, Math.round(((k - 1 + frac) / n) * 100));
+  bar.style.width = pct + "%";
+  const kb = e.total ? ` · ${Math.round((e.loaded || 0) / 1024)}/${Math.round(e.total / 1024)} KB` : "";
+  bootMsg.innerHTML = `fetching <em>${which}</em> · ${k}/${n} · ${pct}%${kb}`;
+}
+
+emulator.add_listener("download-progress", dlRender);
+
+emulator.add_listener("download-error", (e) => {
+  const f = (e.file_name || "image").split("/").pop();
+  bootMsg.textContent = `${f}: download failed — reload to retry`;
+  setState("error", "download failed");
 });
 
 emulator.add_listener("emulator-ready", () => {
-  setState("booting");
+  setState("booting", "starting kernel…");
   bar.style.width = "100%";
+  bootMsg.textContent = "starting kernel…";
 });
 
 // ---------- network ----------
@@ -641,6 +712,8 @@ function paint() {
     // glyphs behind before the per-row diff takes over.
     out = "\x1b[2J" + out;
     haveFrame = true;
+    // The guest is drawing: the loading panel has done its job.
+    bootEl.hidden = true;
   }
   // Park xterm's cursor where the guest's cursor is, so the input line blinks
   // in the right place instead of wherever the last write ended.
