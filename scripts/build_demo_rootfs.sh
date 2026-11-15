@@ -199,6 +199,15 @@ export HERMIT_API_KEY="${HERMIT_API_KEY:-}"
 # Without that upgrade the requests still leave the guest, they just come back
 # 401, so this is safe to leave on even when the page does not implement it.
 export HERMIT_API_BASE="http://api.deepseek.com/v1"
+# The provider has to be pinned alongside the base URL, because the two have to
+# name the same service. HERMIT_API_BASE overrides only the *URL*: with no
+# provider set, hermit falls back to the first entry in its registry (minimax)
+# and then sends that model name to the endpoint named above -- measured as
+# `llm: http 400: The supported API model names are deepseek-flash, ...`.
+# A key typed at the minimax prompt fails the same way, which reads as "the
+# key is wrong" rather than "the demo sent it to the wrong host".
+export HERMIT_PROVIDER="deepseek"
+export HERMIT_MODEL="deepseek-flash"
 # Lower-case on purpose. libcurl ignores the upper-case HTTP_PROXY spellings --
 # a deliberate CGI-safety rule, since a request header can inject env vars --
 # so exporting only HTTP_PROXY leaves curl dialling the host directly, which in
