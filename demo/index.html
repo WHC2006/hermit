@@ -356,8 +356,16 @@ const MIN_ROWS = 10, MAX_ROWS = 80;
 // Target grid at which the font is left alone. A bigger window then buys a
 // bigger font rather than 300 columns of 11px type; a smaller one shrinks the
 // grid first and only then the font.
-const COLS_TARGET = 120, ROWS_TARGET = 32;
-const MIN_FONT = 11, MAX_FONT = 26;
+//
+// These numbers decide how *dense* the terminal feels. The old 120x32 target
+// made fitGrid() inflate the font to ~23 px on a 1920x1080 panel so that 120
+// columns filled the width -- huge type, few columns, and a TUI that looked
+// nothing like a real Linux terminal (where ~14 px gives 150-190 columns).
+// A larger target keeps the font in a terminal-like 11-20 px range and lets
+// the column count grow with the window instead. Phone widths still clamp to
+// MIN_FONT, so touch sizing is unchanged.
+const COLS_TARGET = 140, ROWS_TARGET = 38;
+const MIN_FONT = 11, MAX_FONT = 20;
 // Must match --mono in the stylesheet, and the names must match the @font-face
 // above or xterm silently falls back to the system monospace and the grid
 // stops lining up with the UI around it.
@@ -826,7 +834,31 @@ function translatePalette(text) {
     }
     if (paletteState.mode === "esc") {
       if (ch === "]") { paletteState.mode = "osc"; paletteState.buf = ""; }
+      else if (ch === "[") { paletteState.mode = "csi"; paletteState.buf = ""; }
       else { out += "\x1b" + ch; paletteState.mode = "text"; }
+      continue;
+    }
+    // CSI: watch DEC private modes (CSI ? Pm h/l). The guest asks the terminal
+    // to enable mouse reporting here; xterm.js would normally consume these on
+    // its own parser, but our guest output is replayed through term.write()
+    // and xterm does NOT forward them to its mouse service. We track them
+    // ourselves so pointer/wheel events can be encoded back to the guest.
+    if (paletteState.mode === "csi") {
+      paletteState.buf += ch;
+      if (/[a-zA-Z@`~]/.test(ch)) {
+        const body = paletteState.buf.slice(0, -1), final = ch;
+        if (body.startsWith("?") && (final === "h" || final === "l")) {
+          const on = final === "h";
+          for (const num of body.slice(1).split(";").map(Number)) {
+            applyDecPrivate(num, on);
+          }
+        }
+        out += "\x1b[" + paletteState.buf;
+        paletteState.mode = "text";
+      } else if (paletteState.buf.length > 32) {
+        out += "\x1b[" + paletteState.buf;
+        paletteState.mode = "text";
+      }
       continue;
     }
     // OSC: collect until BEL or ST. P is the Linux-console palette write.
@@ -875,6 +907,10 @@ emulator.add_listener("serial0-output-byte", (byte) => {
     // the loading panel has done its job.
     bootEl.hidden = true;
     if (phase === "booting") setPhase("running", "运行中", "hermit 1.1.1");
+    // ncurses enables mouse reporting (DECSET 1000/1002, no SGR 1006) as it
+    // starts. Enable our encoder from the first frame on rather than hoping to
+    // catch those escapes; the guest's own mode writes can still refine it.
+    applyDecPrivate(1002, true);
   }
   term.write(translatePalette(text));
 });
@@ -935,6 +971,134 @@ term.attachCustomKeyEventHandler((e) => {
 // into the bytes a terminal sends, including escape sequences, control
 // characters and UTF-8 for anything a keyboard can type.
 term.onData((data) => sendSerial(data));
+
+
+// ---------- mouse ----------
+//
+// hermit's ncurses TUI enables mouse reporting with DECSET 1000 (mousemask)
+// and DECSET 1002 (apply_mouse). It never sends 1006/SGR -- measured from the
+// guest's serial output: ?7h ?25h ?2004h ?1000h ?1002h, no ?1006h. In a
+// normal terminal the emulator consumes those escapes and encodes
+// clicks/wheels into CSI sequences on the same tty. Here the guest's stdout is
+// replayed into xterm.js with term.write(), and xterm's *parser* is fed by its
+// own buffer -- not by the terminal's mouse service -- so those enables never
+// reach the code that decides whether a click should emit bytes. Measured in
+// a browser: clicking and wheeling produced ZERO bytes on onData.
+//
+// So the page becomes the encoder: applyDecPrivate() (above) tracks the modes
+// in the guest's output, and the listeners below turn DOM pointer/wheel events
+// into exactly the sequences xterm.js's CoreMouseService would produce, sent
+// straight down ttyS0. This is what makes click-to-pick, drag-select and the
+// wheel scroll the transcript work, like a Linux console.
+//
+// The wire format is the classic 3-byte X10 `ESC [ M <b> <x> <y>` form with
+// 1-based coordinates: xterm.js increments its 0-based cells before encoding,
+// and ncurses subtracts 33 from each coordinate byte to get curses' 0-based
+// cells. We default to DRAG (1002) on the first serial frame because v86
+// delivers those escapes byte-at-a-time and the first frame can be split
+// across decode calls; applyDecPrivate() can still refine the protocol/encoding
+// if the guest emits a different set of modes.
+const mouse = { protocol: "NONE", encoding: "DEFAULT" };
+function applyDecPrivate(num, on) {
+  // Protocol: pick the most capable enabled one. 1003 (any) > 1002 (drag) >
+  // 1000 (VT200) > 9 (X10). SGR 1006 is tracked separately as an encoding;
+  // this guest emits 1000/1002 and no 1006.
+  if (num === 9 || num === 1000 || num === 1002 || num === 1003) {
+    mouse.on = mouse.on || {};
+    mouse.on[num] = on;
+    mouse.protocol = mouse.on[1003] ? "ANY" : mouse.on[1002] ? "DRAG"
+                   : mouse.on[1000] ? "VT200" : mouse.on[9] ? "X10" : "NONE";
+  } else if (num === 1006 || num === 1016) {
+    mouse.sgr = on && num === 1006;
+    mouse.encoding = mouse.sgr ? "SGR" : "DEFAULT";
+  }
+}
+mouse.on = {};
+mouse.sgr = false;
+
+// Return 1-based cell coordinates for the wire. xterm.js's
+// _positionFromMouseEvent produces 0-based cells, but CoreMouseService then
+// increments them before DEFAULT/SGR encoding; ncurses subtracts 1 again.
+// Match that here by measuring the rendered .xterm-screen and clamping to
+// the grid.
+function mouseCell(e) {
+  const screen = termEl.querySelector(".xterm-screen");
+  if (!screen) return null;
+  const r = screen.getBoundingClientRect();
+  const cw = r.width / term.cols, ch = r.height / term.rows;
+  // Wire coordinates are 1-based. Clamp to the last cell so a click just
+  // outside the grid still lands inside it.
+  const col = Math.max(1, Math.min(term.cols, Math.floor((e.clientX - r.left) / cw) + 1));
+  const row = Math.max(1, Math.min(term.rows, Math.floor((e.clientY - r.top) / ch) + 1));
+  return [col, row];
+}
+
+// Button/bit encoding identical to xterm.js CoreMouseService (the `c()`
+// helper): low 2 bits = button, +64 for wheel, +32 for motion, modifiers.
+function mouseCode(button, action, e) {
+  let i = (e.ctrlKey ? 16 : 0) | (e.shiftKey ? 4 : 0) | (e.altKey ? 8 : 0);
+  if (button === 4 || button === 5) {           // wheel up / down
+    i |= 64;
+    i |= button === 4 ? 0 : 1;
+  } else {
+    i |= button & 3;
+    if (action === 1) { /* press */ }
+    else if (action === 0) i |= 3;             // release
+    if (action === 32) i |= 32;                // motion while held
+  }
+  return i;
+}
+
+// Encode one event into the bytes the guest's ncurses expects. Returns "" if
+// the current protocol does not report this kind of event (e.g. X10 ignores
+// wheel; SGR off falls back to the 3-byte X10 form).
+function encodeMouse(button, action, col, row, e) {
+  if (mouse.protocol === "NONE") return "";
+  const wheel = button === 4 || button === 5;
+  if (mouse.protocol === "X10" && (wheel || action !== 1)) return "";
+  if (mouse.protocol === "VT200" && action === 32) return "";
+  const code = mouseCode(button, action, e);
+  if (mouse.encoding === "SGR") {
+    const last = (action === 0 && !wheel) ? "m" : "M";
+    return `\x1b[<${code};${col};${row}${last}`;
+  }
+  // DEFAULT (X10/VT200 3-byte): 1-based cells <= 223 fit after +32.
+  let b = code;
+  if (b + 32 > 255 || col + 32 > 255 || row + 32 > 255) return "";
+  return "\x1b[M" + String.fromCharCode(b + 32, col + 32, row + 32);
+}
+
+function sendMouse(button, action, e) {
+  if (mouse.protocol === "NONE") return;
+  const cell = mouseCell(e);
+  if (!cell) return;
+  const seq = encodeMouse(button, action, cell[0], cell[1], e);
+  if (seq) sendSerial(seq);
+}
+
+// Wheel: xterm.js encodes wheel as button 4 with action up/down, which on the
+// wire is the +64 bit (64 up, 65 down). ncurses maps those to BUTTON4/5 and
+// scrolls the transcript. X10 itself has no wheel events, so skip it there.
+let dragging = 0;
+termEl.addEventListener("mousedown", (e) => {
+  if (!e.button) { dragging = 1; sendMouse(0, 1, e); }
+});
+termEl.addEventListener("mousemove", (e) => {
+  if (dragging && mouse.protocol !== "NONE" && mouse.protocol !== "X10")
+    sendMouse(0, 32, e);   // motion while button held -> drag selection
+});
+window.addEventListener("mouseup", (e) => {
+  if (dragging && !e.button) { dragging = 0; sendMouse(0, 0, e); }
+});
+// Capture phase: xterm.js registers its own wheel handler on an inner element
+// and calls preventDefault/stopPropagation for its viewport scrolling, so a
+// bubble-phase listener on #term never sees the event. Capture it first.
+termEl.addEventListener("wheel", (e) => {
+  if (mouse.protocol === "NONE") return;
+  e.preventDefault();  // do not scroll the page; the guest owns the wheel
+  sendMouse(e.deltaY < 0 ? 4 : 5, 1, e);
+}, { passive: false, capture: true });
+termEl.addEventListener("contextmenu", (e) => e.preventDefault());
 
 
 // ---------- on-screen keys ----------

@@ -234,6 +234,25 @@ browser page --XHR/CORS--> COS (v86.wasm, bios, bzimage, initrd)
   jar, not against same-origin script (no browser-only scheme can be).
 - Serial, not VGA, carries the terminal: CJK reaches xterm.js as UTF-8. ncurses'
   OSC P palette writes are rewritten to OSC 4 by the page.
+- Mouse input is encoded by the page, not by xterm.js's mouse service. The
+  guest's serial output is replayed with `term.write()`, so DECSET 1000/1002
+  never reaches xterm's `CoreMouseService`. `translatePalette()` also watches
+  CSI `? Pm h/l`, `applyDecPrivate()` tracks 9/1000/1002/1003 and 1006/1016,
+  and the first serial frame force-enables DRAG. DOM
+  `mousedown/mousemove/mouseup/wheel` are encoded into X10 3-byte
+  `ESC [ M b x y` or SGR `ESC [ < b ; x ; y M/m` sequences and written to
+  ttyS0 with 1-based coordinates (ncurses subtracts 33 from each coordinate
+  byte). The wheel listener uses capture phase because xterm.js's viewport
+  handler stops the bubbling event. Verified locally: click/drag/wheel bytes
+  reach serial0, and wheeling moves the `ctrl+p` picker's inverse-video
+  selection.
+- Desktop density is a page-level choice, not a rendering bug. `fitGrid()`
+  targets a 140x38 grid and clamps the font to 11-20 px. Measured locally:
+  1280x800 -> 13 px / 152x39, 1440x900 -> 15 px / 183x42, 1920x1080 ->
+  18 px / 168x41, versus the old ~23 px / 120 columns on a 1920 panel. The
+  remaining empty middle and right-hand side panel are drawn by `src/tui.c`'s
+  `is_home()` / `layout()`: changing them requires rebuilding the 32-bit image
+  and re-uploading the COS prefix, not just deploying HTML.
 - tcc (i386) and musl headers/crt/lib are in the image. The pinned tcc build
   has `CONFIG_TCC_CRTPREFIX=/usr/lib/i386-linux-gnu`, so `crt1.o`, `crti.o`,
   `crtn.o` must exist at that path; `-L`/`-B` do not change it.
@@ -242,7 +261,9 @@ browser page --XHR/CORS--> COS (v86.wasm, bios, bzimage, initrd)
 
 Verification: `make check` green; `BOOT OK` 15/15; local desktop visit with
 real key answers `17*23 -> 391`; reload restores the encrypted cookie;
-iPhone 13 viewport reaches the TUI with the soft keys.
+iPhone 13 viewport reaches the TUI with the soft keys; local mouse tests see
+X10 bytes on serial0, a centre-cell click at 0-based (76,19) encodes as wire
+bytes (109,52), and the picker selection moves on wheel.
 
 ## Reproducing
 
