@@ -206,6 +206,18 @@ browser page --XHR/CORS--> COS (v86.wasm, bios, bzimage, initrd)
 - The page rewrites the guest's `http://` base URL to `https://` inside
   `adapter.fetch`, so the Authorization header is not dropped by a redirect and
   TLS terminates in the browser, not the 45x-slower guest.
+- **TokenHub / maas is an exception.** Its `POST` responses carry
+  `Access-Control-Allow-Origin: *`, but its gateway answers the CORS preflight
+  (`OPTIONS`) with `405` and no CORS headers, so any cross-origin request
+  carrying the visitor's `Authorization` header is blocked at the preflight
+  (DeepSeek answers preflight correctly; maas does not). Passing the key in a
+  query/body does not help -- maas requires the `Authorization` header. The page
+  therefore rewrites `tokenhub.tencentmaas.com/v1/*` to the same-origin path
+  `/th/v1/*`; the site's nginx `/th/` location forwards it to maas with the
+  header passed through in memory (`access_log off`, no key on disk, no stored
+  credential). Same-origin requests need no preflight. Verified end to end:
+  `17*23 -> 391` with `hy3 · tokenhub`, both `/th/v1/models` and
+  `/th/v1/chat/completions` carrying `Authorization`, zero direct maas fetches.
 - `/init` is a shell that stays as pid 1. It never starts hermit on its own:
   the page's dialog sends `P <provider> <base64-key>` over the second UART
   after init announces `READY` (which also means `-echo` is set, so the key is
