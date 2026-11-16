@@ -112,8 +112,9 @@ async function waitForAck(want, ms = 30000) {
 // READY (which also means -echo is in place), then configure a dummy key: no
 // network is used by this check, but hermit needs a key to skip its own prompt.
 const WANT_W = "W 40 100";
-const WANT_P = "P deepseek " + Buffer.from("boot-check-key").toString("base64");
-let ready = false, configAck = false, sizeAck = false;
+const DIAG_KEY = "boot-check-key";
+const WANT_P = "P deepseek " + Buffer.from(DIAG_KEY).toString("base64");
+let ready = false, configAck = false, sizeAck = false, diagAck = false;
 
 const t0 = Date.now();
 // The reader can start before or after we begin polling, so resend both READY
@@ -124,6 +125,12 @@ while ((Date.now() - t0) / 1000 < 60) {
 }
 if (ready) {
   sendCtl(WANT_W);
+  // D makes the next P additionally print a diagnostic frame on serial0:
+  // what a child sees in its environment, whether a credentials file exists,
+  // and whether tcc can compile AND run a C program in this i386 guest.
+  // It is one-shot, so the same P still starts hermit afterwards.
+  sendCtl("D");
+  diagAck = await waitForAck("D ok");
   sendCtl(WANT_P);
   sizeAck = await waitForAck(WANT_W);
   configAck = await waitForAck("P deepseek");
@@ -149,13 +156,21 @@ const extent = cupExtent(out0);
 console.log(`CUP extent: ${extent.join("x")}`);
 
 const text = stripAnsi(out0);
-console.log("\n=== serial (hermit's screen) ===");
-console.log(text.slice(-2000) || "(nothing)");
-
+// The diagnostic frame is plain ASCII on ttyS0, before hermit's first frame.
+const diag = (text.match(/=== DIAG START ===([\s\S]*?)=== DIAG END ===/) || [])[1] || "";
+const diagLine = (prefix) =>
+  (diag.match(new RegExp("^" + prefix + " (.*)$", "m")) || [])[1] || "";
 const checks = [
   ["init announced READY (pid 1 control channel)", ready],
+  ["guest acknowledged the diagnostic request", diagAck],
   ["guest acknowledged the window size", sizeAck],
   ["guest acknowledged the provider + key", configAck],
+  ["key reached hermit via the environment", diagLine("ENVKEY") === DIAG_KEY],
+  ["provider env was injected", diagLine("ENVPROV") === "deepseek"],
+  ["model env was injected", diagLine("ENVMODEL") === "deepseek-flash"],
+  ["provider-specific key env was injected", diagLine("ENVSPEC") === DIAG_KEY],
+  ["no credentials file was written", diagLine("CREDS") === "absent"],
+  ["tcc compiled and ran a C program", /^TCC tcc ok$/m.test(diag)],
   ["hermit started", Boolean(hermitAt)],
   ["not stuck in kernel panic", !/Kernel panic|Failed to execute|No working init/.test(text)],
   ["TUI drew a footer", /ctrl\+p|commands/.test(text)],
@@ -163,6 +178,11 @@ const checks = [
   // No key in the ack stream: ttyS1 must have -echo before P is sent.
   ["key was not echoed on the control channel", !ackText.includes(WANT_P)],
 ];
+
+console.log("\n=== diagnostic (serial0) ===");
+console.log(diag.trim() || "(missing)");
+console.log("\n=== serial (hermit's screen) ===");
+console.log(text.slice(-2000) || "(nothing)");
 
 let ok = true;
 for (const [name, pass] of checks) {

@@ -139,6 +139,13 @@ cp -a /lib/ld-musl-*.so.1 /out/musl/lib/libc.so 2>/dev/null || true
 cp -a /usr/include/. /out/musl/include/
 '
 cp -a "$WORK/musl/lib/." "$R/usr/lib/" 2>/dev/null || true
+# tcc's compiled-in CONFIG_TCC_CRTPREFIX is /usr/lib/<triplet> (i386-linux-gnu
+# on this build), and unlike -L it is NOT changed by -B. The crt objects have
+# to be in that exact directory or `tcc -o t t.c` reports "crt1.o not found"
+# even though the file is in /usr/lib. Put them at both paths.
+mkdir -p "$R/usr/lib/i386-linux-gnu"
+cp -a "$WORK/musl/lib/crt1.o" "$WORK/musl/lib/crti.o" "$WORK/musl/lib/crtn.o" \
+  "$R/usr/lib/i386-linux-gnu/" 2>/dev/null || true
 # musl's interpreter path is /lib/ld-musl-x86_64.so.1 (not /usr/lib), which is
 # where the loader looks for a dynamically linked program at exec time.
 mkdir -p "$R/lib"
@@ -198,7 +205,7 @@ export LANG="${LANG:-C.UTF-8}" LC_ALL="${LC_ALL:-C.UTF-8}"
 #     the http->https redirect drops the Authorization header (401).
 #
 # The provider and its base URL now come from the page's dialog, not from this
-# script -- see apply_config(). The URLs still have to be http:// here (curl
+# script -- see configure(). The URLs still have to be http:// here (curl
 # would send CONNECT for https) and the page upgrades them in its relay.
 # Lower-case on purpose. libcurl ignores the upper-case HTTP_PROXY spellings --
 # a deliberate CGI-safety rule, since a request header can inject env vars --
@@ -235,25 +242,38 @@ cd /workspace || cd /
 # ttyS1 is NOT hermit's stdio. The page sends one line per command:
 #
 #   W <rows> <cols>                 window size; stty + SIGWINCH
-#   P <provider> <base64-key>       set provider + key, then (re)start hermit
+#   P <provider> <base64-key>       inject provider + key, then (re)start hermit
+#   D                               boot check: diagnose env + tcc, then P
 #   Q                              quit hermit (stay alive, wait for P)
 #
 # The key is base64 because it can contain spaces and shell metacharacters;
 # busybox base64 -d is in the image. Every line is acknowledged on ttyS1 so
 # the page can retry anything that fell into the UART FIFO before this loop
 # started draining it.
+#
+# The key is NEVER written to a file. It goes into exactly one process --
+# /usr/bin/hermit -- through that process's environment. settings.json only
+# pins the provider (no secret), so hermit skips its own first-run picker;
+# an older image's credentials file is removed if one is present.
 
 CFG=/workspace/.config/hermit
 ROWS=24
 COLS=80
 HERMIT_PID=
 LAST_P=
+# Set by the D diagnostic only. Nothing here holds a key.
+DIAG_ENV=0
+# All state that a new hermit needs. No key is kept here: configure() passes
+# it straight into the child's environment and clears its own copy.
+PROVIDER=
+API_BASE=
+MODEL=
 
-apply_config() {
+configure() {
     provider=$1
     b64=$2
-    # Reject anything that is not a plain provider name: it becomes both an
-    # env var and a filename fragment below.
+    # Reject anything that is not a plain provider name: it becomes an env var
+    # and a settings.json value below.
     case "$provider" in
         ''|*[!a-z0-9-]*) echo "ERR bad provider" >/dev/ttyS1; return 1 ;;
     esac
@@ -266,46 +286,116 @@ apply_config() {
     esac
     mkdir -p "$CFG" 2>/dev/null
     chmod 700 "$CFG" 2>/dev/null
-    # hermit reads <provider>.api_key= from this file (src/creds.c). Writing it
-    # here means hermit starts with a key and skips its own picker entirely --
-    # the page's dialog is the only one the visitor sees.
-    printf '%s.api_key=%s\n' "$provider" "$key" > "$CFG/credentials"
-    chmod 600 "$CFG/credentials" 2>/dev/null
+    # An older image wrote the key here. Remove it rather than merge with it:
+    # this demo's contract is key-in-environment, never key-on-disk.
+    rm -f "$CFG/credentials" "$CFG/credentials.tmp" 2>/dev/null
     # cst_settings_load() must SUCCEED or hermit still opens its Provider
     # picker on a first boot even with a key (src/tui.c: the picker is gated
-    # on settings.json missing). One remembered provider is enough.
+    # on settings.json missing). One remembered provider is enough, and it is
+    # not a secret.
     printf '{"provider":"%s"}\n' "$provider" > "$CFG/settings.json"
-    key=; b64=
-    export HERMIT_PROVIDER="$provider"
+
+    PROVIDER="$provider"
     # The relay in the page upgrades http -> https itself, so the guest needs
     # the plain-HTTP spelling of the same endpoint. Provider table is in
     # src/models_builtin.json; keep this in sync with it.
     case "$provider" in
-        minimax)      base=http://api.minimax.cn/v1 ; model=MiniMax-M2.7 ;;
-        deepseek)     base=http://api.deepseek.com/v1 ; model=deepseek-flash ;;
-        kimi)         base=http://api.moonshot.ai/v1 ; model=kimi-k3 ;;
-        kimi-code)    base=http://api.kimi.ai/coding/v1 ; model=k3 ;;
-        openai)       base=http://api.openai.com/v1 ; model=gpt-4.1-mini ;;
-        teamorouter)  base=http://api.teamorouter.com/v1 ; model= ;;
-        tokenhub)     base=http://tokenhub.tencentmaas.com/v1 ; model=hy3 ;;
-        *)            base=http://api.deepseek.com/v1 ; model=deepseek-flash ;;
+        minimax)      API_BASE=http://api.minimax.cn/v1 ; MODEL=MiniMax-M2.7 ;;
+        deepseek)     API_BASE=http://api.deepseek.com/v1 ; MODEL=deepseek-flash ;;
+        kimi)         API_BASE=http://api.moonshot.ai/v1 ; MODEL=kimi-k3 ;;
+        kimi-code)    API_BASE=http://api.kimi.ai/coding/v1 ; MODEL=k3 ;;
+        openai)       API_BASE=http://api.openai.com/v1 ; MODEL=gpt-4.1-mini ;;
+        teamorouter)  API_BASE=http://api.teamorouter.com/v1 ; MODEL= ;;
+        tokenhub)     API_BASE=http://tokenhub.tencentmaas.com/v1 ; MODEL=hy3 ;;
+        *)            API_BASE=http://api.deepseek.com/v1 ; MODEL=deepseek-flash ;;
     esac
-    export HERMIT_API_BASE="$base"
-    export HERMIT_MODEL="$model"
-    unset HERMIT_API_KEY
+    # HERMIT_API_KEY is the generic fallback in src/main.c; the
+    # HERMIT_<key_env> spelling is what cst_creds_resolve() checks first
+    # (src/creds.c). Set both so the key survives a provider switch inside the
+    # TUI as well as the initial boot. These are shell variables in this
+    # function, NOT exported into init's own environment.
+    case "$provider" in
+        minimax)      KEY_ENV=HERMIT_MINIMAX_API_KEY ;;
+        deepseek)     KEY_ENV=HERMIT_DEEPSEEK_API_KEY ;;
+        kimi|kimi-code) KEY_ENV=HERMIT_MOONSHOT_API_KEY ;;
+        openai)       KEY_ENV=HERMIT_OPENAI_API_KEY ;;
+        teamorouter)  KEY_ENV=HERMIT_TEAMOROUTER_API_KEY ;;
+        tokenhub)     KEY_ENV=HERMIT_TOKENHUB_API_KEY ;;
+        *)            KEY_ENV=HERMIT_DEEPSEEK_API_KEY ;;
+    esac
+    # Pass the key as a positional argument, not a shell assignment: ash keeps
+    # assignments made in front of a *function* call in the caller's scope,
+    # which would leave the plaintext sitting in pid 1 after the spawn.
+    start_hermit "$key" "$KEY_ENV"
+    rc=$?
+    key=; b64=
+    return "$rc"
 }
 
 start_hermit() {
+    key=$1
+    key_env=$2
     [ -n "$HERMIT_PID" ] && kill "$HERMIT_PID" 2>/dev/null
     # reap without blocking: the reader loop has to keep running
     wait "$HERMIT_PID" 2>/dev/null
     stty -F /dev/ttyS0 rows "$ROWS" cols "$COLS" 2>/dev/null
-    /usr/bin/hermit </dev/ttyS0 >/dev/ttyS0 2>&1 &
+    # env(1) is a busybox applet. Its prefix assignments apply to exactly one
+    # child; init (pid 1) and the control loop never hold an exported key.
+    # Q or a later P kills this process, so the transient environment dies
+    # with it instead of lingering for future children.
+    #
+    # D <path> (boot check only) replaces hermit with a tiny diagnostic that
+    # proves the injected environment is visible to a *child* and that no
+    # credentials file exists. It never runs for a real P.
+    if [ "$DIAG_ENV" = 1 ]; then
+        DIAG_ENV=0
+        # Report on ttyS0, which the node boot check captures as serial0.
+        # A distinctive marker frame keeps it separate from hermit's TUI.
+        echo "=== DIAG START ===" >/dev/ttyS0 2>/dev/null
+        env \
+            HERMIT_PROVIDER="$PROVIDER" \
+            HERMIT_API_BASE="$API_BASE" \
+            HERMIT_MODEL="$MODEL" \
+            HERMIT_API_KEY="$key" \
+            "$key_env=$key" \
+            /bin/sh -c '
+                printf "ENVKEY %s\n" "${HERMIT_API_KEY:-MISSING}" >/dev/ttyS0
+                printf "ENVPROV %s\n" "${HERMIT_PROVIDER:-MISSING}" >/dev/ttyS0
+                printf "ENVMODEL %s\n" "${HERMIT_MODEL:-MISSING}" >/dev/ttyS0
+                printf "ENVSPEC %s\n" "${HERMIT_DEEPSEEK_API_KEY:-MISSING}" >/dev/ttyS0
+                if [ -e /workspace/.config/hermit/credentials ]; then
+                    echo "CREDS present" >/dev/ttyS0
+                else
+                    echo "CREDS absent" >/dev/ttyS0
+                fi
+                cat > /tmp/tcc-probe.c <<"EOF"
+#include <stdio.h>
+int main(void) { printf("tcc ok\n"); return 0; }
+EOF
+                if tcc -o /tmp/tcc-probe /tmp/tcc-probe.c >/tmp/tcc.log 2>&1 &&
+                   [ -x /tmp/tcc-probe ]; then
+                    echo -n "TCC " >/dev/ttyS0
+                    /tmp/tcc-probe >/dev/ttyS0 2>&1 || echo "run-failed" >/dev/ttyS0
+                else
+                    echo "TCC compile-failed" >/dev/ttyS0
+                fi
+                cat /tmp/tcc.log >/dev/ttyS0 2>/dev/null
+            ' </dev/ttyS0 >/dev/ttyS0 2>&1
+        echo "=== DIAG END ===" >/dev/ttyS0 2>/dev/null
+    fi
+    env \
+        HERMIT_PROVIDER="$PROVIDER" \
+        HERMIT_API_BASE="$API_BASE" \
+        HERMIT_MODEL="$MODEL" \
+        HERMIT_API_KEY="$key" \
+        "$key_env=$key" \
+        /usr/bin/hermit </dev/ttyS0 >/dev/ttyS0 2>&1 &
     HERMIT_PID=$!
+    key=
 }
 
 # Winsize handling is inline below rather than in a subshell: a subshell forks
-# a *copy* of the shell, so HERMIT_PID it sets (and the state apply_config
+# a *copy* of the shell, so HERMIT_PID it sets (and the state configure()
 # writes) would never reach this one.
 # The kernel gives ttyS0 a default winsize of 80x24 and there is no getty to
 # set it. hermit reads it to lay out its panels, so state it explicitly rather
@@ -332,21 +422,33 @@ while read -r cmd a b <&3; do
             [ -n "$HERMIT_PID" ] && kill -WINCH "$HERMIT_PID" 2>/dev/null
             echo "W $ROWS $COLS" >/dev/ttyS1 2>/dev/null
             ;;
+        D)
+            # Diagnostic mode for demo/boot-hermit.mjs: the next P runs a
+            # probe instead of hermit so the check can read what a child sees
+            # in its environment and whether tcc works. The page never sends D.
+            DIAG_ENV=1
+            echo "D ok" >/dev/ttyS1 2>/dev/null
+            ;;
         P)
             # Idempotent: the page retries a command until it sees the ack,
             # and an ack can be lost to the same FIFO that lost the command.
             # Without this guard a retry would kill and restart hermit.
-            if [ "$a $b" = "$LAST_P" ]; then
+            # Keep a digest, not the base64 key: pid 1 must not retain the
+            # plaintext secret just to recognise a duplicate line. busybox is
+            # called directly because the minimal image has no cksum symlink.
+            p_tag=$(printf '%s' "$a $b" | busybox cksum 2>/dev/null) ||
+                p_tag="$a $b"
+            if [ "$p_tag" = "$LAST_P" ]; then
                 echo "P $a" >/dev/ttyS1 2>/dev/null
-            elif apply_config "$a" "$b"; then
-                LAST_P="$a $b"
-                start_hermit
+            elif configure "$a" "$b"; then
+                LAST_P="$p_tag"
                 echo "P $a" >/dev/ttyS1 2>/dev/null
             fi
             ;;
         Q)
             [ -n "$HERMIT_PID" ] && kill "$HERMIT_PID" 2>/dev/null
             HERMIT_PID=
+            LAST_P=
             echo "Q ok" >/dev/ttyS1 2>/dev/null
             ;;
     esac

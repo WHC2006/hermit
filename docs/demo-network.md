@@ -178,20 +178,59 @@ provider but override its base (a `--api-base` flag after selection), or to
 implement CONNECT tunnelling in the page -- the latter needs a real TCP relay,
 which is design 2 above and brings the 45x TLS penalty back.
 
-## What the demo needs
+## What the demo ships (current state)
+
+The historical sections above record designs that were tried; the CONNECT and
+base-URL problems they describe are solved in the running demo. The shipped
+shape is:
 
 ```
-hermit (guest, 32-bit)  --HTTP_PROXY-->  v86 fake router 192.168.86.1:80
-                                              |
-                                              v  adapter.fetch (page, TLS terminator)
-                                        api.deepseek.com over real TLS
+browser page --XHR/CORS--> COS (v86.wasm, bios, bzimage, initrd)
+      |
+      +-- V86 (serial0 = terminal, serial1 = control)
+            |
+            +-- init (/bin/sh, pid 1) waits for P on ttyS1
+                  |
+                  +-- env HERMIT_* /usr/bin/hermit   (key in process env only)
+                        |
+                        +-- HTTP_PROXY --> v86 fetch relay --> adapter.fetch
+                                                            -> https API
 ```
 
-- Kernel: `VIRTIO_CONSOLE`, `HVC_DRIVER`, `UNIX` (the console control queue
-  needs sockets). No CA bundle in the guest -- it never terminates TLS.
-- Guest init: `http://` base URL plus `HTTP_PROXY=http://192.168.86.1:80`.
-- Page: `relay_url: "fetch"`, the scheme-rewriting `adapter.fetch` above, and a
-  warning that the key is used directly from the visitor's browser.
+- Big boot images are served from Tencent COS
+  (`whctc-1341736153`, `ap-chengdu`), under a version prefix that is the
+  initramfs sha256 prefix. With CORS `GET/HEAD` from the page origin and
+  `Cache-Control: public, max-age=31536000, immutable`. Cold boot to the first
+  TUI frame dropped from ~20 s on the origin server to ~3 s on desktop.
+  Small assets (page, xterm, libv86, fonts) stay same-origin.
+- The page rewrites the guest's `http://` base URL to `https://` inside
+  `adapter.fetch`, so the Authorization header is not dropped by a redirect and
+  TLS terminates in the browser, not the 45x-slower guest.
+- `/init` is a shell that stays as pid 1. It never starts hermit on its own:
+  the page's dialog sends `P <provider> <base64-key>` over the second UART
+  after init announces `READY` (which also means `-echo` is set, so the key is
+  not echoed). `W <rows> <cols>` does `stty` + `SIGWINCH`, `Q` stops hermit.
+  Commands are acked and retried because the UART FIFO drops early bytes.
+- **The key is never written to a file.** `P` writes only
+  `settings.json` (`{"provider": "..."}`) to skip hermit's first-run picker,
+  then launches exactly one child with `env HERMIT_API_KEY=<key>` plus the
+  provider-specific `HERMIT_<KEY_ENV>`, `HERMIT_PROVIDER`, `HERMIT_API_BASE`,
+  `HERMIT_MODEL`. Init keeps only a `cksum` digest for P idempotence, not the
+  key. `credentials` is removed if an older image left one.
+- The optional "remember" cookie is AES-256-GCM ciphertext with a
+  non-extractable key in IndexedDB; it is encryption at rest against the cookie
+  jar, not against same-origin script (no browser-only scheme can be).
+- Serial, not VGA, carries the terminal: CJK reaches xterm.js as UTF-8. ncurses'
+  OSC P palette writes are rewritten to OSC 4 by the page.
+- tcc (i386) and musl headers/crt/lib are in the image. The pinned tcc build
+  has `CONFIG_TCC_CRTPREFIX=/usr/lib/i386-linux-gnu`, so `crt1.o`, `crti.o`,
+  `crtn.o` must exist at that path; `-L`/`-B` do not change it.
+  `demo/boot-hermit.mjs` boots the image in v86 and asserts env injection,
+  absence of `credentials`, and `tcc -o /tmp/t /tmp/t.c && /tmp/t`.
+
+Verification: `make check` green; `BOOT OK` 15/15; local desktop visit with
+real key answers `17*23 -> 391`; reload restores the encrypted cookie;
+iPhone 13 viewport reaches the TUI with the soft keys.
 
 ## Reproducing
 

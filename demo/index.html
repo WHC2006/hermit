@@ -264,7 +264,8 @@
   <form method="dialog">
     <h2>连接模型</h2>
     <p>
-      选择服务商并填入密钥，然后启动终端。请求从你的浏览器、用你的密钥
+      访客机先停在 <code>sh</code>；在这里设置服务商和密钥后，自动拉起
+      Hermit，并把密钥作为环境变量注入该进程。请求从你的浏览器、用你的密钥
       直接发往服务商 — 本页没有自己的服务器。
     </p>
     <label for="keyprovider">服务商</label>
@@ -284,7 +285,7 @@
       <input id="keyremember" type="checkbox"> 记住在此设备上（加密后存入 cookie）
     </label>
     <p class="formats" id="keyhint">
-      密钥只在你的浏览器内存和访客机里；勾选"记住"才会写入本设备。
+      密钥只注入 Hermit 进程环境，不写进访客机文件；勾选"记住"才会以密文存入本设备。
     </p>
     <menu>
       <button type="button" id="keyforget">忘记已保存的密钥</button>
@@ -473,7 +474,7 @@ let curFont = 0, curCols = START_COLS, curRows = START_ROWS;
 // reads one command per line from it:
 //
 //   W <rows> <cols>          window size (stty + SIGWINCH)
-//   P <provider> <b64key>    install credentials, then start hermit
+//   P <provider> <b64key>    inject key via env, then start hermit
 //   Q                        stop hermit (init keeps waiting)
 //
 // Every command is acknowledged. The ack is not decoration: this UART's
@@ -590,12 +591,19 @@ for (const face of ["400 16px \"JetBrains Mono\"", "700 16px \"JetBrains Mono\""
   document.fonts?.load?.(face).then(refit).catch(() => {});
 }
 
+// Big boot images live on Tencent COS, not the small demo host. The prefix is
+// the initramfs sha256 prefix: bump it with the image and every URL changes at
+// once, so the immutable 1-year cache can never serve a stale initrd beside a
+// new kernel. COS is configured with CORS for this origin (GET/HEAD) -- without
+// it the browser's XHR for these ArrayBuffers is blocked. Small assets (this
+// page, xterm, libv86, fonts) stay same-origin.
+const COS = "https://whctc-1341736153.cos.ap-chengdu.myqcloud.com/hermit-demo/6d891f5e2bd0";
 const VM_CONFIG = {
-  wasm_path: "v86.wasm",
-  bios: { url: "seabios.bin" },
-  vga_bios: { url: "vgabios.bin" },
-  bzimage: { url: "vmlinuz.bin" },
-  initrd: { url: "initramfs.cpio.gz" },
+  wasm_path: `${COS}/v86.wasm`,
+  bios: { url: `${COS}/seabios.bin` },
+  vga_bios: { url: `${COS}/vgabios.bin` },
+  bzimage: { url: `${COS}/vmlinuz.bin` },
+  initrd: { url: `${COS}/initramfs.cpio.gz` },
   // console=ttyS0 on purpose, and it is not a pessimisation any more: hermit's
   // stdio is the serial port, so its own UTF-8 reaches the page byte for byte.
   //
@@ -1102,7 +1110,7 @@ async function openKeyDialog() {
     keyhint.textContent = "已从此设备的加密 cookie 恢复；如需更换，直接覆盖即可。";
   } else {
     keyin.value = "";
-    keyhint.textContent = "密钥只在你的浏览器内存和访客机里；勾选\"记住\"才会写入本设备。";
+    keyhint.textContent = "密钥只注入 Hermit 进程环境，不写进访客机文件；勾选\"记住\"才会以密文存入本设备。";
   }
   keydlg.showModal();
   keyin.focus();
