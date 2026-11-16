@@ -253,6 +253,12 @@ browser page --XHR/CORS--> COS (v86.wasm, bios, bzimage, initrd)
   locally after wheel/click: no `ESC[A/B` or `ESC[M` in the input, `ctrl+p`
   still opens the palette, escape closes it, and wheeling moves the picker's
   inverse-video selection.
+- Shift+Tab is translated in the page. The browser emits `ESC[Z`, but the
+  guest's ncurses build has enabled the kitty keyboard protocol and its TUI
+  binds the key as CSI u `ESC[9;2u`. Sending `ESC[Z` leaves the approval
+  label unchanged; sending `ESC[9;2u` cycles `auto -> YOLO -> ask` and prints
+  `approval: ...`. `attachCustomKeyEventHandler()` therefore intercepts only
+  unmodified Shift+Tab and writes the CSI u form to ttyS0.
 - Desktop density is a page-level choice, not a rendering bug. `fitGrid()`
   targets a 140x38 grid and clamps the font to 11-20 px. Measured locally:
   1280x800 -> 13 px / 152x39, 1440x900 -> 15 px / 183x42, 1920x1080 ->
@@ -270,8 +276,8 @@ Verification: `make check` green; `BOOT OK` 15/15; local desktop visit with
 real key answers `17*23 -> 391`; reload restores the encrypted cookie;
 iPhone 13 viewport reaches the TUI with the soft keys; local mouse tests see
 X10 bytes on serial0, a centre-cell click at 0-based (76,19) encodes as wire
-bytes (109,52), the input stays clean after wheel/click, and the picker
-selection moves on wheel.
+bytes (109,52), the input stays clean after wheel/click, the picker selection
+moves on wheel, and Shift+Tab cycles the approval label.
 
 ## Reproducing
 

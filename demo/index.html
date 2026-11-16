@@ -955,6 +955,16 @@ function sendCtrl(letter) {
 
 term.attachCustomKeyEventHandler((e) => {
   if (e.type !== "keydown") return true;
+  // The guest enables ncurses' kitty keyboard protocol, where Shift+Tab is
+  // reported as CSI u `ESC [ 9 ; 2 u`. Browsers/xterm.js emit the older
+  // `ESC [ Z`; ncurses in this image does not turn that back into KEY_BTAB,
+  // so the approval-cycle binding never fires. Send the exact sequence the
+  // guest's own key decoder expects (verified: it prints "approval: YOLO").
+  if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    sendSerial("\x1b[9;2u");
+    e.preventDefault();
+    return false;
+  }
   // xterm would translate ctrl chords itself, but doing it here keeps one code
   // path with the on-screen buttons and avoids the browser stealing some of
   // them (ctrl+p is print, ctrl+u is view-source in some browsers).
