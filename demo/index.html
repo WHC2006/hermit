@@ -739,13 +739,23 @@ function installTlsTerminator() {
   // this fetch upgrades); getting hermit to emit that is not solved yet, so the
   // CONNECT case is deliberately left unimplemented rather than half-done.
   const plain = /^http:\/\/(?!localhost\b|127\.0\.0\.1\b)/;
-  relay.fetch = (url, opts) =>
-    fetch(url.replace(plain, "https://"), opts).catch((e) => {
+  // TokenHub/maas answers OPTIONS with 405 and NO Access-Control-Allow-Origin,
+  // so a cross-origin request carrying the visitor's Authorization header is
+  // blocked at the preflight (measured). Its POST responses do carry ACAO:*,
+  // which makes the failure look intermittent -- it is not. Rewrite it to a
+  // same-origin path that nginx forwards to maas, so no preflight happens.
+  // The key still travels only in this request's header, in memory.
+  const maas = /^https?:\/\/tokenhub\.tencentmaas\.com\//;
+  relay.fetch = (url, opts) => {
+    const target = String(url).replace(maas, location.origin + "/th/");
+    return fetch(target.startsWith(location.origin) ? target
+                                                    : target.replace(plain, "https://"), opts).catch((e) => {
       // A mixed-content or CORS failure here is worth one visible line rather
       // than a silent 502 inside the guest.
       netWarn(`请求失败：${e.message}`, true);
       throw e;
     });
+  };
   relay.__tls = true;
   return true;
 }
