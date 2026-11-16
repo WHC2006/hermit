@@ -970,6 +970,10 @@ term.attachCustomKeyEventHandler((e) => {
 // onData is the single input path: xterm has already converted the key event
 // into the bytes a terminal sends, including escape sequences, control
 // characters and UTF-8 for anything a keyboard can type.
+// Mouse events are encoded on the capture phase below. xterm's own
+// CoreMouseService emits X10 sequences on onBinary, which this page does NOT
+// forward; only onData is wired to the serial port. Keyboard shortcuts still
+// come through onData unchanged.
 term.onData((data) => sendSerial(data));
 
 
@@ -977,19 +981,20 @@ term.onData((data) => sendSerial(data));
 //
 // hermit's ncurses TUI enables mouse reporting with DECSET 1000 (mousemask)
 // and DECSET 1002 (apply_mouse). It never sends 1006/SGR -- measured from the
-// guest's serial output: ?7h ?25h ?2004h ?1000h ?1002h, no ?1006h. In a
-// normal terminal the emulator consumes those escapes and encodes
-// clicks/wheels into CSI sequences on the same tty. Here the guest's stdout is
-// replayed into xterm.js with term.write(), and xterm's *parser* is fed by its
-// own buffer -- not by the terminal's mouse service -- so those enables never
-// reach the code that decides whether a click should emit bytes. Measured in
-// a browser: clicking and wheeling produced ZERO bytes on onData.
+// guest's serial output: ?7h ?25h ?2004h ?1000h ?1002h, no ?1006h. Those
+// escapes also reach xterm.js's parser (term.write consumes them), but xterm
+// puts its own mouse sequences on onBinary, not onData. Since only onData is
+// forwarded to ttyS0, the page has to encode DOM pointer events itself.
 //
-// So the page becomes the encoder: applyDecPrivate() (above) tracks the modes
-// in the guest's output, and the listeners below turn DOM pointer/wheel events
-// into exactly the sequences xterm.js's CoreMouseService would produce, sent
-// straight down ttyS0. This is what makes click-to-pick, drag-select and the
-// wheel scroll the transcript work, like a Linux console.
+// The bug this replaces: with scrollback:0, xterm's *unconditional* wheel
+// handler emits ESC[A / ESC[B on onData whenever mouse reporting is inactive
+// (before the first frame, or after hermit's /mouse toggles it off). Those
+// arrow bytes land in hermit's input box and leave ncurses waiting for the
+// rest of an escape sequence, so the next ctrl+... shortcut appears dead.
+// The wheel listener below therefore claims the DOM event in capture phase
+// even when our protocol is NONE: preventDefault + stopImmediatePropagation
+// before xterm's fallback can run, then send at most one X10 event if the
+// guest actually wants mouse reporting.
 //
 // The wire format is the classic 3-byte X10 `ESC [ M <b> <x> <y>` form with
 // 1-based coordinates: xterm.js increments its 0-based cells before encoding,
@@ -1079,26 +1084,35 @@ function sendMouse(button, action, e) {
 // Wheel: xterm.js encodes wheel as button 4 with action up/down, which on the
 // wire is the +64 bit (64 up, 65 down). ncurses maps those to BUTTON4/5 and
 // scrolls the transcript. X10 itself has no wheel events, so skip it there.
+// All listeners use capture phase so they run before xterm.js's handlers on
+// inner elements. Only the wheel event is stopImmediatePropagation()-ed: click
+// events must still reach xterm's own focus handler (and the term.focus()
+// listener at the bottom of this file), or keyboard shortcuts stop working
+// after a click.
 let dragging = 0;
+const MOUSE_OPTS = { capture: true };
 termEl.addEventListener("mousedown", (e) => {
   if (!e.button) { dragging = 1; sendMouse(0, 1, e); }
-});
+}, MOUSE_OPTS);
 termEl.addEventListener("mousemove", (e) => {
   if (dragging && mouse.protocol !== "NONE" && mouse.protocol !== "X10")
     sendMouse(0, 32, e);   // motion while button held -> drag selection
-});
+}, MOUSE_OPTS);
 window.addEventListener("mouseup", (e) => {
   if (dragging && !e.button) { dragging = 0; sendMouse(0, 0, e); }
-});
-// Capture phase: xterm.js registers its own wheel handler on an inner element
-// and calls preventDefault/stopPropagation for its viewport scrolling, so a
-// bubble-phase listener on #term never sees the event. Capture it first.
+}, MOUSE_OPTS);
 termEl.addEventListener("wheel", (e) => {
+  // Always claim the wheel: xterm's scrollback:0 fallback would otherwise
+  // emit arrow keys on onData when mouse reporting is off. Do not scroll the
+  // page either; the guest owns the wheel.
+  e.preventDefault();
+  e.stopImmediatePropagation();
   if (mouse.protocol === "NONE") return;
-  e.preventDefault();  // do not scroll the page; the guest owns the wheel
   sendMouse(e.deltaY < 0 ? 4 : 5, 1, e);
 }, { passive: false, capture: true });
-termEl.addEventListener("contextmenu", (e) => e.preventDefault());
+termEl.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+}, MOUSE_OPTS);
 
 
 // ---------- on-screen keys ----------
