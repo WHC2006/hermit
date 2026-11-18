@@ -239,12 +239,12 @@ int-001 | integrate | x^2 | 1/3*x^3
 int-002 | integrate | x | 1/2*x^2
 int-003 | integrate | 1 | x
 int-004 | integrate | 3*x^2 + 2*x + 1 | x^3 + x^2 + x
-int-005 | integrate | 1/x | ln(x)
+int-005 | integrate | 1/x | ln(abs(x))
 int-006 | integrate | cos(x) | sin(x)
 int-007 | integrate | sin(x) | -cos(x)
 int-008 | integrate | exp(x) | exp(x)
 int-009 | integrate | ln(x) | x*ln(x) - x
-int-010 | integrate | 1/(x+1) | ln(x + 1)
+int-010 | integrate | 1/(x+1) | ln(abs(x + 1))
 int-011 | integrate | 5 | 5*x
 # a product of two x-dependent factors is handled by one round of parts
 # (see the bp-* group below); sin(x)*cos(x) is a substitution and stays out
@@ -287,17 +287,17 @@ bp-011 | integrate | x^2/(2*(x^2+1)) | 1/2*x - 1/2*atan(x)
 pf-001 | integrate | 1/(x^2+1) | atan(x)
 # Distinct rational poles give logs; the poles are published as a domain
 # restriction rather than dropped, because the answer no longer shows them.
-pf-002 | integrate | 1/(x^2-1) | -1/2*ln(x + 1) + 1/2*ln(x - 1) @@ x != 1; x != -1
-pf-003 | integrate | 1/(x-1) | ln(x - 1) @@ x != 1
+pf-002 | integrate | 1/(x^2-1) | -1/2*ln(abs(x + 1)) + 1/2*ln(abs(x - 1)) @@ x != 1; x != -1
+pf-003 | integrate | 1/(x-1) | ln(abs(x - 1)) @@ x != 1
 # The x in the numerator is the derivative of the quadratic: pure log, no atan.
 pf-005 | integrate | x/(x^2+1) | 1/2*ln(x^2 + 1)
-pf-006 | integrate | x/(x^2-1) | 1/2*ln(x + 1) + 1/2*ln(x - 1) @@ x != 1; x != -1
+pf-006 | integrate | x/(x^2-1) | 1/2*ln(abs(x + 1)) + 1/2*ln(abs(x - 1)) @@ x != 1; x != -1
 # a^2 = 4 is not 1, so the arctan comes out scaled: (1/a) atan(x/a).
 pf-007 | integrate | 1/(x^2+4) | 1/2*atan(1/2*x)
 # Both a linear and a quadratic piece in one integrand.
 pf-008 | integrate | (2*x+3)/(x^2+1) | 3*atan(x) + ln(x^2 + 1)
 # deg(num) >= deg(den): the polynomial part is divided out first.
-pf-009 | integrate | (x^2+1)/(x^2-1) | x - ln(x + 1) + ln(x - 1) @@ x != 1; x != -1
+pf-009 | integrate | (x^2+1)/(x^2-1) | x - ln(abs(x + 1)) + ln(abs(x - 1)) @@ x != 1; x != -1
 pf-010 | integrate | x^2/(x^2+1) | x - atan(x)
 # A non-monic quadratic carries its leading coefficient: 2x^2+2 is
 # 2*((x)^2 + 1), so every coefficient comes out divided by 2. These used to be

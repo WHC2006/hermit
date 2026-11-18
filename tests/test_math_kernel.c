@@ -244,8 +244,8 @@ int main(void) {
   CHECK_HAS(cst_math_integrate_text(k, "cos(x)", "x"), "sin(x)");
   CHECK_HAS(cst_math_integrate_text(k, "sin(x)", "x"), "-cos(x)");
   CHECK_HAS(cst_math_integrate_text(k, "exp(x)", "x"), "exp(x)");
-  CHECK_HAS(cst_math_integrate_text(k, "1/x", "x"), "ln(x)");
-  CHECK_HAS(cst_math_integrate_text(k, "1/(x+1)", "x"), "ln(x + 1)");
+  CHECK_HAS(cst_math_integrate_text(k, "1/x", "x"), "ln(abs(x))");
+  CHECK_HAS(cst_math_integrate_text(k, "1/(x+1)", "x"), "ln(abs(x + 1))");
   CHECK_HAS(cst_math_integrate_text(k, "ln(x)", "x"), "x*ln(x) - x");
   /* the constant is always named, never silently dropped */
   CHECK_HAS(cst_math_integrate_text(k, "x", "x"), "+ C");
@@ -259,6 +259,24 @@ int main(void) {
   CHECK_HAS(cst_math_integrate_text(k, "cos(x/2)", "x"), "2*sin(1/2*x)");
   CHECK_HAS(cst_math_integrate_text(k, "exp(2*x)", "x"), "1/2*exp(2*x)");
   CHECK_REFUSED(cst_math_integrate_text(k, "sin(x^2)", "x"), "linear");
+
+  /* ---- ∫tan is -ln|cos|, not -ln(cos) ----
+   * -ln(cos u) differentiates back to tan u only where cos u > 0; on the
+   * intervals where cos u < 0 the true antiderivative is -ln(-cos u). The abs
+   * form is valid on every interval tan is, so it needs no domain note and no
+   * footnote — it is simply the right answer. This was the one place the
+   * kernel answered with an expression that held on part of the line only. */
+  CHECK_HAS(cst_math_integrate_text(k, "tan(x)", "x"), "-ln(abs(cos(x)))");
+  CHECK_HAS(cst_math_integrate_text(k, "tan(2*x)", "x"),
+            "-1/2*ln(abs(cos(2*x)))");
+  /* and it evaluates where the plain log refused: cos(3.4) < 0 there */
+  {
+    long double v = 0;
+    ok(cst_math_eval_num(k, "-ln(abs(cos(x)))", "x=3.4", &v) == 0,
+       "ln|cos| evaluates across the pole of tan", "x=3.4");
+    ok(cst_math_eval_num(k, "-ln(cos(x))", "x=3.4", &v) != 0,
+       "ln(cos) refuses there", "x=3.4");
+  }
 
   /* ---- exponential derivative and antiderivative ----
    * e^x is spelled as a base with a symbolic exponent, so the power branch
@@ -338,7 +356,7 @@ int main(void) {
   CHECK_HAS(cst_math_integrate_text(k, "2/(2*x^2+2)", "x"), "atan(x)");
   CHECK_HAS(cst_math_integrate_text(k, "x/(2*x^2+2)", "x"), "1/4*ln(x^2 + 1)");
   CHECK_HAS(cst_math_integrate_text(k, "1/(3*x^2+3)", "x"), "1/3*atan(x)");
-  CHECK_HAS(cst_math_integrate_text(k, "1/(x^2-1)", "x"), "ln(x - 1)");
+  CHECK_HAS(cst_math_integrate_text(k, "1/(x^2-1)", "x"), "ln(abs(x - 1))");
   /* The poles travel as a domain restriction: the answer no longer shows the
    * denominator, so dropping them would silently widen where it holds. */
   (void)cst_math_integrate_text(k, "1/(x^2-1)", "x");

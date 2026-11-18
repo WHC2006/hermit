@@ -41,12 +41,15 @@ static node *integrate_rational(cst_math_t *m, node *n, int var, int parts);
 static node *integrate_by_parts(cst_math_t *m, node *n, int var, int depth,
                                 int parts);
 
-/* Power rule: x^n -> x^(n+1)/(n+1), and 1/x -> ln|x|... which we report as
- * ln(x) plus a stated domain caveat, because this kernel has no abs atom. */
+/* Power rule: x^n -> x^(n+1)/(n+1), and 1/x -> ln|x|. */
 static node *integrate_power(cst_math_t *m, node *base, int exp, int var) {
   if (base->kind == N_VAR && base->var == var) {
     if (exp == -1) {
-      node *lnx = func_node(m, F_LN, var_node(m, var));
+      /* ln|x|, not ln(x): the antiderivative of 1/x on either side of 0 is a
+       * log of the absolute value. Writing ln(x) and reporting `x != 0` beside
+       * it claims the answer holds where x < 0 too, and it does not. */
+      node *lnx = func_node(m, F_LN,
+                            func_node(m, F_ABS, var_node(m, var)));
       return lnx;
     }
     int n = exp + 1;
@@ -268,7 +271,10 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
           snprintf(cond, sizeof cond, "%s != %s", m->vars[var], pt);
           cond_note(m, cond);
         }
-        node *ln = func_node(m, F_LN, up_to_node(m, &den, var));
+        /* ln|a x + b| for the same reason as ln|x| above: the log is real on
+         * both sides of the pole. */
+        node *ln = func_node(m, F_LN,
+                             func_node(m, F_ABS, up_to_node(m, &den, var)));
         return bin_node(m, N_MUL, num_node(m, scale), ln);
       }
     }
@@ -435,8 +441,15 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
     case F_EXP: /* ∫e^x = e^x */
       F = func_node(m, F_EXP, arg);
       break;
-    case F_TAN: /* ∫tan = -ln(cos) */
-      F = un_node(m, N_NEG, func_node(m, F_LN, func_node(m, F_COS, arg)));
+    case F_TAN: /* ∫tan = -ln|cos| */
+      /* Not -ln(cos u): that is the antiderivative of tan u only where
+       * cos u > 0. On the intervals where cos u < 0 the true antiderivative is
+       * -ln(-cos u) = -ln|cos u|. The kernel now has an abs atom, so the
+       * honest form is expressible, and it needs no domain note: it is valid
+       * on every interval where tan is. */
+      F = un_node(m, N_NEG,
+                  func_node(m, F_LN,
+                            func_node(m, F_ABS, func_node(m, F_COS, arg))));
       break;
     case F_ATAN: /* ∫atan = x atan x - ln(1+x^2)/2 */
     {
@@ -1142,7 +1155,7 @@ static node *integrate_pf_term(cst_math_t *m, const pf_term *t, int var) {
     node *arg = bin_node(m, N_ADD, x, num_node(m, (rat_t){-t->root.n, t->root.d}));
     if (!arg)
       return NULL;
-    node *ln = func_node(m, F_LN, arg);
+    node *ln = func_node(m, F_LN, func_node(m, F_ABS, arg));
     if (!ln)
       return NULL;
     if (rat_one(t->coef))
