@@ -137,6 +137,7 @@ set(CST_CORE_SOURCES
   src/tools/agent_tools.c
   src/tools/web.c
   src/tools/session_tools.c
+  src/tools/math_tools.c
   src/tools/refactor.c
   src/tools/diff.c
   src/undo.c
@@ -153,6 +154,8 @@ set(CST_CORE_SOURCES
   src/models.c
   src/model_registry.c
   src/metrics.c
+  src/math_kernel.c
+  src/cst_i128.c
   src/hermit_glyph.c
   src/net.c
   src/http_srv.c

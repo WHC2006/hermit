@@ -140,6 +140,7 @@ CORE_SRC = \
 	src/models.c src/model_registry.c \
 	src/metrics.c \
 	src/math_kernel.c \
+	src/cst_i128.c \
 	src/hermit_glyph.c \
 	$(WEB_SRC)
 
@@ -176,6 +177,7 @@ TESTS = \
 	tests/test_tools_ext \
 	tests/test_refactor \
 	tests/test_math_kernel \
+	tests/i128_equiv \
 	tests/test_registry \
 	tests/test_tool_meta \
 	tests/test_embed \
@@ -333,9 +335,16 @@ tests/test_%: tests/test_%.c $(CST_CORE_LIB) $(SD_DIR)/libsashidown.a
 
 $(SD_DIR)/libsashidown.a: sashidown-lib
 
+# The software 128-bit path only compiles on targets without __int128, so it is
+# checked on the host by building the same source twice (native vs forced
+# software) and comparing every result. A shell target because the test needs
+# to produce two binaries from one source, which a .c pattern rule cannot.
+tests/i128_equiv:
+	@sh tests/i128_equiv.sh
+
 # Build test binaries with make -j; run them one-by-one for readable logs.
 check: sashidown-lib $(TESTS) tools/calc_cli tools/calc_smoke
-	@set -e; for t in $(TESTS); do echo "== $$t"; ./$$t; done
+	@set -e; for t in $(TESTS); do echo "== $$t"; if [ -x $$t ]; then ./$$t; else sh $$t.sh; fi; done
 	@echo "== tools/calc_smoke"; ./tools/calc_smoke >/dev/null
 	@echo "== tests/math_eval"; python3 tests/math_eval/run.py
 

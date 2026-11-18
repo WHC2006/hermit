@@ -54,7 +54,7 @@ static node *integrate_power(cst_math_t *m, node *base, int exp, int var) {
     }
     int n = exp + 1;
     rat_t c;
-    rat_norm(&c, 1, (i128)n);
+    rat_norm(&c, cst_i128_from_i64(1), cst_i128_from_int(n));
     node *coef = num_node(m, c);
     /* x^n with n negative has no N_POW spelling here: pow_node's exp field
      * uses -1 as the sentinel for a *symbolic* exponent, so pow_node(x, -2)
@@ -265,7 +265,7 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
          * the denominator: publish it the way cancellation does. */
         rat_t pole;
         if (rat_div(den.c[0], den.c[1], &pole) == 0) {
-          pole.n = -pole.n;
+          pole.n = cst_i128_neg(pole.n);
           char pt[96], cond[MAX_NAME + 80];
           rat_text(pole, pt, sizeof pt);
           snprintf(cond, sizeof cond, "%s != %s", m->vars[var], pt);
@@ -453,10 +453,15 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
       break;
     case F_ATAN: /* ∫atan = x atan x - ln(1+x^2)/2 */
     {
+      /* The linear-argument branch above already decided arg is linear, so its
+       * own node is what the table entry is applied to — arg, not a freshly
+       * built var node. */
       node *a2 = pow_node(m, arg, 2);
-      node *ln = func_node(m, F_LN, bin_node(m, N_ADD, int_node(m, 1), a2));
+      node *ln = func_node(m, F_LN,
+                           bin_node(m, N_ADD, int_node(m, cst_i128_from_i64(1)),
+                                    a2));
       rat_t half;
-      rat_norm(&half, 1, 2);
+      rat_norm(&half, cst_i128_from_i64(1), cst_i128_from_i64(2));
       node *term2 = bin_node(m, N_MUL, num_node(m, half), ln);
       F = bin_node(m, N_ADD,
                    bin_node(m, N_MUL, arg, func_node(m, F_ATAN, arg)),
@@ -569,47 +574,50 @@ static int up_rational_roots(cst_math_t *m, const upoly_t *p, rat_t *out,
   if (p->deg < 1)
     return 0;
   /* Scale to an integer polynomial so the theorem applies. */
-  i128 lcm = 1;
+  i128 lcm = cst_i128_from_i64(1);
   for (int i = 0; i <= p->deg; i++) {
     if (rat_zero(p->c[i]))
       continue;
     i128 d = p->c[i].d;
     i128 g = i128_gcd(lcm, d);
     i128 t;
-    if (i128_mul(lcm / g, d, &t) != 0)
+    if (i128_mul(cst_i128_div(lcm, g), d, &t) != 0)
       return -1;
     lcm = t;
   }
   i128 coef[MAX_UPOLY_DEG + 1];
   for (int i = 0; i <= p->deg; i++) {
     i128 t;
-    if (i128_mul(p->c[i].n, lcm / p->c[i].d, &t) != 0)
+    if (i128_mul(p->c[i].n, cst_i128_div(lcm, p->c[i].d), &t) != 0)
       return -1;
     coef[i] = t;
   }
-  while (p->deg >= 1 && coef[p->deg] == 0)
+  while (p->deg >= 1 && cst_i128_is_zero(coef[p->deg]))
     return -1; /* leading zero after scaling: should not happen */
   i128 a0 = coef[0], an = coef[p->deg];
-  if (a0 == 0) { /* x divides the polynomial: 0 is a root */
-    out[0] = rat_i(0);
+  if (cst_i128_is_zero(a0)) { /* x divides the polynomial: 0 is a root */
+    out[0] = rat_i(cst_i128_from_i64(0));
     return 1;
   }
   /* Enumerate divisors of |a0| and |an|. Bounded: a huge constant term makes
    * this search dishonest, so refuse instead of grinding. */
-  if (i128_abs(a0) > 100000 || i128_abs(an) > 100000)
+  if (cst_i128_cmp(i128_abs(a0), cst_i128_from_i64(100000)) > 0 ||
+      cst_i128_cmp(i128_abs(an), cst_i128_from_i64(100000)) > 0)
     return -1;
   int n = 0;
-  for (i128 pdiv = 1; pdiv <= i128_abs(a0) && n < max; pdiv++) {
-    if (a0 % pdiv != 0)
+  int64_t a0n = cst_i128_to_i64(i128_abs(a0));
+  int64_t ann = cst_i128_to_i64(i128_abs(an));
+  for (int64_t pdiv = 1; pdiv <= a0n && n < max; pdiv++) {
+    if (!cst_i128_is_zero(cst_i128_mod(a0, cst_i128_from_i64(pdiv))))
       continue;
-    for (i128 qdiv = 1; qdiv <= i128_abs(an) && n < max; qdiv++) {
-      if (an % qdiv != 0)
+    for (int64_t qdiv = 1; qdiv <= ann && n < max; qdiv++) {
+      if (!cst_i128_is_zero(cst_i128_mod(an, cst_i128_from_i64(qdiv))))
         continue;
       for (int sign = 0; sign < 2 && n < max; sign++) {
         rat_t r;
-        rat_norm(&r, sign ? -pdiv : pdiv, qdiv);
+        rat_norm(&r, cst_i128_from_i64(sign ? -pdiv : pdiv), cst_i128_from_i64(qdiv));
         /* evaluate at r: sum coef[i] * r^i */
-        rat_t acc = rat_i(0);
+        rat_t acc = rat_i(cst_i128_from_i64(0));
         int overflowed = 0;
         for (int i = p->deg; i >= 0; i--) {
           rat_t mul;
@@ -624,7 +632,7 @@ static int up_rational_roots(cst_math_t *m, const upoly_t *p, rat_t *out,
         if (rat_zero(acc)) {
           int dup = 0;
           for (int k = 0; k < n; k++)
-            if (out[k].n == r.n && out[k].d == r.d)
+            if (cst_i128_eq(out[k].n, r.n) && cst_i128_eq(out[k].d, r.d))
               dup = 1;
           if (!dup)
             out[n++] = r;
@@ -730,7 +738,7 @@ static node *integrate_by_parts(cst_math_t *m, node *n, int var, int depth,
   }
   /* du == 0 means u was a constant in var: the constant-factor path in the
    * caller should have taken it, so this is not a parts problem. */
-  node *zero = int_node(m, 0);
+  node *zero = int_node(m, cst_i128_from_i64(0));
   char *dut = canon_text(m, du);
   char *zt = zero ? canon_text(m, zero) : NULL;
   int du_zero = dut && zt && strcmp(dut, zt) == 0;
@@ -800,7 +808,7 @@ static node *integrate_by_parts(cst_math_t *m, node *n, int var, int depth,
 
 /* Evaluate a polynomial at a rational point, exactly. */
 static int up_eval_at(cst_math_t *m, const upoly_t *p, rat_t x, rat_t *out) {
-  rat_t acc = rat_i(0);
+  rat_t acc = rat_i(cst_i128_from_i64(0));
   for (int i = p->deg; i >= 0; i--) {
     rat_t t;
     if (rat_mul(acc, x, &t) != 0 || rat_add(t, p->c[i], &acc) != 0) {
@@ -819,9 +827,9 @@ static int up_deflate_linear(cst_math_t *m, const upoly_t *p, rat_t r,
   upoly_t f;
   up_init(&f);
   rat_t neg = r;
-  neg.n = -neg.n;
+  neg.n = cst_i128_neg(neg.n);
   f.c[0] = neg;
-  f.c[1] = rat_i(1);
+  f.c[1] = rat_i(cst_i128_from_i64(1));
   f.deg = 1;
   upoly_t rem;
   if (up_divmod(m, p, &f, q, &rem) != 0)
@@ -905,7 +913,7 @@ static int partial_fractions(cst_math_t *m, const upoly_t *num,
     rat_t a = cur.c[2], b = cur.c[1], c = cur.c[0];
     rat_t disc, four_ac, b2;
     if (rat_mul(b, b, &b2) != 0 || rat_mul(a, c, &four_ac) != 0 ||
-        rat_mul(four_ac, rat_i(4), &four_ac) != 0 ||
+        rat_mul(four_ac, rat_i(cst_i128_from_i64(4)), &four_ac) != 0 ||
         rat_sub(b2, four_ac, &disc) != 0) {
       snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
       return -1;
@@ -921,7 +929,7 @@ static int partial_fractions(cst_math_t *m, const upoly_t *num,
      * refuse otherwise, because arctan of a shifted argument is fine but a
      * irrational shift is not something to guess. */
     rat_t two_a, shift, s, t;
-    if (rat_mul(rat_i(2), a, &two_a) != 0 || rat_div(b, two_a, &shift) != 0 ||
+    if (rat_mul(rat_i(cst_i128_from_i64(2)), a, &two_a) != 0 || rat_div(b, two_a, &shift) != 0 ||
         rat_mul(shift, shift, &t) != 0 || rat_div(c, a, &s) != 0 ||
         rat_sub(s, t, &s) != 0) {
       snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
@@ -943,7 +951,7 @@ static int partial_fractions(cst_math_t *m, const upoly_t *num,
     out[n].lead = a;
     n++;
     cur.deg = 0;
-    cur.c[0] = rat_i(1);
+    cur.c[0] = rat_i(cst_i128_from_i64(1));
   }
   if (cur.deg > 0) {
     snprintf(m->err, sizeof m->err,
@@ -965,8 +973,8 @@ static int up_add2(cst_math_t *m, const upoly_t *a, const upoly_t *b,
   up_init(out);
   int d = a->deg > b->deg ? a->deg : b->deg;
   for (int i = 0; i <= d; i++) {
-    rat_t x = i <= a->deg ? a->c[i] : rat_i(0);
-    rat_t y = i <= b->deg ? b->c[i] : rat_i(0);
+    rat_t x = i <= a->deg ? a->c[i] : rat_i(cst_i128_from_i64(0));
+    rat_t y = i <= b->deg ? b->c[i] : rat_i(cst_i128_from_i64(0));
     if (rat_add(x, y, &out->c[i]) != 0) {
       snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
       return -1;
@@ -993,7 +1001,7 @@ static void up_deriv(const upoly_t *a, upoly_t *out) {
   up_init(out);
   for (int i = 1; i <= a->deg; i++) {
     rat_t t;
-    rat_norm(&t, (i128)i, 1);
+    rat_norm(&t, cst_i128_from_int(i), cst_i128_from_i64(1));
     rat_mul(a->c[i], t, &out->c[i - 1]);
   }
   out->deg = a->deg - 1;
@@ -1022,7 +1030,7 @@ static int pf_residues(cst_math_t *m, const upoly_t *num, const upoly_t *den,
   /* The product of every linear factor, for the leftover division. */
   upoly_t L;
   up_init(&L);
-  L.c[0] = rat_i(1);
+  L.c[0] = rat_i(cst_i128_from_i64(1));
   L.deg = 0;
   for (int i = 0; i < nt; i++) {
     if (!t[i].lin)
@@ -1030,9 +1038,9 @@ static int pf_residues(cst_math_t *m, const upoly_t *num, const upoly_t *den,
     upoly_t f, r;
     up_init(&f);
     rat_t neg = t[i].root;
-    neg.n = -neg.n;
+    neg.n = cst_i128_neg(neg.n);
     f.c[0] = neg;
-    f.c[1] = rat_i(1);
+    f.c[1] = rat_i(cst_i128_from_i64(1));
     f.deg = 1;
     if (up_mul(m, &L, &f, &r) != 0)
       return -1;
@@ -1041,7 +1049,7 @@ static int pf_residues(cst_math_t *m, const upoly_t *num, const upoly_t *den,
   /* Accumulate sum_i A_i * L/(x - r_i) as one polynomial. */
   upoly_t S;
   up_init(&S);
-  S.c[0] = rat_i(0);
+  S.c[0] = rat_i(cst_i128_from_i64(0));
   S.deg = -1;
   for (int i = 0; i < nt; i++) {
     if (!t[i].lin)
@@ -1065,9 +1073,9 @@ static int pf_residues(cst_math_t *m, const upoly_t *num, const upoly_t *den,
     upoly_t f, q, rem;
     up_init(&f);
     rat_t neg = t[i].root;
-    neg.n = -neg.n;
+    neg.n = cst_i128_neg(neg.n);
     f.c[0] = neg;
-    f.c[1] = rat_i(1);
+    f.c[1] = rat_i(cst_i128_from_i64(1));
     f.deg = 1;
     if (up_divmod(m, &L, &f, &q, &rem) != 0)
       return -1;
@@ -1086,13 +1094,13 @@ static int pf_residues(cst_math_t *m, const upoly_t *num, const upoly_t *den,
   upoly_t qpoly;
   up_init(&qpoly);
   qpoly.c[0] = t[nq].s;
-  qpoly.c[2] = rat_i(1);
+  qpoly.c[2] = rat_i(cst_i128_from_i64(1));
   qpoly.deg = 2;
   if (!rat_zero(t[nq].shift)) {
     /* Q(x) = x^2 + 2*shift*x + (shift^2 + s): the completed square shifted. */
     rat_t two;
     rat_t s2, sq;
-    if (rat_mul(rat_i(2), t[nq].shift, &two) == 0)
+    if (rat_mul(rat_i(cst_i128_from_i64(2)), t[nq].shift, &two) == 0)
       qpoly.c[1] = two;
     if (rat_mul(t[nq].shift, t[nq].shift, &sq) != 0 ||
         rat_add(sq, t[nq].s, &s2) != 0) {
@@ -1104,7 +1112,7 @@ static int pf_residues(cst_math_t *m, const upoly_t *num, const upoly_t *den,
   upoly_t kQ, kQS, first;
   if (up_scale(m, &qpoly, rest, &kQ) != 0 ||
       up_mul(m, &kQ, &S, &kQS) != 0 ||
-      up_sub_scaled(m, (upoly_t *)num, &kQS, rat_i(1), &first) != 0)
+      up_sub_scaled(m, (upoly_t *)num, &kQS, rat_i(cst_i128_from_i64(1)), &first) != 0)
     return -1;
   upoly_t kL, quotient, rem2;
   if (up_scale(m, &L, rest, &kL) != 0 ||
@@ -1123,8 +1131,8 @@ static int pf_residues(cst_math_t *m, const upoly_t *num, const upoly_t *den,
              quotient.deg);
     return -1;
   }
-  rat_t bco = quotient.deg >= 1 ? quotient.c[1] : rat_i(0);
-  rat_t cco = quotient.deg >= 0 ? quotient.c[0] : rat_i(0);
+  rat_t bco = quotient.deg >= 1 ? quotient.c[1] : rat_i(cst_i128_from_i64(0));
+  rat_t cco = quotient.deg >= 0 ? quotient.c[0] : rat_i(cst_i128_from_i64(0));
   t[nq].coef = bco;    /* B: the x coefficient of the numerator */
   t[nq].root = cco;    /* reused field: C, the constant term */
   (void)var;
@@ -1148,11 +1156,11 @@ static node *integrate_pf_term(cst_math_t *m, const pf_term *t, int var) {
   node *x = var_node(m, var);
   if (t->lin) {
     if (rat_zero(t->coef))
-      return int_node(m, 0);
+      return int_node(m, cst_i128_from_i64(0));
     /* x - r: the factor is written the way a reader expects, so the log's
      * argument is the pole's own factor and the "x != r" condition lines up
      * with what is printed. */
-    node *arg = bin_node(m, N_ADD, x, num_node(m, (rat_t){-t->root.n, t->root.d}));
+    node *arg = bin_node(m, N_ADD, x, num_node(m, (rat_t){cst_i128_neg(t->root.n), t->root.d}));
     if (!arg)
       return NULL;
     node *ln = func_node(m, F_LN, func_node(m, F_ABS, arg));
@@ -1172,7 +1180,7 @@ static node *integrate_pf_term(cst_math_t *m, const pf_term *t, int var) {
     return NULL;
   }
   rat_t two_a;
-  if (rat_mul(rat_i(2), t->lead, &two_a) != 0 || rat_zero(two_a)) {
+  if (rat_mul(rat_i(cst_i128_from_i64(2)), t->lead, &two_a) != 0 || rat_zero(two_a)) {
     snprintf(m->err, sizeof m->err, "exact coefficients overflowed");
     return NULL;
   }
@@ -1199,9 +1207,9 @@ static node *integrate_pf_term(cst_math_t *m, const pf_term *t, int var) {
   }
   if (!rat_zero(residual)) {
     /* (residual/sqrt(s)) atan((x+shift)/sqrt(s)) — needs sqrt(s) rational. */
-    i128 sn = 0, sd = 0;
-    if (t->s.n <= 0 || i128_sqrt(t->s.n, &sn) != 0 || sn * sn != t->s.n ||
-        i128_sqrt(t->s.d, &sd) != 0 || sd * sd != t->s.d) {
+    i128 sn = cst_i128_from_i64(0), sd = cst_i128_from_i64(0);
+    if (cst_i128_cmp(t->s.n, cst_i128_from_i64(0)) <= 0 || i128_sqrt(t->s.n, &sn) != 0 || !cst_i128_eq(cst_i128_mul_expr(sn, sn), t->s.n) ||
+        i128_sqrt(t->s.d, &sd) != 0 || !cst_i128_eq(cst_i128_mul_expr(sd, sd), t->s.d)) {
       char st[64];
       rat_text(t->s, st, sizeof st);
       snprintf(m->err, sizeof m->err,
@@ -1235,7 +1243,7 @@ static node *integrate_pf_term(cst_math_t *m, const pf_term *t, int var) {
       return NULL;
     acc = acc ? bin_node(m, N_ADD, acc, term) : term;
   }
-  return acc ? acc : int_node(m, 0);
+  return acc ? acc : int_node(m, cst_i128_from_i64(0));
 }
 
 /* A rational function integrated through its partial fractions. Returns NULL
@@ -1266,7 +1274,7 @@ static node *integrate_rational(cst_math_t *m, node *n, int var, int parts) {
   /* 2. Factor and solve for the residues. */
   pf_term terms[MAX_PF_TERMS];
   memset(terms, 0, sizeof terms);
-  rat_t rest = rat_i(1);
+  rat_t rest = rat_i(cst_i128_from_i64(1));
   int nt = partial_fractions(m, &proper, &den, var, terms, MAX_PF_TERMS,
                              &rest);
   if (nt < 0)
@@ -1304,9 +1312,9 @@ static node *integrate_rational(cst_math_t *m, node *n, int var, int parts) {
  * Pulling the sign out keeps the radicand positive and the result exact. */
 static node *real_cbrt_node(cst_math_t *m, rat_t v) {
   int neg = rat_neg(v);
-  rat_t mag = neg ? (rat_t){-v.n, v.d} : v;
+  rat_t mag = neg ? (rat_t){cst_i128_neg(v.n), v.d} : v;
   node *base = num_node(m, mag);
-  node *third = bin_node(m, N_DIV, int_node(m, 1), int_node(m, 3));
+  node *third = bin_node(m, N_DIV, int_node(m, cst_i128_from_i64(1)), int_node(m, cst_i128_from_i64(3)));
   node *pw = node_new(m, N_POW);
   if (!base || !third || !pw)
     return NULL;
@@ -1347,8 +1355,8 @@ static char *solve_cubic_cardano(cst_math_t *m, const upoly_t *poly, int var) {
   const char *v = m->vars[var];
   rat_t A = poly->c[3], B = poly->c[2], C = poly->c[1], D0 = poly->c[0];
   rat_t a2, a3, ac, b2, b3, abc, a2d, pp, qq, dq;
-  rat_t i2 = rat_i(2), i3 = rat_i(3), i4 = rat_i(4), i9 = rat_i(9),
-        i27 = rat_i(27);
+  rat_t i2 = rat_i(cst_i128_from_i64(2)), i3 = rat_i(cst_i128_from_i64(3)), i4 = rat_i(cst_i128_from_i64(4)), i9 = rat_i(cst_i128_from_i64(9)),
+        i27 = rat_i(cst_i128_from_i64(27));
   if (rat_mul(A, A, &a2) != 0 || rat_mul(a2, A, &a3) != 0 ||
       rat_mul(A, C, &ac) != 0 || rat_mul(B, B, &b2) != 0 ||
       rat_mul(B, b2, &b3) != 0 || rat_mul(ac, B, &abc) != 0 ||
@@ -1404,7 +1412,7 @@ static char *solve_cubic_cardano(cst_math_t *m, const upoly_t *poly, int var) {
         rat_div(ts, pp, &ts) != 0 || rat_mul(i2, pp, &two_p) != 0)
       goto ovf;
     td = ts; /* t = 3q/p, and the double root is -t = -3q/(2p) */
-    td.n = -td.n;
+    td.n = cst_i128_neg(td.n);
     if (rat_mul(i3, A, &three_a) != 0 || rat_div(B, three_a, &ra) != 0)
       goto ovf;
     rat_t x1, x2;
@@ -1421,9 +1429,9 @@ static char *solve_cubic_cardano(cst_math_t *m, const upoly_t *poly, int var) {
   }
   /* D > 0: exactly one real root. It is only nameable when D is a rational
    * square, which makes both radicands rational. */
-  i128 sn = 0, sd = 0;
-  int square = dq.d > 0 && i128_sqrt(dq.n, &sn) == 0 && sn * sn == dq.n &&
-               i128_sqrt(dq.d, &sd) == 0 && sd * sd == dq.d;
+  i128 sn = cst_i128_from_i64(0), sd = cst_i128_from_i64(0);
+  int square = cst_i128_cmp(dq.d, cst_i128_from_i64(0)) > 0 && i128_sqrt(dq.n, &sn) == 0 && cst_i128_eq(cst_i128_mul_expr(sn, sn), dq.n) &&
+               i128_sqrt(dq.d, &sd) == 0 && cst_i128_eq(cst_i128_mul_expr(sd, sd), dq.d);
   if (!square) {
     char dt[96], pt[96], qt[96];
     rat_text(dq, dt, sizeof dt);
@@ -1445,7 +1453,7 @@ static char *solve_cubic_cardano(cst_math_t *m, const upoly_t *poly, int var) {
   rat_norm(&s, sn, sd);
   if (rat_div(qq, i2, &half_q) != 0)
     goto ovf;
-  half_q.n = -half_q.n; /* -q/2 */
+  half_q.n = cst_i128_neg(half_q.n); /* -q/2 */
   if (rat_add(half_q, s, &U) != 0 || rat_sub(half_q, s, &V) != 0)
     goto ovf;
   /* The identity that makes t = u + v a root, checked exactly: u^3 + v^3 = -q
@@ -1462,10 +1470,10 @@ static char *solve_cubic_cardano(cst_math_t *m, const upoly_t *poly, int var) {
         rat_div(p3, i27, &prod) != 0 || rat_mul(U, V, &uv) != 0 ||
         rat_add(U, V, &sum) != 0)
       goto ovf;
-    prod.n = -prod.n; /* -p^3/27 */
+    prod.n = cst_i128_neg(prod.n); /* -p^3/27 */
     rat_t nq = qq;
-    nq.n = -nq.n;
-    if (uv.n != prod.n || uv.d != prod.d || sum.n != nq.n || sum.d != nq.d)
+    nq.n = cst_i128_neg(nq.n);
+    if (!cst_i128_eq(uv.n, prod.n) || !cst_i128_eq(uv.d, prod.d) || !cst_i128_eq(sum.n, nq.n) || !cst_i128_eq(sum.d, nq.d))
       ok = 0;
     if (!ok) {
       cst_buf_printf(&b,
@@ -1560,7 +1568,7 @@ static char *solve_cubic(cst_math_t *m, const upoly_t *p, int var) {
   if (p->deg >= 0 && !rat_zero(p->c[p->deg]) && !rat_one(p->c[p->deg])) {
     rat_t lead = p->c[p->deg];
     rat_t inv;
-    if (rat_div(rat_i(1), lead, &inv) != 0) {
+    if (rat_div(rat_i(cst_i128_from_i64(1)), lead, &inv) != 0) {
       cst_buf_t o = {0};
       cst_buf_printf(&o, "degree 3 in %s: the leading coefficient is not "
                          "invertible in exact arithmetic\n", m->vars[var]);
@@ -1601,9 +1609,9 @@ static char *solve_cubic(cst_math_t *m, const upoly_t *p, int var) {
     upoly_t factor;
     up_init(&factor);
     rat_t neg = roots[i];
-    neg.n = -neg.n;
+    neg.n = cst_i128_neg(neg.n);
     factor.c[0] = neg;
-    factor.c[1] = rat_i(1);
+    factor.c[1] = rat_i(cst_i128_from_i64(1));
     factor.deg = 1;
     upoly_t q, r;
     if (up_divmod(m, &cur, &factor, &q, &r) != 0)
@@ -1620,13 +1628,13 @@ static char *solve_cubic(cst_math_t *m, const upoly_t *p, int var) {
     rat_t last;
     if (rat_div(cur.c[0], cur.c[1], &last) != 0)
       return NULL;
-    last.n = -last.n;
+    last.n = cst_i128_neg(last.n);
     found[nf++] = last;
   } else if (cur.deg == 2) {
     rat_t a = cur.c[2], bq = cur.c[1], c0 = cur.c[0];
     rat_t b2, four_ac, disc;
     if (rat_mul(bq, bq, &b2) != 0 || rat_mul(a, c0, &four_ac) != 0 ||
-        rat_mul(four_ac, rat_i(4), &four_ac) != 0 ||
+        rat_mul(four_ac, rat_i(cst_i128_from_i64(4)), &four_ac) != 0 ||
         rat_sub(b2, four_ac, &disc) != 0) {
       cst_buf_printf(&b, "the remaining quadratic overflowed exact "
                          "arithmetic; refused rather than approximated\n");
@@ -1663,10 +1671,10 @@ static char *solve_cubic(cst_math_t *m, const upoly_t *p, int var) {
         cst_buf_printf(&b, "\ncheck: every root substitutes to exactly 0");
       return cst_buf_steal(&b);
     }
-    i128 sn = 0, sd = 0;
+    i128 sn = cst_i128_from_i64(0), sd = cst_i128_from_i64(0);
     int perfect = !rat_neg(disc) && i128_sqrt(disc.n, &sn) == 0 &&
-                  i128_sqrt(disc.d, &sd) == 0 && sn * sn == disc.n &&
-                  sd * sd == disc.d;
+                  i128_sqrt(disc.d, &sd) == 0 && cst_i128_eq(cst_i128_mul_expr(sn, sn), disc.n) &&
+                  cst_i128_eq(cst_i128_mul_expr(sd, sd), disc.d);
     if (!perfect) {
       char dt[96];
       rat_text(disc, dt, sizeof dt);
@@ -1681,12 +1689,12 @@ static char *solve_cubic(cst_math_t *m, const upoly_t *p, int var) {
     }
     rat_t sq, two_a, mid;
     rat_norm(&sq, sn, sd);
-    if (rat_mul(a, rat_i(2), &two_a) != 0 ||
+    if (rat_mul(a, rat_i(cst_i128_from_i64(2)), &two_a) != 0 ||
         rat_div(bq, two_a, &mid) != 0) {
       cst_buf_printf(&b, "coefficient overflow in the remaining quadratic\n");
       return cst_buf_steal(&b);
     }
-    mid.n = -mid.n;
+    mid.n = cst_i128_neg(mid.n);
     rat_t off;
     if (rat_div(sq, two_a, &off) != 0)
       return NULL;

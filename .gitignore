@@ -51,3 +51,9 @@ result
 hermit
 .peer_probe.out
 reports/
+
+# demo kernel build output
+kernel/build/
+
+# python bytecode from the rewrite helper
+__pycache__/

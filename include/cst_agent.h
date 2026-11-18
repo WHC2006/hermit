@@ -94,6 +94,12 @@ typedef struct {
   char workspace_root[4096];
   char session_path[4096];
   char api_base[512];
+  /* Set when api_base came from --api-base / HERMIT_API_BASE / OPENAI_BASE_URL
+   * rather than from the provider table. Switching provider then keeps the
+   * configured base instead of replacing it with the provider's own URL --
+   * which is what lets the browser demo route through its local http proxy,
+   * since the guest has no TLS and the page terminates it. */
+  int api_base_explicit;
   char api_key[512];
   char model[128];
   char provider[32];

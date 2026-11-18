@@ -80,11 +80,11 @@ static void print_mathml(cst_math_t *m, node *n, cst_buf_t *b) {
   switch (n->kind) {
   case N_NUM: {
     char nb[48], db[48];
-    int neg = n->num.n < 0;
-    i128_text(neg ? -n->num.n : n->num.n, nb, sizeof nb);
+    int neg = cst_i128_is_neg(n->num.n);
+    i128_text(neg ? cst_i128_neg(n->num.n) : n->num.n, nb, sizeof nb);
     if (neg)
       cst_buf_puts(b, "<mo>&#x2212;</mo>");
-    if (n->num.d == 1) {
+    if (cst_i128_eq(n->num.d, cst_i128_from_i64(1))) {
       cst_buf_printf(b, "<mn>%s</mn>", nb);
       return;
     }
