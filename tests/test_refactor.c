@@ -105,10 +105,11 @@ int main(void) {
   cst_tool_result_free(&r);
 
   /* 2. Dry run by default: nothing on disk changes. */
-  const char *before = strdup(rfile("src/a.c"));
+  char *before = strdup(rfile("src/a.c"));
   r = run(&ctx, mk("rename_symbol", "symbol", "Class", "new", "Klass", NULL));
   EXPECT(r.out && strstr(r.out, "dry run"), "rename defaults to a dry run");
   EXPECT(strcmp(before, rfile("src/a.c")) == 0, "dry run wrote nothing");
+  free(before);
   cst_tool_result_free(&r);
 
   /* 3. apply + code_only: code renamed, string and comment untouched. */
@@ -151,7 +152,7 @@ int main(void) {
   cst_tool_result_free(&r);
 
   /* 7. The approval preview summarises the plan and writes nothing. */
-  const char *pre = strdup(rfile("src/a.c"));
+  char *pre = strdup(rfile("src/a.c"));
   ctl_tool_call_t rc =
       mk("rename_symbol", "symbol", "Klass", "new", "Widget", NULL);
   char *pv = NULL;
@@ -161,6 +162,7 @@ int main(void) {
          "preview names the rename and the files");
   free(pv);
   EXPECT(strcmp(pre, rfile("src/a.c")) == 0, "preview wrote nothing");
+  free(pre);
 
   /* 8. move_file(fix_imports) repairs the includes that named the old path. */
   snprintf(p, sizeof(p), "%s/src/lib", g_ws);

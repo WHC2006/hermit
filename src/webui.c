@@ -2254,8 +2254,15 @@ static int h_extensions(cst_http_conn_t *c, void *ud) {
     cJSON_AddStringToObject(e, "desc", pi[i].desc);
     cJSON_AddNumberToObject(e, "tools", pi[i].ntools);
     cJSON_AddNumberToObject(e, "mcp", pi[i].nmcp);
+    cJSON_AddNumberToObject(e, "hooks", pi[i].nhooks);
     cJSON_AddBoolToObject(e, "skills", pi[i].nskills_root);
-    cJSON_AddStringToObject(e, "error", pi[i].error);
+    if (pi[i].version[0])
+      cJSON_AddStringToObject(e, "version", pi[i].version);
+    cJSON *errs = cJSON_AddArrayToObject(e, "errors");
+    for (int k = 0; k < pi[i].nerrors; k++)
+      cJSON_AddItemToArray(errs, cJSON_CreateString(pi[i].errors[k]));
+    if (pi[i].hook_error[0])
+      cJSON_AddStringToObject(e, "hook_error", pi[i].hook_error);
     cJSON_AddItemToArray(a, e);
   }
   a = cJSON_AddArrayToObject(o, "skills");

@@ -133,6 +133,9 @@ CORE_SRC = \
 	src/llm_openai.c \
 	src/llm_retry.c \
 	src/agent_loop.c \
+	src/compact.c \
+	src/prompt_build.c \
+	src/request_build.c \
 	src/agent_store.c \
 	src/json_baseline.c \
 	src/creds.c src/provider_switch.c \
@@ -144,7 +147,7 @@ CORE_SRC = \
 	src/hermit_glyph.c \
 	$(WEB_SRC)
 
-SRC = $(CORE_SRC) src/textsel.c src/tui.c src/main.c
+SRC = $(CORE_SRC) src/textsel.c src/tui.c src/tui_cmd.c src/tui_draw.c src/main.c
 OBJ = $(SRC:.c=.o)
 # The core as a static library: what the Qt app embeds in-process (app/), so
 # the GUI links the same engine the CLI/TUI/WebUI run. No TUI, no main.
@@ -193,6 +196,7 @@ TESTS = \
 	tests/test_shell_compact \
 	tests/test_skills \
 	tests/test_plugins \
+	tests/test_plugin_hooks \
 	tests/test_mcp \
 	tests/test_subagent \
 	tests/test_runtime \

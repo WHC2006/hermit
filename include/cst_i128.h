@@ -41,8 +41,13 @@ static inline cst_i128 cst_i128_from_i64(int64_t v) { return (cst_i128)v; }
 static inline cst_i128 cst_i128_from_u64(uint64_t v) { return (cst_i128)v; }
 static inline cst_i128 cst_i128_from_int(int v) { return (cst_i128)v; }
 
-/* 1 << bits, for the few places that need a power of two as a bound. */
-static inline cst_i128 cst_i128_pow2(int bits) { return (cst_i128)1 << bits; }
+/* 1 << bits, for the few places that need a power of two as a bound.
+ * The shift runs on the unsigned type: shifting a signed 1 into the sign bit
+ * (bits == 127) is undefined behaviour, and 2^127 is a value the kernel really
+ * does ask for (2^127 - 1 is its coefficient bound). */
+static inline cst_i128 cst_i128_pow2(int bits) {
+  return (cst_i128)((cst_u128)1 << bits);
+}
 
 static inline uint64_t cst_i128_to_u64(cst_i128 v) { return (uint64_t)v; }
 
@@ -71,8 +76,16 @@ static inline int cst_i128_fits_i64(cst_i128 v, int64_t *out) {
 
 /* ---------- sign ---------- */
 
-static inline cst_i128 cst_i128_neg(cst_i128 v) { return -v; }
-static inline cst_i128 cst_i128_abs(cst_i128 v) { return v < 0 ? -v : v; }
+static inline cst_i128 cst_i128_neg(cst_i128 v) {
+  /* -INT128_MIN is not representable; the unsigned view wraps to the same bit
+   * pattern instead of being undefined, which is what the software path
+   * produces too. */
+  return (cst_i128)((cst_u128)0 - (cst_u128)v);
+}
+static inline cst_i128 cst_i128_abs(cst_i128 v) {
+  /* abs(INT128_MIN) is 2^127, which is the same wrapped magnitude. */
+  return v < 0 ? cst_i128_neg(v) : v;
+}
 
 /* ---------- arithmetic with overflow reporting ---------- */
 
@@ -129,7 +142,9 @@ static inline int cst_i128_divmod(cst_i128 a, cst_i128 b, cst_i128 *q,
                                  cst_i128 *r) {
   if (b == 0)
     return -1;
-  if (a == (cst_i128)1 << 127 && b == -1)
+  /* INT128_MIN, spelled through pow2 for the same reason (1 << 127 on the
+   * signed type is undefined). */
+  if (a == cst_i128_pow2(127) && b == -1)
     return -1;
   *q = a / b;
   *r = a % b;

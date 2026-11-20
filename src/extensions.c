@@ -67,11 +67,14 @@ void cst_extensions_load(const cst_agent_config_t *cfg, char *report,
     cst_buf_printf(&b, "%d skill%s", ns, ns == 1 ? "" : "s");
   if (np > 0) {
     cst_plugin_info_t info[CST_PLUGINS_MAX];
-    int n = cst_plugins_info(info, CST_PLUGINS_MAX), nt = 0;
-    for (int i = 0; i < n; i++)
+    int n = cst_plugins_info(info, CST_PLUGINS_MAX), nt = 0, nh = 0;
+    for (int i = 0; i < n; i++) {
       nt += info[i].ntools;
-    cst_buf_printf(&b, "%s%d plugin%s (%d tool%s)", b.len ? " · " : "", np,
-                   np == 1 ? "" : "s", nt, nt == 1 ? "" : "s");
+      nh += info[i].nhooks;
+    }
+    cst_buf_printf(&b, "%s%d plugin%s (%d tool%s%s)", b.len ? " · " : "", np,
+                   np == 1 ? "" : "s", nt, nt == 1 ? "" : "s",
+                   nh ? ", hooks" : "");
   }
   int ready = 0, total = 0;
   cst_mcp_counts(&ready, &total);

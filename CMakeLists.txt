@@ -146,6 +146,9 @@ set(CST_CORE_SOURCES
   src/llm_openai.c
   src/llm_retry.c
   src/agent_loop.c
+  src/compact.c
+  src/prompt_build.c
+  src/request_build.c
   src/agent_store.c
   src/json_baseline.c
   src/creds.c
@@ -251,7 +254,7 @@ endif()
 set(CST_SOURCES src/main.c)
 
 if(CST_BUILD_TUI)
-  list(APPEND CST_SOURCES src/textsel.c src/tui.c)
+  list(APPEND CST_SOURCES src/textsel.c src/tui.c src/tui_cmd.c src/tui_draw.c)
 else()
   list(APPEND CST_SOURCES src/tui_stub.c)
 endif()
@@ -394,7 +397,7 @@ set(_CST_CORE_TESTS test_llm_body test_llm_retry test_prefix_stable test_sse_dec
     test_undo test_config test_ctx_budget test_models test_model_registry
     test_sandbox
     test_keymap test_shell_compact test_skills
-    test_plugins test_mcp test_subagent test_runtime test_realm test_discover
+    test_plugins test_plugin_hooks test_mcp test_subagent test_runtime test_realm test_discover
     test_peer_auth test_parliament test_lowil
     test_win_utf8 test_os_dir test_tmpdir
     test_tool_meta test_embed)

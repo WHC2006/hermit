@@ -208,7 +208,9 @@ static int line_defines(const char *line, size_t n, lang_t lang,
     }
   }
   for (const char *p = line; (p = strstr(p, sym)) != NULL; p += sl) {
-    if (is_ident((unsigned char)p[-1]) ||
+    /* p[-1] is only readable when the match is not at the very start of the
+     * line; a line that begins with the symbol has no left neighbour. */
+    if ((p > line && is_ident((unsigned char)p[-1])) ||
         (p + sl < line + n && is_ident((unsigned char)p[sl])))
       continue;
     const char *q = p + sl;

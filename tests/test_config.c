@@ -156,6 +156,7 @@ static void test_effort(void) {
   CHECK(body && strstr(body, "\"reasoning_effort\":\"high\""));
   /* a 400 on that gateway asks for the downgrade, exactly once */
   CHECK(cst_llm_effort_needs_downgrade(400, req.api_base, "high") == 1);
+  free(body);
   /* already low: nothing to downgrade */
   CHECK(cst_llm_effort_needs_downgrade(400, req.api_base, "low") == 0);
   /* a rate limit is not an effort refusal */

@@ -838,14 +838,16 @@ static void print_node_latex(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
   cst_buf_puts(b, "?");
 }
 
-/* Canonical text of a node, cached on the node. */
+/* Canonical text of a node, cached on the node. The cache lives in the same
+ * arena as the node: the arena is released as a block, so a malloc'd key
+ * would outlive it. */
 static const char *node_key(cst_math_t *m, node *n) {
   if (n->key)
     return n->key;
   cst_buf_t b = {0};
   print_node(m, n, 0, &b);
-  char *s = cst_buf_steal(&b);
-  n->key = s ? s : m_text(m, "?");
+  n->key = b.buf ? m_text(m, b.buf) : m_text(m, "?");
+  cst_buf_free(&b);
   return n->key;
 }
 
