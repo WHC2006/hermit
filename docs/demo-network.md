@@ -178,20 +178,106 @@ provider but override its base (a `--api-base` flag after selection), or to
 implement CONNECT tunnelling in the page -- the latter needs a real TCP relay,
 which is design 2 above and brings the 45x TLS penalty back.
 
-## What the demo needs
+## What the demo ships (current state)
+
+The historical sections above record designs that were tried; the CONNECT and
+base-URL problems they describe are solved in the running demo. The shipped
+shape is:
 
 ```
-hermit (guest, 32-bit)  --HTTP_PROXY-->  v86 fake router 192.168.86.1:80
-                                              |
-                                              v  adapter.fetch (page, TLS terminator)
-                                        api.deepseek.com over real TLS
+browser page --XHR/CORS--> COS (v86.wasm, bios, bzimage, initrd)
+      |
+      +-- V86 (serial0 = terminal, serial1 = control)
+            |
+            +-- init (/bin/sh, pid 1) waits for P on ttyS1
+                  |
+                  +-- env HERMIT_* /usr/bin/hermit   (key in process env only)
+                        |
+                        +-- HTTP_PROXY --> v86 fetch relay --> adapter.fetch
+                                                            -> https API
 ```
 
-- Kernel: `VIRTIO_CONSOLE`, `HVC_DRIVER`, `UNIX` (the console control queue
-  needs sockets). No CA bundle in the guest -- it never terminates TLS.
-- Guest init: `http://` base URL plus `HTTP_PROXY=http://192.168.86.1:80`.
-- Page: `relay_url: "fetch"`, the scheme-rewriting `adapter.fetch` above, and a
-  warning that the key is used directly from the visitor's browser.
+- Big boot images are served from Tencent COS
+  (`whctc-1341736153`, `ap-chengdu`), under a version prefix that is the
+  initramfs sha256 prefix. With CORS `GET/HEAD` from the page origin and
+  `Cache-Control: public, max-age=31536000, immutable`. Cold boot to the first
+  TUI frame dropped from ~20 s on the origin server to ~3 s on desktop.
+  Small assets (page, xterm, libv86, fonts) stay same-origin.
+- The page rewrites the guest's `http://` base URL to `https://` inside
+  `adapter.fetch`, so the Authorization header is not dropped by a redirect and
+  TLS terminates in the browser, not the 45x-slower guest.
+- **TokenHub / maas is an exception.** Its `POST` responses carry
+  `Access-Control-Allow-Origin: *`, but its gateway answers the CORS preflight
+  (`OPTIONS`) with `405` and no CORS headers, so any cross-origin request
+  carrying the visitor's `Authorization` header is blocked at the preflight
+  (DeepSeek answers preflight correctly; maas does not). Passing the key in a
+  query/body does not help -- maas requires the `Authorization` header. The page
+  therefore rewrites `tokenhub.tencentmaas.com/v1/*` to the same-origin path
+  `/th/v1/*`; the site's nginx `/th/` location forwards it to maas with the
+  header passed through in memory (`access_log off`, no key on disk, no stored
+  credential). Same-origin requests need no preflight. Verified end to end:
+  `17*23 -> 391` with `hy3 · tokenhub`, both `/th/v1/models` and
+  `/th/v1/chat/completions` carrying `Authorization`, zero direct maas fetches.
+- `/init` is a shell that stays as pid 1. It never starts hermit on its own:
+  the page's dialog sends `P <provider> <base64-key>` over the second UART
+  after init announces `READY` (which also means `-echo` is set, so the key is
+  not echoed). `W <rows> <cols>` does `stty` + `SIGWINCH`, `Q` stops hermit.
+  Commands are acked and retried because the UART FIFO drops early bytes.
+- **The key is never written to a file.** `P` writes only
+  `settings.json` (`{"provider": "..."}`) to skip hermit's first-run picker,
+  then launches exactly one child with `env HERMIT_API_KEY=<key>` plus the
+  provider-specific `HERMIT_<KEY_ENV>`, `HERMIT_PROVIDER`, `HERMIT_API_BASE`,
+  `HERMIT_MODEL`. Init keeps only a `cksum` digest for P idempotence, not the
+  key. `credentials` is removed if an older image left one.
+- The optional "remember" cookie is AES-256-GCM ciphertext with a
+  non-extractable key in IndexedDB; it is encryption at rest against the cookie
+  jar, not against same-origin script (no browser-only scheme can be).
+- Serial, not VGA, carries the terminal: CJK reaches xterm.js as UTF-8. ncurses'
+  OSC P palette writes are rewritten to OSC 4 by the page.
+- Mouse input is encoded by the page. DECSET 1000/1002 in the guest output is
+  also seen by xterm.js's parser, but its `CoreMouseService` emits X10
+  sequences on `onBinary`, while the serial port is wired only to `onData`.
+  `translatePalette()` watches CSI `? Pm h/l`, `applyDecPrivate()` tracks
+  9/1000/1002/1003 and 1006/1016, and the first serial frame force-enables
+  DRAG. DOM `mousedown/mousemove/mouseup/wheel` are encoded into X10 3-byte
+  `ESC [ M b x y` or SGR `ESC [ < b ; x ; y M/m` sequences and written to
+  ttyS0 with 1-based coordinates (ncurses subtracts 33 from each coordinate
+  byte).
+- The wheel listener is capture-phase and *always* calls `preventDefault()` +
+  `stopImmediatePropagation()`, including when mouse reporting is NONE.
+  Otherwise xterm.js's unconditional `scrollback:0` wheel fallback emits
+  `ESC[A` / `ESC[B` on `onData`; those arrow bytes get typed into hermit's
+  input box and leave ncurses parsing an unfinished escape, so the next
+  `ctrl+p` appears dead. Clicks are intentionally **not** stopped, so xterm's
+  own focus handler keeps keyboard input working after a click. Verified
+  locally after wheel/click: no `ESC[A/B` or `ESC[M` in the input, `ctrl+p`
+  still opens the palette, escape closes it, and wheeling moves the picker's
+  inverse-video selection.
+- Shift+Tab is translated in the page. The browser emits `ESC[Z`, but the
+  guest's ncurses build has enabled the kitty keyboard protocol and its TUI
+  binds the key as CSI u `ESC[9;2u`. Sending `ESC[Z` leaves the approval
+  label unchanged; sending `ESC[9;2u` cycles `auto -> YOLO -> ask` and prints
+  `approval: ...`. `attachCustomKeyEventHandler()` therefore intercepts only
+  unmodified Shift+Tab and writes the CSI u form to ttyS0.
+- Desktop density is a page-level choice, not a rendering bug. `fitGrid()`
+  targets a 140x38 grid and clamps the font to 11-20 px. Measured locally:
+  1280x800 -> 13 px / 152x39, 1440x900 -> 15 px / 183x42, 1920x1080 ->
+  18 px / 168x41, versus the old ~23 px / 120 columns on a 1920 panel. The
+  remaining empty middle and right-hand side panel are drawn by `src/tui.c`'s
+  `is_home()` / `layout()`: changing them requires rebuilding the 32-bit image
+  and re-uploading the COS prefix, not just deploying HTML.
+- tcc (i386) and musl headers/crt/lib are in the image. The pinned tcc build
+  has `CONFIG_TCC_CRTPREFIX=/usr/lib/i386-linux-gnu`, so `crt1.o`, `crti.o`,
+  `crtn.o` must exist at that path; `-L`/`-B` do not change it.
+  `demo/boot-hermit.mjs` boots the image in v86 and asserts env injection,
+  absence of `credentials`, and `tcc -o /tmp/t /tmp/t.c && /tmp/t`.
+
+Verification: `make check` green; `BOOT OK` 15/15; local desktop visit with
+real key answers `17*23 -> 391`; reload restores the encrypted cookie;
+iPhone 13 viewport reaches the TUI with the soft keys; local mouse tests see
+X10 bytes on serial0, a centre-cell click at 0-based (76,19) encodes as wire
+bytes (109,52), the input stays clean after wheel/click, the picker selection
+moves on wheel, and Shift+Tab cycles the approval label.
 
 ## Reproducing
 

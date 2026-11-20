@@ -9,9 +9,8 @@
   /* Self-hosted rather than a CDN link: the page is a single tarball on one
      host, it has to work offline once cached, and a third-party font origin
      would be one more thing to explain in a page that promises no server of
-     its own. Latin subset only -- the guest terminal cannot show CJK at all
-     (VGA text mode is one byte per cell), and the UI text that can is handled
-     by the system CJK stack below. */
+     its own. Latin subset only -- the guest writes UTF-8 on a serial line, so
+     CJK falls through to the system CJK stack below, exactly as the UI does. */
   @font-face {
     font-family: "JetBrains Mono";
     font-style: normal; font-weight: 400; font-display: swap;
@@ -26,13 +25,12 @@
   :root {
     color-scheme: dark;
     --panel: #0e0f12; --line: #1d2228;
-    /* One family for both layers. The terminal can only ever use the Latin
-       part, but sharing the stack keeps UI chrome and the grid on the same
-       rhythm instead of two subtly different monospaces. */
+    /* One family for both layers. CJK glyphs come from the system stack, but
+       sharing the monospace keeps UI chrome and the grid on the same rhythm. */
     --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
-    --ui: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace,
-          "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
-          "Source Han Sans SC", "WenQuanYi Micro Hei", sans-serif;
+    --ui: "JetBrains Mono", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+          "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei",
+          ui-monospace, monospace;
     --fg: #c8ccd2;
     --fg-dim: #7d8794;
     --fg-bright: #e6eaf0;
@@ -195,7 +193,7 @@
   #netwarn { color: #b08a4a; font-size: 11px; }
   #netwarn a, #keydlg code { color: var(--accent); }
   #keydlg {
-    max-width: 430px; padding: 0; border-radius: 14px;
+    width: min(460px, calc(100vw - 28px)); padding: 0; border-radius: 14px;
     background: #101419; color: var(--fg);
     border: 1px solid #232a33;
     box-shadow: 0 30px 70px -24px #000, 0 0 60px -40px #5f9ea0;
@@ -205,15 +203,18 @@
   #keydlg h2 { margin: 0 0 8px; font-size: 13px; letter-spacing: .06em; color: var(--fg-bright); font-weight: 700; }
   #keydlg p { margin: 0 0 12px; font-size: 12px; line-height: 1.55; color: #8d97a4; }
   #keydlg p.formats { font-size: 11px; color: #6f7a87; margin: 10px 0 0; }
-  #keydlg input {
+  #keydlg label { display: block; font-size: 11px; color: #8d97a4; margin: 10px 0 5px; }
+  #keydlg input, #keydlg select {
     width: 100%; padding: 9px 11px; border-radius: 7px;
     background: #0a0d11; border: 1px solid #262d36; color: #e6eaf0;
     font: inherit; font-size: 12.5px;
   }
-  #keydlg input:focus { outline: none; border-color: #3d5165; }
+  #keydlg input:focus, #keydlg select:focus { outline: none; border-color: #3d5165; }
+  #keydlg .remember { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; color: #8d97a4; font-size: 11.5px; }
+  #keydlg .remember input { width: auto; }
   #keydlg menu {
     display: flex; gap: 8px; justify-content: flex-end;
-    margin: 14px 0 0; padding: 0;
+    margin: 16px 0 0; padding: 0;
   }
   #keydlg menu button {
     padding: 7px 14px; border-radius: 7px; cursor: pointer;
@@ -221,6 +222,7 @@
     font: inherit; font-size: 12px;
   }
   #keydlg menu button#keysend { background: #1d3a3c; border-color: #2f5460; color: #a9d9d7; }
+  #keydlg menu button#keyforget { margin-right: auto; color: #8d7a6a; }
   @media (max-height: 520px) { #keybtn { display: none; } }
 </style>
 </head>
@@ -260,21 +262,35 @@
 
 <dialog id="keydlg">
   <form method="dialog">
-    <h2>API 密钥</h2>
+    <h2>连接模型</h2>
     <p>
-      粘贴在这里，不会被保存：密钥只是被送进访客机自己的 <code>/key</code>
-      提示符，真正访问模型服务的是你的浏览器。请求从你的 IP 带你的密钥发出 —
-      本页不留副本，也没有自己的服务器。
+      访客机先停在 <code>sh</code>；在这里设置服务商和密钥后，自动拉起
+      Hermit，并把密钥作为环境变量注入该进程。密钥不落盘：除 TokenHub
+      经本站同源转发外，请求由浏览器直接发往服务商，站点不保存密钥。
     </p>
+    <label for="keyprovider">服务商</label>
+    <select id="keyprovider">
+      <option value="deepseek">DeepSeek · deepseek-flash</option>
+      <option value="minimax">MiniMax · MiniMax-M2.7</option>
+      <option value="kimi">Kimi · kimi-k3</option>
+      <option value="kimi-code">Kimi Code · k3</option>
+      <option value="openai">OpenAI · gpt-4.1-mini</option>
+      <option value="teamorouter">TeamORouter · 在线列表</option>
+      <option value="tokenhub">TokenHub · hy3</option>
+    </select>
+    <label for="keyin">API 密钥</label>
     <input id="keyin" type="password" autocomplete="off" spellcheck="false"
            placeholder="sk-…">
-    <p class="formats">
-      兼容任何 OpenAI 接口；按 <code>ctrl+p</code> → provider 可在 DeepSeek、
-      Kimi、TokenHub 之间切换。
+    <label class="remember">
+      <input id="keyremember" type="checkbox"> 记住在此设备上（加密后存入 cookie）
+    </label>
+    <p class="formats" id="keyhint">
+      密钥只注入 Hermit 进程环境，不写进访客机文件；勾选"记住"才会以密文存入本设备。
     </p>
     <menu>
+      <button type="button" id="keyforget">忘记已保存的密钥</button>
       <button value="cancel">取消</button>
-      <button id="keysend" value="send">送入访客机</button>
+      <button id="keysend" value="send">启动终端</button>
     </menu>
   </form>
 </dialog>
@@ -340,18 +356,55 @@ const MIN_ROWS = 10, MAX_ROWS = 80;
 // Target grid at which the font is left alone. A bigger window then buys a
 // bigger font rather than 300 columns of 11px type; a smaller one shrinks the
 // grid first and only then the font.
-const COLS_TARGET = 120, ROWS_TARGET = 32;
-const MIN_FONT = 11, MAX_FONT = 26;
+//
+// These numbers decide how *dense* the terminal feels. The old 120x32 target
+// made fitGrid() inflate the font to ~23 px on a 1920x1080 panel so that 120
+// columns filled the width -- huge type, few columns, and a TUI that looked
+// nothing like a real Linux terminal (where ~14 px gives 150-190 columns).
+// A larger target keeps the font in a terminal-like 11-20 px range and lets
+// the column count grow with the window instead. Phone widths still clamp to
+// MIN_FONT, so touch sizing is unchanged.
+const COLS_TARGET = 140, ROWS_TARGET = 38;
+const MIN_FONT = 11, MAX_FONT = 20;
 // Must match --mono in the stylesheet, and the names must match the @font-face
 // above or xterm silently falls back to the system monospace and the grid
 // stops lining up with the UI around it.
-const FONT = '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace';
+const FONT = '"JetBrains Mono", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", ui-monospace, monospace';
 // Tighter than the 1.2 this used to be. The guest grid is a fixed 80x24, so
 // the panel can only be filled by growing the cells, and cell height comes out
 // of xterm's own font metrics (about 1.32em even at lineHeight 1). Measured at
 // 1920x1080: 1.2 -> 24px type filling 60% of the width, 1.0 -> 28px filling
 // 73%. The lower value is both bigger and closer to the terminal look.
 const LINE_HEIGHT = 1.0;
+
+// The 16 ANSI colours below mirror src/tui.c's palette. hermit sends
+// `init_color()` as OSC P (the Linux-console spelling) and xterm.js only
+// understands OSC 4, so without this the whole TUI falls back to the default
+// xterm cube: flat grey boxes and a muddy accent. translatePalette() below
+// rewrites the bytes too, for the same values.
+const TERM_THEME = {
+  background: "#0e0f12",
+  foreground: "#d1d4d9",
+  cursor: "#a9d9d7",
+  cursorAccent: "#0e0f12",
+  selectionBackground: "#28405c",
+  black: "#0e0f12",       // panel
+  red: "#d95151",         // error
+  green: "#66bf72",       // success
+  yellow: "#f68042",      // tools / crab orange
+  blue: "#277f94",        // brand teal
+  magenta: "#9957ad",     // eye purple
+  cyan: "#a9d9d7",        // prompt
+  white: "#d1d4d9",       // body text
+  brightBlack: "#80858f", // muted
+  brightRed: "#ff7b7b",
+  brightGreen: "#8fe79b",
+  brightYellow: "#ff9a62",
+  brightBlue: "#3aa3bd",
+  brightMagenta: "#c07fd6",
+  brightCyan: "#c6f2ef",
+  brightWhite: "#ffffff",
+};
 
 const term = new Terminal({
   cols: START_COLS,
@@ -360,17 +413,29 @@ const term = new Terminal({
   fontFamily: FONT,
   fontSize: 15,
   lineHeight: LINE_HEIGHT,
-  theme: {
-    background: "#0e0f12",
-    foreground: "#d2d4da",
-    cursor: "#a9d9d7",
-    selectionBackground: "#28405c",
-  },
+  theme: TERM_THEME,
   scrollback: 0,
   convertEol: false,
   allowProposedApi: true,
 });
 term.open(termEl);
+
+// hermit's palette lives in 256-colour indices (src/tui.c): a near-black
+// panel, two darker box grounds, muted labels, a brand teal, crab orange,
+// prompt cyan, success green and error red. xterm.js has its own fixed 256
+// cube, and 233/234/252 ... do not land anywhere near those values, which is
+// the second reason the TUI looked washed out. Define them explicitly with
+// OSC 4, which xterm.js implements, before the guest writes its first frame.
+// This is independent of the OSC P translation below: ncurses emits whichever
+// `initc` its terminfo entry has, and some builds emit neither.
+term.write([
+  [0,   "0e/0f/12"], [233, "0e/0f/12"], [234, "14/16/18"], [235, "1a/1b/1e"],
+  [244, "80/85/8f"], [252, "d1/d4/d9"], [255, "ff/ff/ff"],
+  [75,  "27/7f/94"], [152, "a9/d9/d7"], [216, "f6/80/42"],
+  [177, "99/57/ad"], [167, "d9/51/51"], [168, "a4/57/4f"],
+  [114, "66/bf/72"], [157, "af/ff/87"], [203, "ff/5f/5f"],
+  [22,  "00/5f/00"], [52,  "5f/00/00"], [176, "c0/7f/d6"],
+].map(([i, rgb]) => `\x1b]4;${i};rgb:${rgb}\x1b\\`).join(""));
 
 // Size the terminal to the window: pick a font, then as many whole cells as
 // fit at that font, then tell the guest what it got.
@@ -410,57 +475,78 @@ function cellMetrics(fs) {
 }
 
 let curFont = 0, curCols = START_COLS, curRows = START_ROWS;
-let wantedSize = "", ackedSize = "", guestUp = false, retryTimer = 0;
 
-// Second serial port, not the console: the console is hermit's stdio, and a
-// window size written into it would show up as garbage in the middle of the
-// TUI. init runs a reader on ttyS1 that turns "rows cols" into
-// `stty -F /dev/ttyS0 rows R cols C` plus a SIGWINCH, which is how ncurses
-// learns about it -- there is no pty layer here to do that for us.
+// ---------- control channel ----------
 //
-// The guest echoes back the size it applied, and that echo is not decoration:
-// this UART's receive buffer holds a handful of bytes and nothing reads it
-// until init's reader is running, so a size sent too early is partly dropped
-// and never parses. Measured, not assumed -- the first frame stayed 80x24 on a
-// 1440px window until this retry loop existed.
-function sendSize() {
-  if (!guestUp || !wantedSize) return;
-  // The newline is what ends the guest's `read`. Without it the two numbers
-  // sit in the tty line discipline unsplit, the reader blocks forever, and the
-  // only thing that ever comes back is whatever the terminal handed back
-  // mid-line -- a bare "125" that no retry could ever match.
-  emulator.serial_send_bytes(1, Array.from(new TextEncoder().encode(wantedSize + "\n")));
+// ttyS1 is NOT the console: it is init's stdin now. init stays as pid 1 and
+// reads one command per line from it:
+//
+//   W <rows> <cols>          window size (stty + SIGWINCH)
+//   P <provider> <b64key>    inject key via env, then start hermit
+//   Q                        stop hermit (init keeps waiting)
+//
+// Every command is acknowledged. The ack is not decoration: this UART's
+// receive FIFO holds only a handful of bytes and nothing drains it until
+// init's reader is running, so a command sent too early is silently truncated.
+// Retrying until the matching ack arrives is the only reliable handshake.
+//
+// Commands are queued rather than written immediately: init must not see a
+// P before the W that fixes the first frame, and only one command may be in
+// flight at a time or the acks cannot be attributed.
+const ctl = { queue: [], pending: null, timer: 0, up: false };
+function ctlWrite(line) {
+  // One line per command, newline included: the guest's `read` blocks until
+  // it arrives, and without it no ack can ever come back.
+  emulator.serial_send_bytes(1, Array.from(new TextEncoder().encode(line + "\n")));
 }
-function syncSize() {
-  clearTimeout(retryTimer);
-  retryTimer = 0;
-  if (!guestUp || !wantedSize || wantedSize === ackedSize) return;
-  sendSize();
-  retryTimer = setTimeout(syncSize, 500);
+function ctlPump() {
+  clearTimeout(ctl.timer); ctl.timer = 0;
+  if (!ctl.up) return;
+  if (ctl.pending) {
+    ctlWrite(ctl.pending.line);
+    ctl.timer = setTimeout(ctlPump, 600);
+    return;
+  }
+  const next = ctl.queue.shift();
+  if (!next) return;
+  ctl.pending = next;
+  ctlPump();
 }
-function tellGuestSize(rows, cols) {
-  wantedSize = `${rows} ${cols}`;
-  syncSize();
+function ctlSend(line, match, done) {
+  // A size is superseded by a newer size; a config is not.
+  if (line[0] === "W") ctl.queue = ctl.queue.filter((q) => q.line[0] !== "W");
+  ctl.queue.push({ line, match, done });
+  ctlPump();
 }
-
-// The guest's acknowledgement, once per applied change. Registered below, once
-// the emulator exists -- all of this runs at script load, and `emulator` is a
-// const further down.
-function onAckByte(byte) {
+function onCtlByte(byte) {
   ackBuf += serial1Dec.decode(Uint8Array.of(byte), { stream: true });
   let nl;
   while ((nl = ackBuf.indexOf("\n")) >= 0) {
     const line = ackBuf.slice(0, nl).trim();
     ackBuf = ackBuf.slice(nl + 1);
-    if (!line) continue;
-    ackedSize = line;
-    if (wantedSize === ackedSize) { clearTimeout(retryTimer); retryTimer = 0; }
-    else syncSize();
+    // init announces that ttyS1 is drained and -echo is in place. Until then
+    // the kernel echoes every byte back, so sending a P line (which carries the
+    // base64 key) would put it on this channel for anyone to read.
+    if (line === "READY" && !ctl.up) { ctl.up = true; ctlPump(); continue; }
+    const p = ctl.pending;
+    if (!p || !line || !p.match(line)) continue;
+    ctl.pending = null;
+    clearTimeout(ctl.timer); ctl.timer = 0;
+    p.done?.(line);
+    ctlPump();
   }
-  if (ackBuf.length > 64) ackBuf = ackBuf.slice(-64);
+  if (ackBuf.length > 128) ackBuf = ackBuf.slice(-128);
 }
 const serial1Dec = new TextDecoder("utf-8");
 let ackBuf = "";
+
+let wantedSize = "";
+function tellGuestSize(rows, cols) {
+  const w = `W ${rows} ${cols}`;
+  if (w === wantedSize) return;
+  wantedSize = w;
+  ctlSend(w, (line) => line === w);
+}
 
 function fitGrid() {
   const maxW = termEl.clientWidth, maxH = termEl.clientHeight;
@@ -513,12 +599,19 @@ for (const face of ["400 16px \"JetBrains Mono\"", "700 16px \"JetBrains Mono\""
   document.fonts?.load?.(face).then(refit).catch(() => {});
 }
 
+// Big boot images live on Tencent COS, not the small demo host. The prefix is
+// the initramfs sha256 prefix: bump it with the image and every URL changes at
+// once, so the immutable 1-year cache can never serve a stale initrd beside a
+// new kernel. COS is configured with CORS for this origin (GET/HEAD) -- without
+// it the browser's XHR for these ArrayBuffers is blocked. Small assets (this
+// page, xterm, libv86, fonts) stay same-origin.
+const COS = "https://whctc-1341736153.cos.ap-chengdu.myqcloud.com/hermit-demo/6d891f5e2bd0";
 const VM_CONFIG = {
-  wasm_path: "v86.wasm",
-  bios: { url: "seabios.bin" },
-  vga_bios: { url: "vgabios.bin" },
-  bzimage: { url: "vmlinuz.bin" },
-  initrd: { url: "initramfs.cpio.gz" },
+  wasm_path: `${COS}/v86.wasm`,
+  bios: { url: `${COS}/seabios.bin` },
+  vga_bios: { url: `${COS}/vgabios.bin` },
+  bzimage: { url: `${COS}/vmlinuz.bin` },
+  initrd: { url: `${COS}/initramfs.cpio.gz` },
   // console=ttyS0 on purpose, and it is not a pessimisation any more: hermit's
   // stdio is the serial port, so its own UTF-8 reaches the page byte for byte.
   //
@@ -551,9 +644,9 @@ const VM_CONFIG = {
 };
 const emulator = new V86(VM_CONFIG);
 
-// The other half of the resize handshake (see onAckByte above); wired here
+// The other half of the control handshake (see onCtlByte above); wired here
 // because listeners can only be added once the emulator exists.
-emulator.add_listener("serial1-output-byte", onAckByte);
+emulator.add_listener("serial1-output-byte", onCtlByte);
 
 // Debug handle. The emulator and terminal are script-scoped otherwise, which
 // makes a deployed page impossible to inspect from the console -- and the
@@ -622,6 +715,9 @@ emulator.add_listener("emulator-ready", () => {
   setPhase("booting", "启动中", "引导内核…");
   bar.style.width = "100%";
   bootMsg.textContent = "引导内核…";
+  // The channel is NOT opened here: init sends READY once it has disabled
+  // echo on ttyS1. Opening it earlier would echo the P line (and thus the
+  // base64 key) straight back to this page. onCtlByte() flips ctl.up.
 });
 
 // ---------- network ----------
@@ -651,13 +747,23 @@ function installTlsTerminator() {
   // this fetch upgrades); getting hermit to emit that is not solved yet, so the
   // CONNECT case is deliberately left unimplemented rather than half-done.
   const plain = /^http:\/\/(?!localhost\b|127\.0\.0\.1\b)/;
-  relay.fetch = (url, opts) =>
-    fetch(url.replace(plain, "https://"), opts).catch((e) => {
+  // TokenHub/maas answers OPTIONS with 405 and NO Access-Control-Allow-Origin,
+  // so a cross-origin request carrying the visitor's Authorization header is
+  // blocked at the preflight (measured). Its POST responses do carry ACAO:*,
+  // which makes the failure look intermittent -- it is not. Rewrite it to a
+  // same-origin path that nginx forwards to maas, so no preflight happens.
+  // The key still travels only in this request's header, in memory.
+  const maas = /^https?:\/\/tokenhub\.tencentmaas\.com\//;
+  relay.fetch = (url, opts) => {
+    const target = String(url).replace(maas, location.origin + "/th/");
+    return fetch(target.startsWith(location.origin) ? target
+                                                    : target.replace(plain, "https://"), opts).catch((e) => {
       // A mixed-content or CORS failure here is worth one visible line rather
       // than a silent 502 inside the guest.
       netWarn(`请求失败：${e.message}`, true);
       throw e;
     });
+  };
   relay.__tls = true;
   return true;
 }
@@ -707,6 +813,84 @@ const netPoll = setInterval(() => {
 // The cost is also *lower* than the framebuffer poll: ~3.4 KB and ~2 s to the
 // picker, against polling 2000 cells every 120 ms.
 
+// ncurses emits `init_color()` through terminfo's `initc`. With TERM=linux
+// that spelling is OSC P (ESC ] P <hex index> <rrggbb>), which xterm.js does
+// not implement -- it silently drops it and hermit's carefully chosen palette
+// is lost. xterm.js does implement OSC 4, so rewrite P into
+// `ESC ] 4; <index> ; rgb:rr/gg/bb ST` before writing.
+//
+// It is a byte-level rewrite, not a regex on whole frames: v86 delivers one
+// byte at a time and a sequence can be split anywhere. The state machine runs
+// after UTF-8 decoding (which only ever holds back *text* bytes), so the OSC
+// bytes here are still the original ASCII ones.
+const paletteState = { mode: "text", buf: "" };
+function translatePalette(text) {
+  let out = "";
+  for (const ch of text) {
+    if (paletteState.mode === "text") {
+      if (ch === "\x1b") { paletteState.mode = "esc"; paletteState.buf = ""; }
+      else out += ch;
+      continue;
+    }
+    if (paletteState.mode === "esc") {
+      if (ch === "]") { paletteState.mode = "osc"; paletteState.buf = ""; }
+      else if (ch === "[") { paletteState.mode = "csi"; paletteState.buf = ""; }
+      else { out += "\x1b" + ch; paletteState.mode = "text"; }
+      continue;
+    }
+    // CSI: watch DEC private modes (CSI ? Pm h/l). The guest asks the terminal
+    // to enable mouse reporting here; xterm.js would normally consume these on
+    // its own parser, but our guest output is replayed through term.write()
+    // and xterm does NOT forward them to its mouse service. We track them
+    // ourselves so pointer/wheel events can be encoded back to the guest.
+    if (paletteState.mode === "csi") {
+      paletteState.buf += ch;
+      if (/[a-zA-Z@`~]/.test(ch)) {
+        const body = paletteState.buf.slice(0, -1), final = ch;
+        if (body.startsWith("?") && (final === "h" || final === "l")) {
+          const on = final === "h";
+          for (const num of body.slice(1).split(";").map(Number)) {
+            applyDecPrivate(num, on);
+          }
+        }
+        out += "\x1b[" + paletteState.buf;
+        paletteState.mode = "text";
+      } else if (paletteState.buf.length > 32) {
+        out += "\x1b[" + paletteState.buf;
+        paletteState.mode = "text";
+      }
+      continue;
+    }
+    // OSC: collect until BEL or ST. P is the Linux-console palette write.
+    if (ch === "\x07" || (ch === "\\" && paletteState.buf.endsWith("\x1b"))) {
+      const body = paletteState.buf.replace(/\x1b$/, "");
+      const m = /^P([0-9a-fA-F])([0-9a-fA-F]{6})$/.exec(body);
+      if (m) {
+        const idx = parseInt(m[1], 16), rgb = m[2].toLowerCase();
+        out += `\x1b]4;${idx};rgb:${rgb.slice(0, 2)}/${rgb.slice(2, 4)}/${rgb.slice(4, 6)}\x1b\\`;
+        // Keep the theme object in step so a later resize/redraw uses the
+        // same colours (xterm's OSC 4 changes its runtime palette only).
+        const keys = ["black", "red", "green", "yellow", "blue", "magenta",
+                      "cyan", "white", "brightBlack", "brightRed", "brightGreen",
+                      "brightYellow", "brightBlue", "brightMagenta", "brightCyan",
+                      "brightWhite"];
+        if (keys[idx]) TERM_THEME[keys[idx]] = "#" + rgb;
+      } else {
+        out += "\x1b]" + body + (ch === "\x07" ? "\x07" : "\x1b\\");
+      }
+      paletteState.mode = "text";
+      continue;
+    }
+    paletteState.buf += ch;
+    // Guard against a malformed/never-terminated OSC eating the whole frame.
+    if (paletteState.buf.length > 64) {
+      out += "\x1b]" + paletteState.buf;
+      paletteState.mode = "text";
+    }
+  }
+  return out;
+}
+
 // v86 hands over serial output one byte at a time. Decoding per byte would
 // break every multi-byte UTF-8 sequence, so bytes are collected and decoded
 // with a streaming decoder that holds back an incomplete tail until the rest
@@ -719,17 +903,16 @@ emulator.add_listener("serial0-output-byte", (byte) => {
   if (!text) return;
   if (!sawSerial) {
     sawSerial = true;
-    // First real byte from the guest: the loading panel has done its job.
+    // First byte from hermit (not from init -- init only speaks on ttyS1):
+    // the loading panel has done its job.
     bootEl.hidden = true;
     if (phase === "booting") setPhase("running", "运行中", "hermit 1.1.1");
-    // The guest's size reader only exists once init has run, which is now --
-    // anything written to ttyS1 before this point went into a FIFO nothing was
-    // draining. Start the handshake: send the current size and keep resending
-    // it until the guest acknowledges it.
-    guestUp = true;
-    syncSize();
+    // ncurses enables mouse reporting (DECSET 1000/1002, no SGR 1006) as it
+    // starts. Enable our encoder from the first frame on rather than hoping to
+    // catch those escapes; the guest's own mode writes can still refine it.
+    applyDecPrivate(1002, true);
   }
-  term.write(text);
+  term.write(translatePalette(text));
 });
 
 
@@ -772,6 +955,16 @@ function sendCtrl(letter) {
 
 term.attachCustomKeyEventHandler((e) => {
   if (e.type !== "keydown") return true;
+  // The guest enables ncurses' kitty keyboard protocol, where Shift+Tab is
+  // reported as CSI u `ESC [ 9 ; 2 u`. Browsers/xterm.js emit the older
+  // `ESC [ Z`; ncurses in this image does not turn that back into KEY_BTAB,
+  // so the approval-cycle binding never fires. Send the exact sequence the
+  // guest's own key decoder expects (verified: it prints "approval: YOLO").
+  if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    sendSerial("\x1b[9;2u");
+    e.preventDefault();
+    return false;
+  }
   // xterm would translate ctrl chords itself, but doing it here keeps one code
   // path with the on-screen buttons and avoids the browser stealing some of
   // them (ctrl+p is print, ctrl+u is view-source in some browsers).
@@ -787,7 +980,149 @@ term.attachCustomKeyEventHandler((e) => {
 // onData is the single input path: xterm has already converted the key event
 // into the bytes a terminal sends, including escape sequences, control
 // characters and UTF-8 for anything a keyboard can type.
+// Mouse events are encoded on the capture phase below. xterm's own
+// CoreMouseService emits X10 sequences on onBinary, which this page does NOT
+// forward; only onData is wired to the serial port. Keyboard shortcuts still
+// come through onData unchanged.
 term.onData((data) => sendSerial(data));
+
+
+// ---------- mouse ----------
+//
+// hermit's ncurses TUI enables mouse reporting with DECSET 1000 (mousemask)
+// and DECSET 1002 (apply_mouse). It never sends 1006/SGR -- measured from the
+// guest's serial output: ?7h ?25h ?2004h ?1000h ?1002h, no ?1006h. Those
+// escapes also reach xterm.js's parser (term.write consumes them), but xterm
+// puts its own mouse sequences on onBinary, not onData. Since only onData is
+// forwarded to ttyS0, the page has to encode DOM pointer events itself.
+//
+// The bug this replaces: with scrollback:0, xterm's *unconditional* wheel
+// handler emits ESC[A / ESC[B on onData whenever mouse reporting is inactive
+// (before the first frame, or after hermit's /mouse toggles it off). Those
+// arrow bytes land in hermit's input box and leave ncurses waiting for the
+// rest of an escape sequence, so the next ctrl+... shortcut appears dead.
+// The wheel listener below therefore claims the DOM event in capture phase
+// even when our protocol is NONE: preventDefault + stopImmediatePropagation
+// before xterm's fallback can run, then send at most one X10 event if the
+// guest actually wants mouse reporting.
+//
+// The wire format is the classic 3-byte X10 `ESC [ M <b> <x> <y>` form with
+// 1-based coordinates: xterm.js increments its 0-based cells before encoding,
+// and ncurses subtracts 33 from each coordinate byte to get curses' 0-based
+// cells. We default to DRAG (1002) on the first serial frame because v86
+// delivers those escapes byte-at-a-time and the first frame can be split
+// across decode calls; applyDecPrivate() can still refine the protocol/encoding
+// if the guest emits a different set of modes.
+const mouse = { protocol: "NONE", encoding: "DEFAULT" };
+function applyDecPrivate(num, on) {
+  // Protocol: pick the most capable enabled one. 1003 (any) > 1002 (drag) >
+  // 1000 (VT200) > 9 (X10). SGR 1006 is tracked separately as an encoding;
+  // this guest emits 1000/1002 and no 1006.
+  if (num === 9 || num === 1000 || num === 1002 || num === 1003) {
+    mouse.on = mouse.on || {};
+    mouse.on[num] = on;
+    mouse.protocol = mouse.on[1003] ? "ANY" : mouse.on[1002] ? "DRAG"
+                   : mouse.on[1000] ? "VT200" : mouse.on[9] ? "X10" : "NONE";
+  } else if (num === 1006 || num === 1016) {
+    mouse.sgr = on && num === 1006;
+    mouse.encoding = mouse.sgr ? "SGR" : "DEFAULT";
+  }
+}
+mouse.on = {};
+mouse.sgr = false;
+
+// Return 1-based cell coordinates for the wire. xterm.js's
+// _positionFromMouseEvent produces 0-based cells, but CoreMouseService then
+// increments them before DEFAULT/SGR encoding; ncurses subtracts 1 again.
+// Match that here by measuring the rendered .xterm-screen and clamping to
+// the grid.
+function mouseCell(e) {
+  const screen = termEl.querySelector(".xterm-screen");
+  if (!screen) return null;
+  const r = screen.getBoundingClientRect();
+  const cw = r.width / term.cols, ch = r.height / term.rows;
+  // Wire coordinates are 1-based. Clamp to the last cell so a click just
+  // outside the grid still lands inside it.
+  const col = Math.max(1, Math.min(term.cols, Math.floor((e.clientX - r.left) / cw) + 1));
+  const row = Math.max(1, Math.min(term.rows, Math.floor((e.clientY - r.top) / ch) + 1));
+  return [col, row];
+}
+
+// Button/bit encoding identical to xterm.js CoreMouseService (the `c()`
+// helper): low 2 bits = button, +64 for wheel, +32 for motion, modifiers.
+function mouseCode(button, action, e) {
+  let i = (e.ctrlKey ? 16 : 0) | (e.shiftKey ? 4 : 0) | (e.altKey ? 8 : 0);
+  if (button === 4 || button === 5) {           // wheel up / down
+    i |= 64;
+    i |= button === 4 ? 0 : 1;
+  } else {
+    i |= button & 3;
+    if (action === 1) { /* press */ }
+    else if (action === 0) i |= 3;             // release
+    if (action === 32) i |= 32;                // motion while held
+  }
+  return i;
+}
+
+// Encode one event into the bytes the guest's ncurses expects. Returns "" if
+// the current protocol does not report this kind of event (e.g. X10 ignores
+// wheel; SGR off falls back to the 3-byte X10 form).
+function encodeMouse(button, action, col, row, e) {
+  if (mouse.protocol === "NONE") return "";
+  const wheel = button === 4 || button === 5;
+  if (mouse.protocol === "X10" && (wheel || action !== 1)) return "";
+  if (mouse.protocol === "VT200" && action === 32) return "";
+  const code = mouseCode(button, action, e);
+  if (mouse.encoding === "SGR") {
+    const last = (action === 0 && !wheel) ? "m" : "M";
+    return `\x1b[<${code};${col};${row}${last}`;
+  }
+  // DEFAULT (X10/VT200 3-byte): 1-based cells <= 223 fit after +32.
+  let b = code;
+  if (b + 32 > 255 || col + 32 > 255 || row + 32 > 255) return "";
+  return "\x1b[M" + String.fromCharCode(b + 32, col + 32, row + 32);
+}
+
+function sendMouse(button, action, e) {
+  if (mouse.protocol === "NONE") return;
+  const cell = mouseCell(e);
+  if (!cell) return;
+  const seq = encodeMouse(button, action, cell[0], cell[1], e);
+  if (seq) sendSerial(seq);
+}
+
+// Wheel: xterm.js encodes wheel as button 4 with action up/down, which on the
+// wire is the +64 bit (64 up, 65 down). ncurses maps those to BUTTON4/5 and
+// scrolls the transcript. X10 itself has no wheel events, so skip it there.
+// All listeners use capture phase so they run before xterm.js's handlers on
+// inner elements. Only the wheel event is stopImmediatePropagation()-ed: click
+// events must still reach xterm's own focus handler (and the term.focus()
+// listener at the bottom of this file), or keyboard shortcuts stop working
+// after a click.
+let dragging = 0;
+const MOUSE_OPTS = { capture: true };
+termEl.addEventListener("mousedown", (e) => {
+  if (!e.button) { dragging = 1; sendMouse(0, 1, e); }
+}, MOUSE_OPTS);
+termEl.addEventListener("mousemove", (e) => {
+  if (dragging && mouse.protocol !== "NONE" && mouse.protocol !== "X10")
+    sendMouse(0, 32, e);   // motion while button held -> drag selection
+}, MOUSE_OPTS);
+window.addEventListener("mouseup", (e) => {
+  if (dragging && !e.button) { dragging = 0; sendMouse(0, 0, e); }
+}, MOUSE_OPTS);
+termEl.addEventListener("wheel", (e) => {
+  // Always claim the wheel: xterm's scrollback:0 fallback would otherwise
+  // emit arrow keys on onData when mouse reporting is off. Do not scroll the
+  // page either; the guest owns the wheel.
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (mouse.protocol === "NONE") return;
+  sendMouse(e.deltaY < 0 ? 4 : 5, 1, e);
+}, { passive: false, capture: true });
+termEl.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+}, MOUSE_OPTS);
 
 
 // ---------- on-screen keys ----------
@@ -856,101 +1191,162 @@ KEYS.addEventListener("pointerleave", stopRepeat);
 // the next character is swallowed.
 KEYS.addEventListener("mousedown", (e) => e.preventDefault());
 
-// ---------- api key ----------
+// ---------- provider + api key ----------
 //
-// The key has to end up inside the guest, because that is where hermit keeps
-// it and where /key writes it. It is never held here beyond the keystrokes: the
-// field is cleared as soon as the keys are sent, and nothing is stored.
+// The dialog opens on every visit and owns the guest's configuration: init
+// (pid 1) is a shell waiting on ttyS1 and will not start hermit until it gets
+// a P line. That replaces two earlier mechanisms, both of which were fragile:
+// typing the key into hermit's own `key:` prompt (the startup provider picker
+// owned the keyboard and the key was echoed next to "No matches"), and a
+// fixed provider baked into init (which sent minimax model names to the
+// deepseek endpoint and came back 400).
 //
-// Typing it is the only route. The guest's tty has no clipboard, and the paste
-// handler above deliberately drops control characters, so a direct keystroke
-// walk is both simpler and closer to what a person at a keyboard would do.
+// Nothing is stored unless the visitor ticks "remember". Then the key is
+// encrypted with a *per-browser, non-extractable* AES-GCM key kept in
+// IndexedDB and only the ciphertext goes into a cookie. That is honest
+// encryption at rest against anyone reading the cookie jar; it is not
+// protection against script running in this origin -- no browser-only scheme
+// can be, and saying otherwise would be a lie in a dialog about secrets.
 const keydlg = $("keydlg");
 const keyin = $("keyin");
+const keyprovider = $("keyprovider");
+const keyremember = $("keyremember");
 const keybtn = $("keybtn");
+const keyhint = $("keyhint");
+const COOKIE = "hermit_demo_cred";
 
-// What the guest is showing, as text. xterm keeps the rendered rows in the DOM,
-// so reading them answers the one question that matters before typing a secret:
-// is a prompt up, or is some other dialog holding the keyboard?
-function pageScreenText() {
-  const rows = termEl.querySelectorAll(".xterm-rows > div");
-  let s = "";
-  for (const r of rows) s += r.textContent + "\n";
-  return s;
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64url = (s) => {
+  const t = s.replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(t + "=".repeat((4 - t.length % 4) % 4));
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+};
+function getCookie(name) {
+  const hit = document.cookie.split("; ").find((c) => c.startsWith(name + "="));
+  return hit ? decodeURIComponent(hit.slice(name.length + 1)) : "";
+}
+function setCookie(name, value, days) {
+  const max = days ? `; Max-Age=${days * 86400}` : "";
+  document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; SameSite=Lax; Secure${max}`;
+}
+function dropCookie(name) {
+  document.cookie = `${name}=; Path=/; Max-Age=0; SameSite=Lax; Secure`;
 }
 
-// hermit's startup frame asks for a key at its own `key:` prompt, so the dialog
-// types the secret there and presses Enter.
-//
-// The delay is not cosmetic even on the serial path: the guest is running under
-// an interpreter, so its tty input buffer is filled faster than a 16550 with a
-// 16-byte FIFO can drain it if the whole secret is written at once, and a
-// silent truncation is the worst possible failure for a key. Sending in small
-// chunks with a pause keeps every byte.
-async function typeIntoGuest(text, perChar = 12) {
-  for (const ch of text) {
-    sendSerial(ch);
-    await new Promise((r) => setTimeout(r, perChar));
-  }
+// IndexedDB holds the AES key; the cookie holds the ciphertext. Splitting them
+// means copying the cookie to another browser yields undecryptable bytes.
+function idbKeyStore() {
+  return new Promise((resolve) => {
+    const req = indexedDB.open("hermit-demo", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("keys");
+    req.onerror = () => resolve(null);
+    req.onsuccess = () => resolve(req.result);
+  });
+}
+async function cryptoKey() {
+  if (!globalThis.crypto?.subtle || !globalThis.indexedDB) return null;
+  const db = await idbKeyStore();
+  if (!db) return null;
+  const saved = await new Promise((resolve) => {
+    const r = db.transaction("keys", "readonly").objectStore("keys").get("k");
+    r.onsuccess = () => resolve(r.result || null);
+    r.onerror = () => resolve(null);
+  });
+  if (saved) return saved;
+  const k = await crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  await new Promise((resolve) => {
+    const w = db.transaction("keys", "readwrite").objectStore("keys").put(k, "k");
+    w.onsuccess = resolve; w.onerror = resolve;
+  });
+  return k;
+}
+async function saveCred(provider, key) {
+  const k = await cryptoKey();
+  if (!k) { netWarn("此浏览器不支持加密存储，密钥未保存", false, 8000); return; }
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plain = new TextEncoder().encode(JSON.stringify({ p: provider, k: key }));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, plain);
+  // v1.<iv>.<ciphertext>; the version lets a future format be rejected rather
+  // than silently mis-decrypted into a garbage key.
+  setCookie(COOKIE, "v1." + b64url(iv) + "." + b64url(ct), 90);
+}
+async function loadCred() {
+  const raw = getCookie(COOKIE);
+  if (!raw.startsWith("v1.")) return null;
+  const [, iv, ct] = raw.split(".");
+  if (!iv || !ct) return null;
+  try {
+    const k = await cryptoKey();
+    if (!k) return null;
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: unb64url(iv) }, k, unb64url(ct));
+    const o = JSON.parse(new TextDecoder().decode(plain));
+    return typeof o.p === "string" && typeof o.k === "string" && o.k ? o : null;
+  } catch { return null; }   // wrong browser, or a hand-edited cookie
 }
 
-async function sendKeyToGuest(key) {
-  const clean = key.trim();
-  if (!clean) return;
-  keybtn.disabled = true;
-  netWarn("正在准备访客机…");
-  term.focus();
-
-  // Never type a secret until hermit's own secret prompt is the thing on
-  // screen. Two earlier attempts failed at exactly this: the startup provider
-  // picker owns the keyboard, so the keystrokes went into its search line and
-  // the key was echoed in plain text next to "No matches".
-  //
-  // The picker is dismissed with Escape (its own handler: `wch == 27 || wch
-  // == 3`), and hermit then shows its "/key" prompt: a "key:" line with
-  // "Enter save · Esc cancel" above it. Wait for that, and give up rather than
-  // type into the dark.
-  const atKeyPrompt = () => /^\s*key:\s*$/m.test(pageScreenText());
-  const pickerUp = () => /^\s*Provider\s/m.test(pageScreenText());
-
-  for (let i = 0; i < 12 && !atKeyPrompt(); i++) {
-    if (pickerUp()) sendSerial("\x1b");      // Esc out of the picker
-    await new Promise((r) => setTimeout(r, 900));
-  }
-  if (!atKeyPrompt()) {
-    // Last resort: ask for the prompt explicitly, then wait again.
-    keybtn.disabled = false;
-    netWarn("没能进入 hermit 的密钥提示符 — 请在终端按 esc 后重试");
-    return;
-  }
-
-  netWarn("正在输入密钥…");
-  await typeIntoGuest(clean, 16);
-  sendSerial("\r");
-  keybtn.disabled = false;
-  netWarn("密钥已送入");
+// Base64 of the UTF-8 key, sent down ttyS1 -- not typed into the console, so
+// the secret never appears in a frame or gets mangled by the line discipline.
+function startGuest(provider, key) {
+  const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(key)));
+  const line = `P ${provider} ${b64}`;
+  netWarn("正在启动访客机…");
+  ctlSend(line, (ack) => ack === `P ${provider}`, () => {
+    netWarn("已连接 " + provider, false, 4000);
+    term.focus();
+  });
 }
 
-keybtn.addEventListener("click", () => {
-  keyin.value = "";
+async function openKeyDialog() {
+  const saved = await loadCred();
+  if (saved) {
+    keyprovider.value = saved.p;
+    keyin.value = saved.k;
+    keyremember.checked = true;
+    keyhint.textContent = "已从此设备的加密 cookie 恢复；如需更换，直接覆盖即可。";
+  } else {
+    keyin.value = "";
+    keyhint.textContent = "密钥只注入 Hermit 进程环境，不写进访客机文件；勾选\"记住\"才会以密文存入本设备。";
+  }
   keydlg.showModal();
   keyin.focus();
+}
+
+// Every visit shows the dialog. That is a deliberate choice: the guest asks
+// for a provider and a key, and hiding the choice behind a footer button made
+// the first frame look like it was waiting for nothing.
+openKeyDialog();
+
+keybtn.addEventListener("click", openKeyDialog);
+
+keydlg.addEventListener("close", async () => {
+  if (keydlg.returnValue !== "send") {
+    // Cancelling with no guest running leaves a black panel; say what to do.
+    if (!sawSerial) netWarn("点「API 密钥」选择服务商后可启动终端", true);
+    return;
+  }
+  const provider = keyprovider.value;
+  const key = keyin.value.trim();
+  keyin.value = ""; // never leave the secret sitting in the DOM
+  if (!key) { netWarn("请填写 API 密钥", false, 6000); return; }
+  if (keyremember.checked) await saveCred(provider, key);
+  else dropCookie(COOKIE);
+  startGuest(provider, key);
 });
 
-keydlg.addEventListener("close", () => {
-  if (keydlg.returnValue === "send") {
-    const v = keyin.value;
-    keyin.value = ""; // do not leave the secret in the DOM
-    sendKeyToGuest(v);
-  }
-  term.focus();
+$("keyforget").addEventListener("click", () => {
+  dropCookie(COOKIE);
+  keyin.value = "";
+  keyremember.checked = false;
+  keyhint.textContent = "已删除此设备保存的密钥。";
 });
 
 keyin.addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); keydlg.returnValue = "send"; keydlg.close(); }
 });
 
-term.focus();
 termEl.addEventListener("mousedown", () => term.focus());
 </script>
 </body>

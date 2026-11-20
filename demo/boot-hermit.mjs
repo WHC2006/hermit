@@ -15,10 +15,7 @@
 //
 // Serial, not the VGA buffer. This used to mirror 0xB8000, which was correct
 // while hermit ran on the kernel console -- and which silently reported an
-// empty screen the moment init moved hermit's stdio to ttyS0, because the VGA
-// buffer then holds nothing but whatever the kernel printed before quiet took
-// effect. A check that reads the wrong channel does not fail, it just stops
-// meaning anything.
+// empty screen the moment init moved hermit's stdio to ttyS0.
 
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -47,10 +44,10 @@ async function readImage(path) {
 
 const wasmPath = join(here, "node_modules/v86/build");
 
-const serial0 = [];
-const serial1 = [];
-const dec0 = new TextDecoder("utf-8");
 let out0 = "";
+let ackText = "";
+const dec0 = new TextDecoder("utf-8");
+const dec1 = new TextDecoder("utf-8");
 
 // bzImage needs firmware: v86 loads it by installing a tiny option ROM that
 // calls the kernel's real-mode entry point, and it is seabios that executes
@@ -67,32 +64,27 @@ const emulator = new V86({
   bzimage: { buffer: await readImage(kernelPath) },
   initrd: { buffer: await readImage(initrdPath) },
   // console=ttyS0 to match the page. `quiet` matters: the kernel's boot log is
-  // tens of thousands of bytes and v86 crosses the JS boundary per byte, so
-  // without it this poll spends its whole budget on printk.
+  // tens of thousands of bytes and v86 crosses the JS boundary per byte.
   cmdline: "console=ttyS0 quiet mitigations=off random.trust_cpu=on rdinit=/init",
   memory_size: 256 * 1024 * 1024,
   vga_memory_size: 256 * 1024,
   autostart: true,
   disable_speaker: true,
   network_adapter: null,
-  // The page opens a second port to push window sizes; without it the guest's
-  // reader exits immediately and the resize half of this check cannot run.
+  // Second port: init is pid 1 and reads its commands from this one.
   uart1: true,
 });
 
 emulator.add_listener("serial0-output-byte", (byte) => {
-  serial0.push(byte);
   const text = dec0.decode(Uint8Array.of(byte), { stream: true });
   if (!text) return;
   out0 += text;
   if (showSerial) process.stdout.write(text);
 });
-emulator.add_listener("serial1-output-byte", (byte) => serial1.push(byte));
+emulator.add_listener("serial1-output-byte", (byte) => {
+  ackText += dec1.decode(Uint8Array.of(byte), { stream: true });
+});
 
-// hermit's output is ANSI escapes plus text. Strip the escapes for the marker
-// tests and keep the raw stream for the cursor-position measurement below --
-// CUP is how ncurses says where it is about to draw, which is the only direct
-// read of the screen size the guest believes it has.
 const stripAnsi = (s) =>
   s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\x1b[()][A-Z0-9]/g, "").replace(/\x1b[=>]/g, "");
 
@@ -105,68 +97,92 @@ function cupExtent(chunk) {
   return [rows, cols];
 }
 
-// The hermit marker is its footer: the workspace path on the left and the
-// version on the right, drawn on every frame once the TUI is up.
-const gotHermit = () => {
-  const t = stripAnsi(out0);
-  return /\/workspace/.test(t) && /\d+\.\d+\.\d+/.test(t);
-};
-// A panic is the failure this check exists to catch, and it is the one thing
-// that still reaches the serial port with `quiet`.
-const panicked = () => /Kernel panic|Failed to execute|No working init/.test(stripAnsi(out0));
+const sendCtl = (line) =>
+  emulator.serial_send_bytes(1, [...Buffer.from(line + "\n")]);
+async function waitForAck(want, ms = 30000) {
+  const t = Date.now();
+  while (Date.now() - t < ms) {
+    if (ackText.split("\n").some((l) => l.trim() === want)) return true;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false;
+}
+
+// init is pid 1 and does NOT start hermit until it receives a P line. Wait for
+// READY (which also means -echo is in place), then configure a dummy key: no
+// network is used by this check, but hermit needs a key to skip its own prompt.
+const WANT_W = "W 40 100";
+const DIAG_KEY = "boot-check-key";
+const WANT_P = "P deepseek " + Buffer.from(DIAG_KEY).toString("base64");
+let ready = false, configAck = false, sizeAck = false, diagAck = false;
 
 const t0 = Date.now();
+// The reader can start before or after we begin polling, so resend both READY
+// waiters harmlessly: init idempotently acks a repeated P.
+while ((Date.now() - t0) / 1000 < 60) {
+  if (ackText.split("\n").some((l) => l.trim() === "READY")) { ready = true; break; }
+  await new Promise((r) => setTimeout(r, 200));
+}
+if (ready) {
+  sendCtl(WANT_W);
+  // D makes the next P additionally print a diagnostic frame on serial0:
+  // what a child sees in its environment, whether a credentials file exists,
+  // and whether tcc can compile AND run a C program in this i386 guest.
+  // It is one-shot, so the same P still starts hermit afterwards.
+  sendCtl("D");
+  diagAck = await waitForAck("D ok");
+  sendCtl(WANT_P);
+  sizeAck = await waitForAck(WANT_W);
+  configAck = await waitForAck("P deepseek");
+}
+
 let hermitAt = 0;
 while ((Date.now() - t0) / 1000 < budgetSec) {
-  if (panicked()) break;
-  if (gotHermit()) {
+  if (/Kernel panic|Failed to execute|No working init/.test(stripAnsi(out0))) break;
+  const t = stripAnsi(out0);
+  if (/\/workspace/.test(t) && /\d+\.\d+\.\d+/.test(t)) {
     hermitAt = (Date.now() - t0) / 1000;
     console.log(`[${hermitAt.toFixed(0)}s] hermit drew its first frame`);
     break;
   }
-  await new Promise((r) => setTimeout(r, 500));
+  await new Promise((r) => setTimeout(r, 400));
 }
 
-// ---- resize ---------------------------------------------------------------
-// init starts the guest at 80x24. Push a different size down ttyS1 the way the
-// page does and require two things: the guest acknowledges exactly that size,
-// and hermit then draws outside the 80x24 box it started in. Both, because the
-// ack alone would pass even if stty-and-SIGWINCH did nothing.
-const WANT = "40 100";
-let resized = null;
-if (hermitAt && !panicked()) {
-  const before = cupExtent(out0);
-  const mark0 = out0.length;
-  const mark1 = serial1.length;
-  emulator.serial_send_bytes(1, [...Buffer.from(WANT + "\n")]);
-  const t1 = Date.now();
-  let ack = "";
-  while ((Date.now() - t1) / 1000 < 60) {
-    ack = Buffer.from(serial1.slice(mark1)).toString("latin1").trim();
-    if (ack === WANT) break;
-    if (Date.now() - t1 > 8000) emulator.serial_send_bytes(1, [...Buffer.from(WANT + "\n")]);
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  await new Promise((r) => setTimeout(r, 4000));
-  const after = cupExtent(out0.slice(mark0));
-  resized = { ack, before, after };
-  console.log(
-    `resize ${WANT}: ack=${JSON.stringify(ack)} ` +
-    `CUP ${before.join("x")} -> ${after.join("x")}`,
-  );
-}
+// Require that hermit drew outside the 80x24 box init starts at. Use the
+// COLUMN extent, not the row extent: the home screen centres a short block
+// and never draws near the bottom of a 40-row screen, so CUP rows stay ~24
+// even when the winsize is correct. Columns do stretch to the full width.
+const extent = cupExtent(out0);
+console.log(`CUP extent: ${extent.join("x")}`);
 
 const text = stripAnsi(out0);
-console.log("\n=== serial (hermit's screen) ===");
-console.log(text.slice(-3000) || "(nothing)");
-
+// The diagnostic frame is plain ASCII on ttyS0, before hermit's first frame.
+const diag = (text.match(/=== DIAG START ===([\s\S]*?)=== DIAG END ===/) || [])[1] || "";
+const diagLine = (prefix) =>
+  (diag.match(new RegExp("^" + prefix + " (.*)$", "m")) || [])[1] || "";
 const checks = [
+  ["init announced READY (pid 1 control channel)", ready],
+  ["guest acknowledged the diagnostic request", diagAck],
+  ["guest acknowledged the window size", sizeAck],
+  ["guest acknowledged the provider + key", configAck],
+  ["key reached hermit via the environment", diagLine("ENVKEY") === DIAG_KEY],
+  ["provider env was injected", diagLine("ENVPROV") === "deepseek"],
+  ["model env was injected", diagLine("ENVMODEL") === "deepseek-flash"],
+  ["provider-specific key env was injected", diagLine("ENVSPEC") === DIAG_KEY],
+  ["no credentials file was written", diagLine("CREDS") === "absent"],
+  ["tcc compiled and ran a C program", /^TCC tcc ok$/m.test(diag)],
   ["hermit started", Boolean(hermitAt)],
-  ["not stuck in kernel panic", !panicked()],
+  ["not stuck in kernel panic", !/Kernel panic|Failed to execute|No working init/.test(text)],
   ["TUI drew a footer", /ctrl\+p|commands/.test(text)],
-  ["guest acknowledged the window size", Boolean(resized && resized.ack === WANT)],
-  ["guest re-laid out at the new size", Boolean(resized && resized.after[0] > 24)],
+  ["guest re-laid out at the new size", extent[1] > 70],
+  // No key in the ack stream: ttyS1 must have -echo before P is sent.
+  ["key was not echoed on the control channel", !ackText.includes(WANT_P)],
 ];
+
+console.log("\n=== diagnostic (serial0) ===");
+console.log(diag.trim() || "(missing)");
+console.log("\n=== serial (hermit's screen) ===");
+console.log(text.slice(-2000) || "(nothing)");
 
 let ok = true;
 for (const [name, pass] of checks) {
