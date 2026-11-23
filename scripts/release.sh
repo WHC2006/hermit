@@ -50,8 +50,11 @@ fi
 api() { # METHOD PATH [curl args...]
   local m="$1" p="$2"
   shift 2
+  # --http1.1: some Gitea front ends drop the TLS connection when curl
+  # offers HTTP/2 on an asset upload and the upload then dies with
+  # "unexpected eof while reading".
   printf 'Authorization: token %s\n' "$TOKEN" |
-    curl -fsS -X "$m" -H @- "$API$p" "$@"
+    curl -fsS --http1.1 -X "$m" -H @- "$API$p" "$@"
 }
 json() { # CODE [ARGS...]: d = the JSON on stdin, ARGS in sys.argv[1:]
   local code="$1"
