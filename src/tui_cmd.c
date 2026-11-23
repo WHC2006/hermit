@@ -5,6 +5,7 @@
 
 #include "cst_clipboard.h"
 #include "cst_ext.h"
+#include "cst_forge.h"
 #include "cst_mcp.h"
 #include "cst_models.h"
 #include "cst_plugins.h"
@@ -1741,6 +1742,141 @@ static void cmd_web(tui_t *t, char *arg, int *quit) {
 #endif
 }
 
+/* /forge [list|install <sha>|build <spec.json>]
+ *
+ * The forge is the on-device half of Hermit: a spec becomes a real APK with
+ * its own package name and signature. The command reads the spec from disk
+ * (the agent writes it, or /forge writes a starter one) and installs nothing
+ * unless asked — a build that lands in the store is the common case. */
+static void cmd_forge(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  char root[1024];
+  if (!cst_forge_default_root(root, sizeof(root))) {
+    push_system_line(t, "cannot work out a forge root (set HERMIT_FORGE_ROOT)");
+    return;
+  }
+  char sub[32] = "";
+  if (arg)
+    sscanf(arg, "%31s", sub);
+  if (strcmp(sub, "list") == 0) {
+    cst_forge_app_t *apps = calloc(256, sizeof(*apps));
+    if (!apps) {
+      push_system_line(t, "out of memory");
+      return;
+    }
+    int n = cst_forge_list(root, apps, 256);
+    if (n < 0) {
+      push_system_line(t, "no forge store at %s yet", root);
+      free(apps);
+      return;
+    }
+    if (n == 0)
+      push_system_line(t, "no forged apps under %s", root);
+    else
+      push_system_line(t, "Forged apps (%d) in %s:", n, root);
+    for (int i = 0; i < n; i++)
+      push_system_line(t, "  %-20.20s v%-4d %8ld  %.8s  %s", apps[i].label,
+                       apps[i].version_code, apps[i].bytes, apps[i].out_hex,
+                       apps[i].apk_path);
+    free(apps);
+    return;
+  }
+  if (strcmp(sub, "install") == 0) {
+    char sha[96] = "";
+    if (arg)
+      sscanf(arg, "%*s %95s", sha);
+    cst_forge_app_t *apps = calloc(256, sizeof(*apps));
+    if (!apps) {
+      push_system_line(t, "out of memory");
+      return;
+    }
+    int n = cst_forge_list(root, apps, 256);
+    int hit = -1;
+    for (int i = 0; i < n && hit < 0; i++)
+      if (sha[0] && strncmp(apps[i].out_hex, sha, strlen(sha)) == 0)
+        hit = i;
+    if (hit < 0) {
+      push_system_line(t, "no such app (try /forge list)");
+      free(apps);
+      return;
+    }
+    char path[1300];
+    snprintf(path, sizeof(path), "%s", apps[hit].apk_path);
+    free(apps);
+    push_system_line(t, "installing %s ...", path);
+    int rc = cst_forge_cli_install(path, NULL);
+    push_system_line(t, rc == 0 ? "installed." : "adb install failed.");
+    return;
+  }
+
+  /* build: the argument is a spec path, relative to the workspace. */
+  char spec[OS_PATH_MAX] = "";
+  if (arg && sub[0])
+    sscanf(arg, "%*s %4095s", spec);
+  const cst_agent_config_t *cfg = cst_agent_config(t->agent);
+  const char *ws = (cfg && cfg->workspace_root[0]) ? cfg->workspace_root : ".";
+  char path[OS_PATH_MAX];
+  if (!spec[0]) {
+    push_system_line(t,
+                     "usage: /forge build <spec.json> | /forge list | "
+                     "/forge install <sha>");
+    push_system_line(t, "store: %s", root);
+    return;
+  }
+  if (spec[0] == '/')
+    snprintf(path, sizeof(path), "%s", spec);
+  else
+    snprintf(path, sizeof(path), "%.2047s/%.2047s", ws, spec);
+
+  char shell[OS_PATH_MAX];
+  if (!cst_forge_default_shell(shell, sizeof(shell))) {
+    push_system_line(t,
+                     "no shell template: run scripts/build_shell.sh (or set "
+                     "HERMIT_FORGE_SHELL)");
+    return;
+  }
+  FILE *fp = fopen(path, "rb");
+  if (!fp) {
+    push_system_line(t, "cannot read %s", path);
+    return;
+  }
+  char *json = NULL;
+  size_t jn = 0;
+  if (fseek(fp, 0, SEEK_END) == 0) {
+    long sz = ftell(fp);
+    if (sz >= 0 && fseek(fp, 0, SEEK_SET) == 0) {
+      json = malloc((size_t)sz + 1);
+      if (json && fread(json, 1, (size_t)sz, fp) == (size_t)sz) {
+        json[sz] = 0;
+        jn = (size_t)sz;
+      } else {
+        free(json);
+        json = NULL;
+      }
+    }
+  }
+  fclose(fp);
+  if (!json) {
+    push_system_line(t, "cannot read %s", path);
+    return;
+  }
+
+  push_system_line(t, "forging %s ...", path);
+  cst_forge_result_t res;
+  char err[512] = "";
+  int rc = cst_forge_build_text(shell, json, jn, root, &res, err, sizeof(err));
+  free(json);
+  if (rc != 0) {
+    push_system_line(t, "forge failed: %s", err);
+    return;
+  }
+  push_system_line(t, "%s %s  v%d  %ld bytes", res.cached ? "cached" : "built",
+                   res.label, res.version_code, res.apk_bytes);
+  push_system_line(t, "  package %s", res.package);
+  push_system_line(t, "  apk     %s", res.apk_path);
+  push_system_line(t, "  install with: /forge install %.8s", res.out_hex);
+}
+
 static const slash_cmd_t SLASH[] = {
     {"help", "?", "", "list commands and keys", 1, cmd_help},
     {"new", "clear", "", "start a new session", 0, cmd_new},
@@ -1808,6 +1944,8 @@ static const slash_cmd_t SLASH[] = {
      cmd_skill},
     {"web", "", "", "start the HTTP/SSE API in the background (127.0.0.1:8787)", 1,
      cmd_web},
+    {"forge", "", "[build <spec>|list|install <sha>]",
+     "forge an installable APK from a JSON spec", 1, cmd_forge},
     {"quit", "q exit", "", "quit", 1, cmd_quit},
 };
 

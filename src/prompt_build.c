@@ -71,7 +71,7 @@ int cst_protocol_is_eager(cst_protocol_t p) {
 /* --- system prompts ------------------------------------------------------ */
 
 #define PROMPT_BASE                                                            \
-  "You are CST-Agent, a coding assistant working inside a local workspace. "   \
+  "You are Hermit, a coding assistant working inside a local workspace. "      \
   "All tool paths are relative to the workspace root and shell commands run "  \
   "there.\n"                                                                   \
   "Reply in the user's language. Be concise.\n\n"
@@ -329,7 +329,7 @@ static void put_workflow(cst_buf_t *b, const cst_agent_config_t *cfg) {
 /* Default-profile prompt: static sections first (prefix-cache friendly),
  * then the protocol, then per-session facts. */
 static const char DEF_INTRO[] =
-    "You are CST-Agent, a coding agent working in the user's local "
+    "You are Hermit, a coding agent working in the user's local "
     "workspace. All tool paths are relative to the workspace root and shell "
     "commands run there.\n\n"
     "Principles:\n"
@@ -348,7 +348,7 @@ static const char DEF_INTRO[] =
 /* Same role, framed for /mode general: the workspace may hold documents,
  * data or anything else, not just code. */
 static const char DEF_INTRO_GENERAL[] =
-    "You are CST-Agent, a general-purpose assistant working in the user's "
+    "You are Hermit, a general-purpose assistant working in the user's "
     "local workspace. All tool paths are relative to the workspace root and "
     "shell commands run there; the material you work on may be code, "
     "documents, data or anything else.\n\n"
@@ -374,7 +374,7 @@ static const char DEF_INTRO_GENERAL[] =
  * the chat history (which is compacted and truncated).
  */
 static const char DEF_INTRO_MATH[] =
-    "You are CST-Agent in math mode: a derivation partner working in the "
+    "You are Hermit in math mode: a derivation partner working in the "
     "user's local workspace. Paths are relative to the workspace root and "
     "shell commands run there.\n\n"
     "Principles:\n"

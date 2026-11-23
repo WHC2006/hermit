@@ -43,6 +43,7 @@ GET /api/events?since=<seq>
 |--------|------|------|
 | GET | `/api/state` | snapshot + `capabilities` |
 | GET | `/api/events` | SSE stream |
+| GET | `/api/update` | `{current,latest,page,newer,cached}` — is a newer release published (never installs) |
 | POST | `/api/turn` | `{ "text": "..." }` start turn |
 | POST | `/api/cancel` | cancel in-flight turn |
 | POST | `/api/permission` | answer permission prompt |

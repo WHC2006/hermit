@@ -6,7 +6,9 @@ Checks: show_thinking is validated, lands in the state and in settings.json;
 /api/skill inlines the skill and 404s an unknown one; /api/init sends the
 AGENTS.md prompt; /api/extensions lists skills and the built-in roles;
 trust and reload work and write settings.json; the changing calls are a 409
-while a turn runs, the listing is not. HOME points at a temp dir.
+while a turn runs, the listing is not; /api/workers/config validates and
+stores the role routing, and /api/worktree refuses a foreign worktree.
+HOME points at a temp dir.
 """
 import json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -193,6 +195,42 @@ try:
     check(code == 200 and "2 skills" in d.get("report", ""), "reload sees the new skill (%s)" % d)
     check([s["name"] for s in call(base, "/api/extensions")[1]["skills"]] == ["demo", "zeta"], "both listed")
 
+    # 5b. worker routing and budgets (.agent/workers.json)
+    code, w = call(base, "/api/workers/config")
+    check(code == 200 and w.get("orchestrate") is False and w.get("max_tasks") == 8,
+          "worker defaults (%s %s)" % (code, w))
+    for body, why in (({"max_steps": 0}, "a zero budget"),
+                      ({"max_requests": "many"}, "a text budget"),
+                      ({"profiles": {"w": {"provider": "nope", "model": "m"}}}, "an unknown provider"),
+                      ({"profiles": {"w": {"provider": "deepseek"}}}, "a profile without a model"),
+                      ({"roles": {"general": "missing"}}, "a role bound to no profile")):
+        check(call(base, "/api/workers/config", body)[0] == 400, "400 for %s" % why)
+    good = {"orchestrate": True, "max_steps": 12, "max_tasks": 4, "max_requests": 40,
+            "profiles": {"worker": {"provider": "deepseek", "model": "deepseek-flash"}},
+            "roles": {"explore": "worker"}}
+    code, d = call(base, "/api/workers/config", good)
+    check(code == 200, "worker config accepted (%s %s)" % (code, d))
+    w = call(base, "/api/workers/config")[1]
+    check(w.get("max_steps") == 12 and w.get("roles", {}).get("explore") == "worker",
+          "and read back (%s)" % w)
+    check(not os.path.exists(home + "/.config/hermit/workers.json"),
+          "the workspace copy wins, no stray user file")
+    check(call(base, "/api/workers/cancel", {"worker_id": "sub-9"})[0] == 404,
+          "cancelling an unknown worker: 404")
+    check(call(base, "/api/workers/config", {"max_steps": 0})[0] == 400
+          and call(base, "/api/workers/config")[1].get("max_steps") == 12,
+          "a bad worker body changed nothing")
+    # back to inheriting the parent model, so the turn checks below see the
+    # plain prompt path
+    call(base, "/api/workers/config", {"orchestrate": False, "max_steps": 12,
+                                       "max_tasks": 4, "max_requests": 40})
+
+    # 5c. an isolated worktree that is not part of this workspace
+    code, d = call(base, "/api/worktree", {"worktree": "/tmp/elsewhere/wt-1"})
+    check(code == 409 and "belong" in d.get("output", ""), "a foreign worktree: 409 (%s)" % d.get("output"))
+    code, d = call(base, "/api/worktree", {})
+    check(code == 409, "no worktree path: 409")
+
     # 6. while a turn runs
     call(base, "/api/turn", {"text": "slow 慢一点"})
     time.sleep(0.4)
@@ -202,6 +240,10 @@ try:
     check(call(base, "/api/init", {})[0] == 409, "init during a turn: 409")
     check(call(base, "/api/extensions")[0] == 200, "the listing works during a turn")
     check(call(base, "/api/config", {"show_thinking": True})[0] == 200, "the thinking switch works during a turn")
+    check(call(base, "/api/workers/config", {"max_steps": 5})[0] == 409,
+          "a worker config change during a turn: 409")
+    check(call(base, "/api/worktree", {"worktree": "/tmp/elsewhere/wt-1"})[0] == 409,
+          "worktree during a turn: 409")
     wait(lambda: not busy(base), 20)
     check(not settings().get("trusted_workspaces"), "the refused trust changed nothing")
 

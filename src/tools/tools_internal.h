@@ -63,6 +63,9 @@ int cst_tool_calc(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                   cst_tool_result_t *r);
 int cst_tool_parliament_note(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                              cst_tool_result_t *r);
+/* forge_app: a JSON spec in, a signed, installable APK in the store out.
+ * Registers the tool (idempotent); 0 on success. */
+int cst_tool_forge_register(void);
 int cst_tool_ask_user(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                       cst_tool_result_t *r);
 /* Clipboard text (system clipboard, not the workspace). */

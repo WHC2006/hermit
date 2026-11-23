@@ -67,9 +67,42 @@ typedef struct {
 
 typedef struct cst_http_server cst_http_server_t;
 
+/* An in-process request: no socket, no port, no thread. The same routes,
+ * auth hook and handlers serve it, so a host that embeds the engine (a JNI
+ * shell on Android, a desktop window) does not need loopback HTTP at all.
+ *
+ * The response is collected into out_* (malloc'd, NUL-terminated, caller
+ * frees). Streaming handlers (SSE) are not usable this way: the event
+ * stream is polled through cst_webui_* instead. */
+typedef struct {
+  const char *method;
+  const char *path; /* may carry "?query" */
+  const char *body; /* NUL-terminated, may hold binary */
+  size_t body_len;
+  const char *authorization;
+  const char *origin;
+  const char *host;
+  const char *content_type;
+} cst_http_reqin_t;
+
+typedef struct {
+  int status;
+  char *ctype;  /* malloc'd */
+  char *body;   /* malloc'd, NUL-terminated */
+  size_t body_len;
+} cst_http_resp_t;
+
+/* 0 = handled (resp filled), -1 = no such route / refused. */
+int cst_http_call(cst_http_server_t *s, const cst_http_reqin_t *in,
+                  cst_http_resp_t *resp);
+void cst_http_resp_free(cst_http_resp_t *resp);
+
 /* Start listening. NULL on failure with a reason in err. */
 cst_http_server_t *cst_http_start(const cst_http_opts_t *o, char *err,
                                   size_t err_sz);
+/* No socket at all: only the routes, the auth hook and the handlers, for
+ * cst_http_call(). cst_http_stop()/free() work the same way. */
+cst_http_server_t *cst_http_embedded(const cst_http_opts_t *o);
 int cst_http_port(const cst_http_server_t *s);
 /* Non-zero once stop() was called: long-lived handlers must return. */
 int cst_http_stopping(const cst_http_server_t *s);

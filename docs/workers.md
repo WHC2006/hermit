@@ -61,8 +61,10 @@ TUI：`/task state`、`/task readonly`、`/task write`、`/task direct`（禁止
 `/task auto`、`/task pause`、`/task resume`、`/task cancel JOB_ID`、`/task force JOB_ID`。
 暂停/恢复是权限控制，不会重放操作；恢复后发送下一条指令继续。
 WebUI `/task` 打开任务面板；Qt 桌面/Android 共用 Tasks 面板。
-面板可查看作业输出、切换约束、取消作业、预览和集成编辑结果；Qt 还提供 worker JSON 配置。
-HTTP 对应 `GET/POST /api/task`、`POST /api/jobs/cancel`、`POST /api/worktree`。
+面板可查看作业输出、切换约束、取消作业、预览和集成编辑结果；worker JSON 配置在 WebUI 的
+扩展面板里，Qt 有自己的入口。
+HTTP 对应 `GET/POST /api/task`、`POST /api/jobs/cancel`、`POST /api/worktree`、
+`GET/POST /api/workers/config`、`POST /api/workers/cancel`。
 
 编辑 worker 的 `worker_diff` 预览增量，`worker_integrate` 执行三方合并。
 基线包含用户已有 tracked 修改及显式作用域内的 untracked 输入，使用私有 index，
@@ -106,7 +108,10 @@ parliament meta）。本机可直接使用本节全部工具；密码 Realm 不�
 
 TUI `/agents` 查看角色和运行记录，`/agents config` 查看配置，
 `/agents budget` 查看当前回合总量，`/agents cancel sub-1` 请求取消指定 worker。
-WebUI 显示 worker 模型、请求数、缓存 token 和续接/取消入口。
+WebUI 的扩展面板把它们做成可点的行：每个运行显示模型、请求数 `3/20`、步数、工具次数、
+缓存命中率和耗时，运行中的那行有「停止」（`POST /api/workers/cancel`）；下面接本轮共享预算，
+最后是 `.agent/workers.json` 的 JSON 编辑器（`GET/POST /api/workers/config`，与
+`/agents config` 同一份文件、同一套校验，400 的原因直接显示出来）。
 每次委派的使用记录追加到 `sub-N.runs.jsonl`；最新状态在 `sub-N.json`。
 
 ## 缓存与验证

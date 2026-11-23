@@ -7,7 +7,8 @@ an option-looking path is only ever a path, and a directory without git
 says so; /api/settings reports protocol, tools, confirmations and the
 sandbox, rejects a bad body without applying any of it, applies a good one,
 and is a 409 while a turn runs; /api/permissions shows the saved rules and
-DELETE clears them. HOME points at a temp dir.
+DELETE clears them; /api/worktree previews an isolated worker's delta and
+integrates it without staging anything. HOME points at a temp dir.
 """
 import json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -174,6 +175,34 @@ try:
     check(p.get("tools") == [] and p.get("shell_prefixes") == [], "the rules are gone")
     saved = json.load(open(ws + "/.agent/permissions.json"))
     check(saved.get("tools") == [] and saved.get("shell_prefixes") == [], "and gone from the file")
+
+    # 5b. an isolated edit worker's delta: preview, then integrate
+    if have_git:
+        open(ws + "/b.txt", "w").write("b1\nb2\n")
+        git("add", "b.txt")
+        git("commit", "-q", "-m", "second")
+        os.makedirs(ws + "/.agent/v2", exist_ok=True)
+        wt = ws + "/.agent/v2/wt-e2e"
+        r = subprocess.run(["git", "-C", ws, "worktree", "add", "--detach", wt, "HEAD"],
+                           capture_output=True, text=True)
+        have_wt = r.returncode == 0
+        if have_wt:
+            open(wt + ".scope.json", "w").write('["b.txt"]')
+            open(wt + "/b.txt", "w").write("b1\nB2\n")
+            code, d = call(base, "/api/worktree", {"worktree": wt})
+            check(code == 200 and d.get("ok") is True and "+B2" in d.get("output", ""),
+                  "a worktree preview shows the delta (%s)" % code)
+            check(open(ws + "/b.txt").read() == "b1\nb2\n", "preview leaves the workspace alone")
+            code, d = call(base, "/api/worktree", {"worktree": wt, "integrate": True})
+            check(code == 200 and "integrated" in d.get("output", ""), "integrate (%s %s)" % (code, d))
+            check(open(ws + "/b.txt").read() == "b1\nB2\n", "the delta landed in the workspace")
+            staged = git("diff", "--cached", "--name-only").stdout.strip()
+            check(staged == "", "the user's index was not staged by the merge (%r)" % staged)
+            code, d = call(base, "/api/worktree", {"worktree": "/tmp/not-ours/wt-1"})
+            check(code == 409 and "belong" in d.get("output", ""),
+                  "a foreign worktree is refused (%s)" % code)
+        else:
+            print("SKIP worktree checks: git worktree add failed: %s" % r.stderr)
 
     # 6. while a turn runs: settings and the rule reset are 409, reads still work
     code, _ = call(base, "/api/turn", {"text": "慢慢来"})

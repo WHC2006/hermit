@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib_release.sh
 . "$ROOT/scripts/lib_release.sh"
 SERVER="${CST_GITEA:-${GITHUB_SERVER_URL:-https://git.whcself.xyz}}"
-REPO="${CST_REPO:-${GITHUB_REPOSITORY:-WHC/CST-agent}}"
+REPO="${CST_REPO:-${GITHUB_REPOSITORY:-WHC/Hermit}}"
 API="$SERVER/api/v1/repos/$REPO"
 
 TOKEN="${GITEA_TOKEN:-${GITHUB_TOKEN:-}}"

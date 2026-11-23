@@ -4,9 +4,15 @@ The engine runs on the phone as a plain bionic binary -- no Termux, no proot,
 no second process for the UI to talk to. It is the same C core the CLI/TUI and
 `--web` API use, cross-compiled with the NDK.
 
-There is no GUI in this repository. A front end is an external client: either
-in-process against `libcstcore.a` + `cst_agent_hooks_t`, registering platform
-tools under the owner `app:android`, or remote over `cst-webui/1`.
+There is no native GUI in this repository. A front end is an external client:
+either in-process against `libcstcore.a` + `cst_agent_hooks_t`, registering
+platform tools under the owner `app:android`, or remote over `cst-webui/1`.
+
+The browser front end (`web/`) is the one shipped here. On a phone it runs
+inside the app: `libhermit.so` is the same C core plus
+`app/android/jni/hermit_jni.c`, and the page calls `cst-webui/1` handlers
+through a JavaScript bridge instead of HTTP. `scripts/build_apk.sh` packages
+that as an installable APK.
 
 Two scripts cover the engine side:
 
@@ -14,6 +20,7 @@ Two scripts cover the engine side:
 | --- | --- |
 | `scripts/build_third_party_android.sh ABI [all\|mbedtls\|curl]` | static mbedTLS + libcurl into `third_party/prefix-android-ABI` |
 | `scripts/build_android.sh [ABI] [--push] [--run] [--run-tests]` | `libcstcore.a`, `cst-agent`, the test binaries; optional push and on-device run |
+| `scripts/build_apk.sh [--debug] [--install] [--abi ABI]` | the installable APK (engine + WebView shell) |
 
 ## Toolchain
 
@@ -45,9 +52,14 @@ on the phone, printing a pass/fail line per test.
 * **API level 24** (`API_LEVEL=24`): bionic provides threads, `exec` and
   `/system/etc/security/cacerts`, which is where libcurl is pointed
   (`CURL_CA_PATH`). Bump the level if a newer syscall or CA layout is needed.
-* **No TUI, no WebUI**: `-DCST_BUILD_TUI=OFF -DCST_BUILD_WEBUI=OFF` -- there is
-  no ncurses on Android, and a phone front end talks to the engine in-process
-  instead of over HTTP. `src/webui_stub.c` compiles in place of the server.
+* **No TUI on the phone**: `-DCST_BUILD_TUI=OFF` -- there is no ncurses on
+  Android. The APK build (`scripts/build_apk.sh`) turns the WebUI *on*
+  (`-DCST_BUILD_WEBUI=ON`) and builds `libhermit.so`
+  (`-DCST_BUILD_JNI=ON`), so the phone gets the same `web/` front end the
+  desktop serves, driven over the JNI bridge. A client that would rather go
+  in-process without a WebView links `libcstcore.a` + `cst_agent_hooks_t` and
+  registers platform tools under the owner `app:android` instead;
+  `src/webui_stub.c` replaces the server for that shape of build.
 * **Sandbox**: `src/sandbox_exec.c` only enables the seccomp/Landlock paths
   under `defined(__linux__) && !defined(__ANDROID__)`, so the phone build gets
   the plain exec path -- the same rule the Termux build follows.
@@ -68,3 +80,75 @@ on the phone, printing a pass/fail line per test.
 * The whole suite runs on the device (`scripts/build_android.sh arm64-v8a
   --run-tests`): 36/36 after the diff test learned to tell toybox's `diff` from
   GNU diffutils.
+* arm64-v8a, Android 17 / SDK 37 (Lenovo TB711FU): the APK installs and runs a
+  real turn end to end -- the engine in-process behind the JNI bridge, `web/`
+  in a WebView, key entered through the in-page setup sheet. 46 real turns
+  with a live provider key (chat and shell-tool rounds) passed with no page
+  errors. Both orientations lay out correctly (portrait collapses the session
+  rail into a drawer).
+
+### Full screen
+
+Both activities (Hermit itself and a forged app's shell) hide the status and
+navigation bars in `onCreate` and draw behind them, so the page owns the whole
+display. `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE` keeps them reachable: an edge
+swipe brings a translucent bar back for a few seconds, which is what a
+full-screen app is supposed to do rather than swallowing the device's own
+navigation.
+
+Two things this had to get right, both found on the device rather than in
+review:
+
+* **`getWindow().getInsetsController()` throws a `NullPointerException` before
+  a content view exists.** It dereferences the window's `DecorView`, which is
+  null until `setContentView`. Called first in `onCreate` -- the natural place
+  -- the app died before its first frame. `getWindow().getDecorView()
+  .getWindowInsetsController()` installs the decor view first and works at any
+  point.
+* **The IME is not a system bar.** `WindowInsets.Type.ime()` is deliberately
+  excluded from the hide: keyboard visibility changes the layout height and
+  must not be suppressed permanently. `absorbImeInsets` handles it (below).
+
+Verified on the tablet: `dumpsys window` reports
+`InsetsSource type=statusBars visible=false` and
+`type=navigationBars visible=false`, the app frame is the full
+`[0,0][3840,2560]`, and `innerHeight` equals the display height.
+
+### The soft keyboard
+
+From targetSdk 35 the activity is edge-to-edge and `adjustResize` no longer
+shrinks the window. The IME arrives as a *window inset*, and a WebView that
+ignores it keeps its full height while panning its content up -- the header
+and the first message slide off the display and the composer ends up under
+the keyboard. Measured on the test tablet (1280x853, WebView 157):
+
+| | `innerHeight` | `visualViewport` | `.app` height | composer bottom |
+|---|---|---|---|---|
+| keyboard closed | 853 | top 0, height 853 | 853 | 853 |
+| keyboard open, unfixed | 853 | **top 271**, height 582 | 853 | 853 |
+| keyboard open, fixed | **582** | top 0, height 582 | 582 | 582 |
+
+The fix is in `MainActivity.absorbImeInsets`: an
+`OnApplyWindowInsetsListener` sets the WebView's `bottomMargin` to
+`WindowInsets.Type.ime().bottom`, so the view's *box* is what shrinks and the
+page's `100%` height follows it. A bottom **padding** looks equivalent and is
+not -- the viewport is the view's box, not its content box, so the page kept
+its full height with a dead strip underneath (that was the first attempt,
+measured, and it did nothing).
+
+The system-bar insets are deliberately left alone: the page already handles
+them with `env(safe-area-inset-*)`, and subtracting them here as well would
+leave a strip of dead space under the composer whenever the keyboard is shut.
+
+## The shell in one paragraph
+
+`MainActivity` reads the seven page assets from the APK into memory, keeps
+`window.Engine` bound to `Engine.Bridge`, and lets `shouldInterceptRequest`
+answer `http://hermit.local/` from that map, so the origin is a name and not a
+socket. `Engine.start` points `HOME`/`TMPDIR` at the app's own directories and
+calls `cst_webui_open()`; every `window.Engine.request()` then runs the same
+handler `hermit --web` would run, against a connection that is a struct in
+memory (`cst_http_call`). Nothing listens on a port, no cleartext traffic is
+enabled, and the only socket the app opens is libcurl's TLS call to the
+provider. A page error is visible in the page: if the library will not load or
+the engine will not start, the reason is rendered instead of a blank screen.

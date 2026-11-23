@@ -114,6 +114,7 @@ set(CST_CORE_SOURCES
   src/sandbox_exec.c
   src/keymap.c
   src/skills.c
+  src/skill_builtin.c
   src/extensions.c
   src/plugins.c
   src/mcp.c
@@ -139,6 +140,7 @@ set(CST_CORE_SOURCES
   src/tools/session_tools.c
   src/tools/math_tools.c
   src/tools/refactor.c
+  src/tools/forge_tool.c
   src/tools/diff.c
   src/undo.c
   src/permissions.c
@@ -153,6 +155,7 @@ set(CST_CORE_SOURCES
   src/json_baseline.c
   src/creds.c
   src/provider_switch.c
+  src/update.c
   src/mm_tool.c
   src/models.c
   src/model_registry.c
@@ -163,6 +166,13 @@ set(CST_CORE_SOURCES
   src/net.c
   src/http_srv.c
   src/web_md.c
+  src/forge/zip.c
+  src/forge/rsa.c
+  src/forge/axml.c
+  src/forge/png.c
+  src/forge/store.c
+  src/forge/forge.c
+  src/forge/cli.c
 )
 
 # Built-in model data as a C byte list (included by model_registry.c).
@@ -277,6 +287,40 @@ endif()
 
 # cstcore carries sashidown, curl, threads and libm as usage requirements.
 target_link_libraries(cst-agent PRIVATE cstcore)
+
+# --- the engine as a shared library for native shells ---------------------
+# libhermit.so: the same cstcore plus a JNI bridge, so an Android (or any
+# JNI host) window loads the engine in-process. No subprocess, no loopback
+# HTTP: the host calls cst_webui_request()/cst_webui_poll() directly.
+option(CST_BUILD_JNI "Build libhermit.so (the JNI bridge for native shells)" ON)
+if(CST_BUILD_JNI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/android/jni/hermit_jni.c")
+  add_library(hermit_jni SHARED app/android/jni/hermit_jni.c)
+  set_target_properties(hermit_jni PROPERTIES
+    OUTPUT_NAME hermit
+    PREFIX "lib"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/jni"
+  )
+  target_include_directories(hermit_jni PRIVATE
+    include
+    "${SD_DIR}/include"
+    "${CJSON_DIR}"
+  )
+  target_compile_definitions(hermit_jni PRIVATE _GNU_SOURCE)
+  if(NOT WIN32)
+    target_compile_definitions(hermit_jni PRIVATE _XOPEN_SOURCE_EXTENDED)
+  endif()
+  target_link_libraries(hermit_jni PRIVATE cstcore)
+  # cstcore names curl's dependencies as -l flags (see docs/android.md); an
+  # executable gets their directory from CMAKE_EXE_LINKER_FLAGS, a shared
+  # library needs it on its own link line. The Android build passes the
+  # static prefix explicitly, since CURL_LIBRARY is set there anyway.
+  if(CST_CURL_STATIC_DIR)
+    target_link_directories(hermit_jni PRIVATE "${CST_CURL_STATIC_DIR}")
+  elseif(DEFINED CURL_LIBRARY)
+    get_filename_component(_CST_CURL_DIR "${CURL_LIBRARY}" DIRECTORY)
+    target_link_directories(hermit_jni PRIVATE "${_CST_CURL_DIR}")
+  endif()
+endif()
 
 set(CST_WIN_CURSES "ncurses" CACHE STRING "Windows TUI backend: ncurses or pdcurses")
 set_property(CACHE CST_WIN_CURSES PROPERTY STRINGS ncurses pdcurses)
@@ -395,11 +439,13 @@ set(_CST_CORE_TESTS test_llm_body test_llm_retry test_prefix_stable test_sse_dec
     test_shell test_diff test_tools_fs test_tools_ext test_refactor
     test_registry
     test_undo test_config test_ctx_budget test_models test_model_registry
+    test_provider_switch
     test_sandbox
     test_keymap test_shell_compact test_skills
     test_plugins test_plugin_hooks test_mcp test_subagent test_runtime test_realm test_discover
     test_peer_auth test_parliament test_lowil
     test_win_utf8 test_os_dir test_tmpdir
+    test_update
     test_tool_meta test_embed)
 if(CST_BUILD_WEBUI)
   # test_webui drives the real server; the stub has nothing to test.

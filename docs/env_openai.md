@@ -31,6 +31,18 @@ CST-Agent 使用 **OpenAI Chat Completions** 协议（`POST {base}/chat/completi
 
 Kimi 的 K3 请求使用 `reasoning_effort`；K2.6/K2.7 使用 `thinking`，并在后续请求中回传 `reasoning_content`。默认发送 Kimi 1 小时隐式 prompt cache 提示，可用 `CST_KIMI_CACHE_TTL=5m|1h` 调整，或用 `CST_NO_CACHE_HINTS=1` 关闭。
 
+**切换 provider 时 base 怎么变**（`cst_ps_apply_provider`）：
+
+| 当前 base 怎么来的 | 切到 https 预设 | 切到 http 预设（本地服务） |
+|---|---|---|
+| 没显式给（用预设） | 用新预设的 base | 用新预设的 base |
+| 显式 `--api-base https://…` | 保留你给的 URL | 保留你给的 URL |
+| 显式 `--api-base http://…` | 保留 `http://`，换成新预设的 host/path | 用新预设的 base |
+
+第三行是浏览器 demo 的形态：显式 http base 表示「经本地代理出网、由代理终结 TLS」，所以换
+provider 只跟着换 host/path，scheme 留在 http。而切换到本身就在 http 上的服务（本地模型、
+测试用的假 API）必须整条 base 都换过去——否则请求会继续打在上一个服务器上。
+
 当 provider 为 Kimi 或 DeepSeek 时，`web_search` 和 `web_fetch` 使用对应的官方联网 Search/Fetch API；其它 provider 使用通用 URL 抓取。
 
 `kimi-code` 使用 Kimi Code 的 OpenAI-compatible API。它和按量计费的 `kimi` 开放平台使用不同的 Base URL 与 API Key，不能混用。

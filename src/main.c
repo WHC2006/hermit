@@ -1,5 +1,6 @@
 #include "cst_agent.h"
 #include "cst_ext.h"
+#include "cst_forge.h"
 #include "cst_models.h"
 #include "cst_parliament.h"
 #include "cst_parliament_cli.h"
@@ -96,6 +97,17 @@ static void usage(const char *argv0) {
           "  -s, --session FILE    explicit session file\n"
           "  -d, --demo-ctl        local CTL parser demo (no API)\n"
           "  -V, --version         print the version and exit\n"
+          "\n"
+          "Forge (an on-device micro-app: a real, signed, installable APK):\n"
+          "      --forge                 forge one app from a spec and exit;\n"
+          "      --forge-shell PATH      the shell template (scripts/build_shell.sh)\n"
+          "      --forge-spec PATH       the app's JSON spec\n"
+          "      --forge-root DIR        store + signer (default ~/.hermit/forge)\n"
+          "      --forge-install[=SERIAL]  adb install the result\n"
+          "      --forge-json            print {apk,package,sha256,...}\n"
+          "      --forge-list            list the apps the store holds\n"
+          "  --web also serves POST /api/forge (the spec as the body), so the\n"
+          "  Web UI can forge and install an app without a terminal.\n"
           "\n"
           "API keys: the TUI asks for a missing key and saves it per provider\n"
           "  in the config dir (credentials, mode 0600); /key changes it.\n"
@@ -406,6 +418,10 @@ int main(int argc, char **argv) {
   const char *peer_dial_spec = NULL, *parliament_instance = NULL;
   const char *new_project_id = NULL;
   int peer_listen_port = 0, discover_wait_ms = 3000, discover_peer_port = 9100;
+  /* --forge: build an app from a spec and a shell APK, then exit. */
+  int do_forge = 0, forge_install = 0, forge_json = 0, do_forge_list = 0;
+  const char *forge_shell = NULL, *forge_spec = NULL, *forge_root = NULL;
+  const char *forge_serial = NULL;
   /* --web: HTTP/SSE engine API (cst-webui/1) on the same process. */
   int web_mode = 0;
   cst_webui_opts_t web;
@@ -475,6 +491,13 @@ int main(int argc, char **argv) {
       {"service-fg", no_argument, 0, 0x11c},
       {"service-stop", no_argument, 0, 0x11d},
       {"join", no_argument, 0, 0x11e},
+      {"forge", no_argument, 0, 0x11f},
+      {"forge-shell", required_argument, 0, 0x120},
+      {"forge-spec", required_argument, 0, 0x121},
+      {"forge-root", required_argument, 0, 0x122},
+      {"forge-install", optional_argument, 0, 0x123},
+      {"forge-json", no_argument, 0, 0x124},
+      {"forge-list", no_argument, 0, 0x125},
       {0, 0, 0, 0}};
   int c;
   while ((c = getopt_long(argc, argv, "w:s:b:k:m:P:r:n:T:Hp:dahVNcR:LyA:C:e:M:",
@@ -488,6 +511,30 @@ int main(int argc, char **argv) {
       break;
     case 0x110:
       do_realm_new = 1;
+      break;
+    case 0x11f:
+      do_forge = 1;
+      break;
+    case 0x120:
+      forge_shell = optarg;
+      web.forge_shell = optarg; /* also what /api/forge builds from */
+      break;
+    case 0x121:
+      forge_spec = optarg;
+      break;
+    case 0x122:
+      forge_root = optarg;
+      web.forge_root = optarg;
+      break;
+    case 0x123:
+      forge_install = 1;
+      forge_serial = optarg; /* optional: --forge-install=SERIAL */
+      break;
+    case 0x124:
+      forge_json = 1;
+      break;
+    case 0x125:
+      do_forge_list = 1;
       break;
     case 0x111:
       do_realm_enroll = 1;
@@ -696,6 +743,78 @@ int main(int argc, char **argv) {
 
   if (do_migrate) {
     int rc = migrate_store(cfg.workspace_root);
+    cst_curl_cleanup();
+    return rc;
+  }
+
+  /* --forge runs before any provider, key or session setup: forging an APK
+   * needs none of them, and requiring an API key to build an offline app
+   * would be absurd. */
+  if (do_forge || do_forge_list) {
+    char rootbuf[1024];
+    if (!forge_root || !forge_root[0]) {
+      /* One store per user, so the signing key is reused and a forged app
+       * keeps updating in place instead of colliding with itself. */
+      if (!cst_forge_default_root(rootbuf, sizeof(rootbuf))) {
+        fprintf(stderr, "cannot build a forge root path\n");
+        cst_curl_cleanup();
+        return 1;
+      }
+      forge_root = rootbuf;
+    }
+    if (do_forge_list) {
+      cst_forge_app_t *apps = calloc(256, sizeof(*apps));
+      if (!apps) {
+        cst_curl_cleanup();
+        return 1;
+      }
+      int n = cst_forge_list(forge_root, apps, 256);
+      if (n < 0) {
+        fprintf(stderr, "cannot list %s/out\n", forge_root);
+        free(apps);
+        cst_curl_cleanup();
+        return 1;
+      }
+      if (forge_json)
+        printf("{\"root\":\"%s\",\"apps\":[", forge_root);
+      for (int i = 0; i < n; i++) {
+        if (forge_json)
+          printf("%s{\"sha256\":\"%s\",\"id\":\"%s\",\"label\":\"%s\","
+                 "\"versionCode\":%d,\"bytes\":%ld,\"apk\":\"%s\"}",
+                 i ? "," : "", apps[i].out_hex, apps[i].id, apps[i].label,
+                 apps[i].version_code, apps[i].bytes, apps[i].apk_path);
+        else
+          printf("%s  v%d  %8ld  %s\n", apps[i].out_hex, apps[i].version_code,
+                 apps[i].bytes, apps[i].apk_path);
+      }
+      if (forge_json)
+        printf("]}\n");
+      if (!n && !forge_json)
+        printf("(no forged apps under %s)\n", forge_root);
+      free(apps);
+      cst_curl_cleanup();
+      return 0;
+    }
+    if (!forge_shell || !forge_shell[0]) {
+      char sbuf[OS_PATH_MAX];
+      forge_shell = cst_forge_default_shell(sbuf, sizeof(sbuf));
+      if (!forge_shell) {
+        fprintf(stderr,
+                "--forge needs --forge-shell PATH (no forge-shell-*.apk "
+                "found; run scripts/build_shell.sh)\n");
+        cst_curl_cleanup();
+        return 1;
+      }
+      /* sbuf is a local of this block: the build reads it before the block
+       * ends, which is the only lifetime it has to survive. */
+    }
+    if (!forge_spec || !forge_spec[0]) {
+      fprintf(stderr, "--forge needs --forge-spec PATH\n");
+      cst_curl_cleanup();
+      return 1;
+    }
+    int rc = cst_forge_cli(forge_shell, forge_spec, forge_root, forge_install,
+                           forge_serial, forge_json);
     cst_curl_cleanup();
     return rc;
   }
@@ -999,7 +1118,7 @@ int main(int argc, char **argv) {
       return 0;
     }
   }
-  if (!cfg.api_key[0] && (cfg.headless || web_mode)) {
+  if (!cfg.api_key[0] && cfg.headless) {
     fprintf(stderr,
             "no API key for %s: start cst-agent once to enter it, or run "
             "hermit --ask-key --provider %s\n",
@@ -1007,6 +1126,12 @@ int main(int argc, char **argv) {
     cst_curl_cleanup();
     return 1;
   }
+  /* Web mode starts without a key on purpose: the page is how a key gets
+   * entered when there is no console (the Android shell, a phone browser).
+   * /api/turn answers 400 {need_key:true} until one is set. */
+  if (!cfg.api_key[0])
+    fprintf(stderr, "no API key for %s: enter one in the web UI (/key)\n",
+            cfg.provider);
   /* Router presets have no fixed model: take the first one the API lists
    * (the TUI does the same after its /models probe). */
   if (!cfg.model[0] && (cfg.headless || web_mode)) {
@@ -1024,6 +1149,11 @@ int main(int argc, char **argv) {
     }
     if (n > 0) {
       snprintf(cfg.model, sizeof(cfg.model), "%s", list[0].id);
+    } else if (web_mode) {
+      /* No key yet, so /models cannot answer. The page lists the built-in
+       * names and sets both key and model through it. */
+      fprintf(stderr, "no model for %s yet: pick one in the web UI\n",
+              cfg.provider);
     } else {
       fprintf(stderr, "no model for %s: pass --model (%s)\n", cfg.provider,
               err[0] ? err : "the API listed none");

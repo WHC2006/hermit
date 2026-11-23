@@ -17,6 +17,7 @@
 #include "cst_ext.h"
 #include "cst_http.h"
 #include "cst_mcp.h"
+#include "cst_forge.h"
 #include "cst_models.h"
 #include "cst_perms.h"
 #include "cst_plugins.h"
@@ -25,9 +26,11 @@
 #include "cst_skills.h"
 #include "cst_subagent.h"
 #include "cst_runtime.h"
+#include "cst_update.h"
 #include "cst_worktree.h"
 #include "cst_tools.h"
 #include "cst_util.h"
+#include "cst_version.h"
 #include "cst_web_md.h"
 #include "cst_webui.h"
 #include "cJSON.h"
@@ -54,8 +57,12 @@ typedef struct {
 
 #include "web_assets.inc"
 
+/* The public handle (include/cst_webui.h) is the same object: one type, so
+ * the embedded API needs no cast at every call. */
+typedef struct cst_webui_ctx wui_t;
+
 typedef struct wui_sse {
-  struct wui *w;
+  struct cst_webui_ctx *w;
   cst_http_conn_t *c;
   uint64_t cursor;
   pthread_mutex_t mu;
@@ -64,7 +71,7 @@ typedef struct wui_sse {
   struct wui_sse *next;
 } wui_sse_t;
 
-typedef struct wui {
+typedef struct cst_webui_ctx {
   cst_agent_t *agent;
   cst_http_server_t *srv;
   char host[64];
@@ -73,6 +80,15 @@ typedef struct wui {
   const char *root; /* --web-dev: serve assets from disk */
   int perm_timeout_s;
   int show_thinking; /* settings.json: reasoning starts expanded */
+  char forge_shell[OS_PATH_MAX]; /* "" = probe for a template */
+  char forge_root[1024];        /* "" = ~/.hermit/forge */
+  /* The last release check and when it ran (ms). One tap of "check for
+   * updates" that arrives twice must not mean two requests. */
+  cst_update_t upd;
+  double upd_at;
+  /* Guards upd/upd_at on its own, not w->mu: the check blocks on the network
+   * for up to 15 s and w->mu is what the turn thread takes to emit events. */
+  pthread_mutex_t upd_mu;
 
   pthread_mutex_t mu;
   pthread_cond_t cv; /* permission / ask_user answers */
@@ -260,6 +276,11 @@ static cJSON *wui_state_new(wui_t *w) {
   cst_usage_t sess = {0}, turn = {0};
   cst_agent_usage(w->agent, &sess, &turn);
   cJSON_AddStringToObject(o, "protocol", "cst-webui/1");
+  /* The running engine's own version. The page shows it in the settings sheet
+   * and uses it to answer "is there an update", so it has to be the version
+   * the C side was compiled with, not something baked into the JS. */
+  cJSON_AddStringToObject(o, "version", CST_VERSION);
+  cJSON_AddStringToObject(o, "platform", cst_platform_name());
   {
     static const char *const caps[] = {
         "assistant_delta", "think_delta", "assistant_html", "status", "tool",
@@ -311,12 +332,27 @@ static cJSON *wui_state_new(wui_t *w) {
                           cst_tool_profile_name(cfg->tool_profile));
   cJSON_AddNumberToObject(o, "perm_timeout",
                           w->perm_timeout_s > 0 ? w->perm_timeout_s : 600);
+  /* Each pending image keeps the shape it always had (a human line the TUI
+   * also prints) and gains `rel`, the stored name a front end needs to show
+   * the thumbnail before the message is sent. Keeping the string form is what
+   * lets the TUI and the page read the same field. */
   cJSON *imgs = cJSON_AddArrayToObject(o, "pending_images");
   int n = cst_agent_pending_count(w->agent);
   for (int i = 0; i < n && imgs; i++) {
     char line[160];
-    if (cst_agent_pending_describe(w->agent, i, line, sizeof(line)) == 0)
+    if (cst_agent_pending_describe(w->agent, i, line, sizeof(line)) != 0)
+      continue;
+    const char *rel = cst_agent_pending_rel(w->agent, i);
+    if (!rel || !rel[0]) {
       cJSON_AddItemToArray(imgs, cJSON_CreateString(line));
+      continue;
+    }
+    cJSON *one = cJSON_CreateObject();
+    if (!one)
+      continue;
+    cJSON_AddStringToObject(one, "label", line);
+    cJSON_AddStringToObject(one, "rel", rel);
+    cJSON_AddItemToArray(imgs, one);
   }
   return o;
 }
@@ -914,6 +950,8 @@ static int h_asset(cst_http_conn_t *c, void *ud) {
 
 /* --- API handlers -------------------------------------------------------- */
 
+static int wui_send_obj(cst_http_conn_t *c, int status, cJSON *o);
+
 static int h_state(cst_http_conn_t *c, void *ud) {
   wui_t *w = ud;
   pthread_mutex_lock(&w->mu);
@@ -981,7 +1019,7 @@ static int h_events(cst_http_conn_t *c, void *ud) {
   }
   cst_http_stream_write(c, ": cst-agent webui\n\n", 19);
   for (;;) {
-    if (cst_http_stopping(w->srv) || w->stopping || s.closed)
+    if ((w->srv && cst_http_stopping(w->srv)) || w->stopping || s.closed)
       break;
     cst_buf_t out = {0};
     pthread_mutex_lock(&w->mu);
@@ -1131,6 +1169,24 @@ static int h_turn(cst_http_conn_t *c, void *ud) {
   if (!body || !cJSON_IsString(text)) {
     cJSON_Delete(body);
     return cst_http_send_err(c, 400, "expected {\"text\": \"...\"}");
+  }
+  /* The page is where a key gets entered when there is no console (Android,
+   * a phone browser), so web mode starts without one. Say so instead of
+   * letting a turn fail upstream with a 401 the page cannot act on. */
+  {
+    const cst_agent_config_t *cfg = cst_agent_config(w->agent);
+    const char *need = !cfg->api_key[0]   ? "需要 API key"
+                       : !cfg->model[0]   ? "需要选择模型"
+                                          : NULL;
+    if (need) {
+      cJSON *o = cJSON_CreateObject();
+      cJSON_Delete(body);
+      if (!o)
+        return cst_http_send_err(c, 500, "out of memory");
+      cJSON_AddStringToObject(o, "error", need);
+      cJSON_AddBoolToObject(o, !cfg->api_key[0] ? "need_key" : "need_model", 1);
+      return wui_send_obj(c, 400, o);
+    }
   }
   char err[256] = "";
   int rc = wui_start_turn(w, text->valuestring, 0, err, sizeof(err));
@@ -2484,6 +2540,192 @@ WUI_EXCLUSIVE(h_attach_clear)
 WUI_EXCLUSIVE(h_provider)
 WUI_EXCLUSIVE(h_key)
 
+/* --- the forge ---------------------------------------------------------- */
+
+/** The shell template and the store this server forges into. An option wins
+ *  over the environment, which wins over the defaults; *shell is "" and
+ *  *root is filled when no template is installed, so the caller can say so
+ *  instead of failing at the first build. */
+static void wui_forge_paths(wui_t *w, char *shell, size_t shell_sz, char *root,
+                            size_t root_sz) {
+  if (w->forge_shell[0])
+    snprintf(shell, shell_sz, "%s", w->forge_shell);
+  else if (!cst_forge_default_shell(shell, shell_sz))
+    shell[0] = 0;
+  if (w->forge_root[0])
+    snprintf(root, root_sz, "%s", w->forge_root);
+  else if (!cst_forge_default_root(root, root_sz))
+    root[0] = 0;
+}
+
+/* GET /api/forge: the forged apps the store holds, plus where it looks for
+ * the shell template (the page shows the reason a build cannot run). */
+static int h_forge_get(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  char shell[OS_PATH_MAX], root[1024];
+  wui_forge_paths(w, shell, sizeof(shell), root, sizeof(root));
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON_AddStringToObject(o, "shell", shell);
+  cJSON_AddBoolToObject(o, "ready", shell[0] != 0);
+  cJSON_AddStringToObject(o, "root", root);
+  cJSON *arr = cJSON_AddArrayToObject(o, "apps");
+  cst_forge_app_t *apps = NULL;
+  int n = 0;
+  if (root[0] && arr) {
+    apps = calloc(256, sizeof(*apps));
+    if (apps)
+      n = cst_forge_list(root, apps, 256);
+  }
+  for (int i = 0; i < n; i++) {
+    cJSON *e = cJSON_CreateObject();
+    if (!e) continue;
+    cJSON_AddStringToObject(e, "sha256", apps[i].out_hex);
+    cJSON_AddStringToObject(e, "id", apps[i].id);
+    cJSON_AddStringToObject(e, "label", apps[i].label);
+    cJSON_AddNumberToObject(e, "versionCode", apps[i].version_code);
+    cJSON_AddNumberToObject(e, "bytes", (double)apps[i].bytes);
+    cJSON_AddItemToArray(arr, e);
+  }
+  free(apps);
+  return wui_send_obj(c, 200, o);
+}
+
+/* GET /api/forge/apk?sha256=<hex>[&install=SERIAL]: the APK itself, or a
+ * one-tap install through adb. The digest is validated as 64 hex characters
+ * before it can name a path, so no request reaches outside out/. */
+static int h_forge_apk(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  const cst_http_req_t *req = cst_http_request(c);
+  char hex[128] = "", serial[256] = "";
+  int install = 0;
+  cst_http_query(req, "sha256", hex, sizeof(hex));
+  cst_http_query(req, "install", serial, sizeof(serial));
+  /* ?install=1 (or auto/default) means "the only connected device", which is
+   * what the page sends: a browser has no idea what a serial looks like. */
+  if (strcmp(serial, "1") == 0 || strcmp(serial, "auto") == 0 ||
+      strcmp(serial, "default") == 0) {
+    serial[0] = 0;
+    install = 1;
+  } else if (serial[0]) {
+    install = 1;
+  }
+  if (strlen(hex) != 64)
+    return cst_http_send_err(c, 400, "需要 ?sha256=<64 hex>");
+  for (int i = 0; i < 64; i++)
+    if (!((hex[i] >= '0' && hex[i] <= '9') || (hex[i] >= 'a' && hex[i] <= 'f')))
+      return cst_http_send_err(c, 400, "sha256 必须是 64 位小写十六进制");
+  char shell[OS_PATH_MAX], root[1024], path[1300];
+  wui_forge_paths(w, shell, sizeof(shell), root, sizeof(root));
+  int k = snprintf(path, sizeof(path), "%s/out/%s/app.apk", root, hex);
+  if (!root[0] || k < 0 || (size_t)k >= sizeof(path))
+    return cst_http_send_err(c, 400, "没有配置 forge store");
+  os_stat_t st;
+  if (os_lstat(path, &st) != 0 || !st.is_reg)
+    return cst_http_send_err(c, 404, "没有这个 APK");
+  if (install) {
+    int rc = cst_forge_cli_install(path, serial);
+    cJSON *o = cJSON_CreateObject();
+    if (!o) return cst_http_send_err(c, 500, "out of memory");
+    cJSON_AddBoolToObject(o, "ok", rc == 0);
+    if (rc != 0) cJSON_AddStringToObject(o, "error", "adb install failed");
+    return wui_send_obj(c, rc == 0 ? 200 : 500, o);
+  }
+  char *data = NULL;
+  size_t len = 0;
+  if (read_file_all(path, &data, &len) != 0)
+    return cst_http_send_err(c, 500, "cannot read the APK");
+  int rc = cst_http_send(c, 200, "application/vnd.android.package-archive",
+                         data, len);
+  free(data);
+  return rc;
+}
+
+/* POST /api/forge: the request body is the spec itself (the same JSON
+ * `hermit --forge --spec` reads). Forging is CPU-bound for a second or two,
+ * so it runs on the connection's own thread — the agent lock is not held
+ * and a concurrent turn is unaffected. */
+static int h_forge_post(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  const cst_http_req_t *req = cst_http_request(c);
+  if (!req->body_len)
+    return cst_http_send_err(c, 400, "请求体应当是 app spec (JSON)");
+  char shell[OS_PATH_MAX], root[1024], err[512] = "";
+  wui_forge_paths(w, shell, sizeof(shell), root, sizeof(root));
+  if (!shell[0])
+    return cst_http_send_err(
+        c, 503,
+        "找不到 shell 模板：先运行 scripts/build_shell.sh，"
+        "或用 --forge-shell / HERMIT_FORGE_SHELL 指定");
+  cst_forge_result_t res;
+  if (cst_forge_build_text(shell, (const char *)req->body, req->body_len, root,
+                           &res, err, sizeof(err)) != 0)
+    return cst_http_send_err(c, 400, err);
+  cJSON *o = cJSON_CreateObject();
+  if (!o) return cst_http_send_err(c, 500, "out of memory");
+  cJSON_AddBoolToObject(o, "ok", 1);
+  cJSON_AddStringToObject(o, "apk", res.apk_path);
+  cJSON_AddStringToObject(o, "package", res.package);
+  cJSON_AddStringToObject(o, "label", res.label);
+  cJSON_AddNumberToObject(o, "versionCode", res.version_code);
+  cJSON_AddNumberToObject(o, "bytes", (double)res.apk_bytes);
+  cJSON_AddStringToObject(o, "sha256", res.out_hex);
+  cJSON_AddBoolToObject(o, "cached", res.cached);
+  {
+    char note[512];
+    snprintf(note, sizeof(note), "forged %s (%s, %ld bytes)%s", res.label,
+             res.package, res.apk_bytes, res.cached ? " cached" : "");
+    wui_emit_str(w, "status", "message", note);
+  }
+  return wui_send_obj(c, 200, o);
+}
+
+/* GET /api/update[?refresh=1]: is a newer release published?
+ *
+ * The engine never downloads or replaces a binary -- see the comment at the
+ * top of src/update.c for why that split is deliberate. The reply carries
+ * the running version, the published tag and where a person can read about
+ * it, which is everything the page needs to say "1.2.0 is out" and nothing
+ * it could use to brick an install.
+ *
+ * The check blocks on the network, so the answer is kept for a minute: a
+ * second tap on the button in the same session costs nothing and a stale
+ * reply is never shown as fresh ("cached" says which it is). A failed check
+ * is not cached, so a fixed network gets a real retry. */
+static int h_update(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  const cst_http_req_t *req = cst_http_request(c);
+  char rf[8] = "";
+  cst_http_query(req, "refresh", rf, sizeof(rf));
+  /* Held across the request on purpose: two taps on the button are one
+   * check, and the second one then reads the answer the first produced. */
+  pthread_mutex_lock(&w->upd_mu);
+  int fresh = w->upd_at > 0 && os_now_ms() - w->upd_at < 60.0 * 1000.0;
+  if (!fresh || rf[0] == '1') {
+    /* No agent lock: the version check touches none of the agent's state,
+     * and holding it would stall a running turn for the whole timeout. */
+    int rc = cst_update_check(&w->upd, rf[0] == '1' ? 15000 : 6000);
+    w->upd_at = rc == 0 ? os_now_ms() : 0;
+  }
+  cst_update_t got = w->upd;
+  int was = fresh && rf[0] != '1';
+  pthread_mutex_unlock(&w->upd_mu);
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON_AddStringToObject(o, "current", got.current);
+  cJSON_AddStringToObject(o, "latest", got.latest);
+  cJSON_AddStringToObject(o, "page", got.page);
+  cJSON_AddStringToObject(o, "url", got.url);
+  cJSON_AddBoolToObject(o, "newer", got.newer ? 1 : 0);
+  cJSON_AddBoolToObject(o, "cached", was);
+  cJSON_AddStringToObject(o, "platform", cst_platform_name());
+  if (got.error[0])
+    cJSON_AddStringToObject(o, "error", got.error);
+  return wui_send_obj(c, 200, o);
+}
+
 static int h_quit(cst_http_conn_t *c, void *ud) {
   wui_t *w = ud;
   w->stopping = 1;
@@ -2588,6 +2830,11 @@ static int origin_is_self(const char *origin, const char *host) {
 
 static int wui_auth(const cst_http_req_t *req, void *ud) {
   wui_t *w = ud;
+  /* An in-process call has no Host header: the caller already runs inside
+   * this process (JNI on Android, a desktop window), so the loopback/DNS
+   * rebinding checks do not apply to it. */
+  if (!req->host)
+    return 0;
   if (!w->need_auth)
     return host_is_loopback(req->host) && origin_is_self(req->origin, req->host)
                ? 0
@@ -2656,37 +2903,114 @@ static void open_browser(const char *url) {
   os_run_result_free(&r);
 }
 
-int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
-  cst_webui_opts_t def;
-  if (!opts) {
-    memset(&def, 0, sizeof(def));
-    opts = &def;
+/* Routes of the cst-webui/1 surface. Static so the two entry points (a
+ * listening server and an embedded host) share exactly one table. */
+static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
+  static const struct {
+    const char *method, *path;
+    cst_http_fn fn;
+    size_t max_body;
+  } table[] = {
+      {"GET", "/", h_asset, 0},
+      {"GET", "/api/state", h_state, 0},
+      {"GET", "/api/task", h_task_get, 0},
+      {"POST", "/api/task", h_task_control, 0},
+      {"POST", "/api/jobs/cancel", h_job_cancel, 0},
+      {"POST", "/api/worktree", h_worktree, 0},
+      {"GET", "/api/session", h_session, 0},
+      {"GET", "/api/events", h_events, 0},
+      {"GET", "/api/sessions", h_sessions, 0},
+      {"POST", "/api/sessions/new", h_session_new, 0},
+      {"POST", "/api/sessions/switch", h_session_switch, 0},
+      {"POST", "/api/sessions/rename", h_session_rename, 0},
+      {"POST", "/api/sessions/delete", h_session_delete, 0},
+      {"POST", "/api/retry", h_retry, 0},
+      {"GET", "/api/export", h_export, 0},
+      {"GET", "/api/diff", h_diff, 0},
+      {"GET", "/api/settings", h_settings_get, 0},
+      {"POST", "/api/settings", h_settings, 0},
+      {"GET", "/api/permissions", h_perms_get, 0},
+      {"DELETE", "/api/permissions", h_perms_reset, 0},
+      {"POST", "/api/init", h_init, 0},
+      {"POST", "/api/skill", h_skill, 0},
+      {"GET", "/api/extensions", h_extensions, 0},
+      {"POST", "/api/extensions/reload", h_ext_reload, 0},
+      {"POST", "/api/extensions/trust", h_ext_trust, 0},
+      {"POST", "/api/workspace", h_workspace, 0},
+      {"POST", "/api/turn", h_turn, 0},
+      {"POST", "/api/cancel", h_cancel, 0},
+      {"POST", "/api/permission", h_permission, 0},
+      {"POST", "/api/ask_user", h_ask_user, 0},
+      {"POST", "/api/config", h_config, 0},
+      {"GET", "/api/providers", h_providers, 0},
+      {"GET", "/api/workers/config", h_workers_get, 0},
+      {"POST", "/api/workers/config", h_workers, 0},
+      {"POST", "/api/workers/cancel", h_worker_cancel, 0},
+      {"GET", "/api/models", h_models, 0},
+      {"POST", "/api/provider", h_provider, 0},
+      {"POST", "/api/key", h_key, 0},
+      {"POST", "/api/undo", h_undo, 0},
+      {"POST", "/api/compact", h_compact, 0},
+      {"GET", "/api/forge", h_forge_get, 0},
+      {"POST", "/api/forge", h_forge_post, 0},
+      {"GET", "/api/forge/apk", h_forge_apk, 0},
+      {"GET", "/api/update", h_update, 0},
+      {"POST", "/api/attach", h_attach_upload, 32u * 1024u * 1024u},
+      {"DELETE", "/api/attach", h_attach_clear, 0},
+      {"POST", "/api/quit", h_quit, 0},
+      {"GET", "*", h_asset, 0},
+  };
+  const int want = (int)(sizeof(table) / sizeof(table[0]));
+  if (n < want)
+    return -1;
+  for (int i = 0; i < want; i++) {
+    routes[i].method = table[i].method;
+    routes[i].path = table[i].path;
+    routes[i].fn = table[i].fn;
+    routes[i].ud = w;
+    routes[i].max_body = table[i].max_body;
+    routes[i].auth = w->need_auth || strcmp(table[i].path, "/") != 0;
   }
+  /* the shell page and its assets carry no token (app.js reads it from the
+   * URL and sets the cookie); h_asset checks /api/attach/ itself */
+  routes[0].auth = 0;
+  routes[want - 1].auth = 0;
+  return want;
+}
+
+/* Fill w from opts: everything except the listening socket. */
+static wui_t *wui_new(cst_agent_t *agent, const cst_webui_opts_t *opts) {
   wui_t *w = calloc(1, sizeof(*w));
   if (!w)
-    return 1;
+    return NULL;
   pthread_mutex_init(&w->mu, NULL);
+  pthread_cond_init(&w->cv, NULL);
+  pthread_mutex_init(&w->upd_mu, NULL);
   w->agent = agent;
   w->perm_timeout_s = opts->perm_timeout_s;
   /* hermit_getenv returns "" when unset; only a non-empty path enables
    * --web-dev / WEB_ROOT disk serving over the embedded health page. */
   w->root = (opts->root && opts->root[0]) ? opts->root : NULL;
+  if (opts->forge_shell && opts->forge_shell[0])
+    snprintf(w->forge_shell, sizeof(w->forge_shell), "%s", opts->forge_shell);
+  if (opts->forge_root && opts->forge_root[0])
+    snprintf(w->forge_root, sizeof(w->forge_root), "%s", opts->forge_root);
   {
     cst_settings_t st;
     cst_settings_load(&st);
     w->show_thinking = st.show_thinking;
   }
-  pthread_cond_init(&w->cv, NULL);
   snprintf(w->host, sizeof(w->host), "%s",
            opts->host && opts->host[0] ? opts->host : "127.0.0.1");
   if (opts->token && opts->token[0]) {
     if (strlen(opts->token) >= sizeof(w->token)) {
       fprintf(stderr, "webui: the token is longer than %d characters\n",
               (int)sizeof(w->token) - 1);
+      pthread_mutex_destroy(&w->upd_mu);
       pthread_cond_destroy(&w->cv);
       pthread_mutex_destroy(&w->mu);
       free(w);
-      return 1;
+      return NULL;
     }
     snprintf(w->token, sizeof(w->token), "%s", opts->token);
     w->need_auth = 1;
@@ -2695,61 +3019,38 @@ int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
     wui_make_token(w->token, sizeof(w->token));
     w->need_auth = 1;
   }
+  return w;
+}
 
-  static cst_http_route_t routes[] = {
-      {"GET", "/", h_asset, NULL, 0, 0},
-      {"GET", "/api/state", h_state, NULL, 0, 0},
-      {"GET", "/api/task", h_task_get, NULL, 0, 0},
-      {"POST", "/api/task", h_task_control, NULL, 0, 0},
-      {"POST", "/api/jobs/cancel", h_job_cancel, NULL, 0, 0},
-      {"POST", "/api/worktree", h_worktree, NULL, 0, 0},
-      {"GET", "/api/session", h_session, NULL, 0, 0},
-      {"GET", "/api/events", h_events, NULL, 0, 0},
-      {"GET", "/api/sessions", h_sessions, NULL, 0, 0},
-      {"POST", "/api/sessions/new", h_session_new, NULL, 0, 0},
-      {"POST", "/api/sessions/switch", h_session_switch, NULL, 0, 0},
-      {"POST", "/api/sessions/rename", h_session_rename, NULL, 0, 0},
-      {"POST", "/api/sessions/delete", h_session_delete, NULL, 0, 0},
-      {"POST", "/api/retry", h_retry, NULL, 0, 0},
-      {"GET", "/api/export", h_export, NULL, 0, 0},
-      {"GET", "/api/diff", h_diff, NULL, 0, 0},
-      {"GET", "/api/settings", h_settings_get, NULL, 0, 0},
-      {"POST", "/api/settings", h_settings, NULL, 0, 0},
-      {"GET", "/api/permissions", h_perms_get, NULL, 0, 0},
-      {"DELETE", "/api/permissions", h_perms_reset, NULL, 0, 0},
-      {"POST", "/api/init", h_init, NULL, 0, 0},
-      {"POST", "/api/skill", h_skill, NULL, 0, 0},
-      {"GET", "/api/extensions", h_extensions, NULL, 0, 0},
-      {"POST", "/api/extensions/reload", h_ext_reload, NULL, 0, 0},
-      {"POST", "/api/extensions/trust", h_ext_trust, NULL, 0, 0},
-      {"POST", "/api/workspace", h_workspace, NULL, 0, 0},
-      {"POST", "/api/turn", h_turn, NULL, 0, 0},
-      {"POST", "/api/cancel", h_cancel, NULL, 0, 0},
-      {"POST", "/api/permission", h_permission, NULL, 0, 0},
-      {"POST", "/api/ask_user", h_ask_user, NULL, 0, 0},
-      {"POST", "/api/config", h_config, NULL, 0, 0},
-      {"GET", "/api/providers", h_providers, NULL, 0, 0},
-      {"GET", "/api/workers/config", h_workers_get, NULL, 0, 0},
-      {"POST", "/api/workers/config", h_workers, NULL, 0, 0},
-      {"POST", "/api/workers/cancel", h_worker_cancel, NULL, 0, 0},
-      {"GET", "/api/models", h_models, NULL, 0, 0},
-      {"POST", "/api/provider", h_provider, NULL, 0, 0},
-      {"POST", "/api/key", h_key, NULL, 0, 0},
-      {"POST", "/api/undo", h_undo, NULL, 0, 0},
-      {"POST", "/api/compact", h_compact, NULL, 0, 0},
-      {"POST", "/api/attach", h_attach_upload, NULL, 0, 32u * 1024u * 1024u},
-      {"DELETE", "/api/attach", h_attach_clear, NULL, 0, 0},
-      {"POST", "/api/quit", h_quit, NULL, 0, 0},
-      {"GET", "*", h_asset, NULL, 0, 0},
-  };
-  for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
-    routes[i].ud = w;
-    routes[i].auth = w->need_auth || strcmp(routes[i].path, "/") != 0;
+static void wui_free(wui_t *w) {
+  if (!w)
+    return;
+  for (int i = 0; i < WUI_RING; i++)
+    free(w->ring[i].frame);
+  if (w->md)
+    cst_web_md_free(w->md);
+  pthread_mutex_destroy(&w->upd_mu);
+  pthread_cond_destroy(&w->cv);
+  pthread_mutex_destroy(&w->mu);
+  free(w);
+}
+
+int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
+  cst_webui_opts_t def;
+  if (!opts) {
+    memset(&def, 0, sizeof(def));
+    opts = &def;
   }
-  /* the shell page and its assets carry no token (app.js reads it from the
-   * URL and sets the cookie); h_asset checks /api/attach/ itself */
-  routes[0].auth = 0;
-  routes[sizeof(routes) / sizeof(routes[0]) - 1].auth = 0;
+  wui_t *w = wui_new(agent, opts);
+  if (!w)
+    return 1;
+
+  static cst_http_route_t routes[64];
+  int nroutes = wui_make_routes(w, routes, (int)(sizeof(routes) / sizeof(routes[0])));
+  if (nroutes < 0) {
+    wui_free(w);
+    return 1;
+  }
 
   cst_http_opts_t ho;
   memset(&ho, 0, sizeof(ho));
@@ -2758,7 +3059,7 @@ int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
   ho.max_body = 1024 * 1024;
   ho.max_conn = 32;
   ho.routes = routes;
-  ho.nroutes = (int)(sizeof(routes) / sizeof(routes[0]));
+  ho.nroutes = nroutes;
   ho.auth = wui_auth;
   ho.auth_ud = w;
   char err[256] = "";
@@ -2766,9 +3067,7 @@ int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
   if (!w->srv) {
     fprintf(stderr, "webui: cannot listen on %s:%d: %s\n", w->host,
             opts->port, err);
-    pthread_cond_destroy(&w->cv);
-    pthread_mutex_destroy(&w->mu);
-    free(w);
+    wui_free(w);
     return 1;
   }
   char url[256];
@@ -2839,12 +3138,153 @@ int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
     _Exit(1);
   }
   cst_http_free(w->srv);
-  for (int i = 0; i < WUI_RING; i++)
-    free(w->ring[i].frame);
-  if (w->md)
-    cst_web_md_free(w->md);
-  pthread_cond_destroy(&w->cv);
-  pthread_mutex_destroy(&w->mu);
-  free(w);
+  wui_free(w);
   return 0;
+}
+
+/* --- embedded host -------------------------------------------------------- */
+
+size_t cst_webui_poll(cst_webui_ctx_t *w_, unsigned long long *cursor,
+                      char *out, size_t out_sz) {
+  wui_t *w = w_;
+  if (!w || !cursor || !out || out_sz < 2)
+    return 0;
+  cst_buf_t b = {0};
+  pthread_mutex_lock(&w->mu);
+  uint64_t last = w->seq;
+  uint64_t first = wui_first_seq(w);
+  /* An embedded host has no reconnect to preserve: 0 means "everything you
+   * have", a cursor past the head means "start at the head". */
+  if (*cursor == 0)
+    *cursor = first - 1;
+  else if (*cursor > last)
+    *cursor = last;
+  if (*cursor < first - 1)
+    *cursor = first - 1;
+  for (uint64_t q = *cursor + 1; q <= last; q++) {
+    if (q < first)
+      continue;
+    const char *frame = w->ring[q % WUI_RING].frame;
+    if (!frame)
+      continue;
+    cst_buf_printf(&b, "%s", frame);
+    *cursor = q;
+    if (b.len + 4096 > out_sz)
+      break;
+  }
+  pthread_mutex_unlock(&w->mu);
+  size_t n = 0;
+  if (b.buf) {
+    n = b.len < out_sz - 1 ? b.len : out_sz - 1;
+    memcpy(out, b.buf, n);
+    out[n] = 0;
+  } else {
+    out[0] = 0;
+  }
+  cst_buf_free(&b);
+  return n;
+}
+
+int cst_webui_request(cst_webui_ctx_t *w_, const cst_http_reqin_t *in,
+                      cst_http_resp_t *resp) {
+  wui_t *w = w_;
+  if (!w || !w->srv)
+    return -1;
+  /* /api/events is an endless stream: the embedded host polls instead. */
+  if (in && in->path && strncmp(in->path, "/api/events", 11) == 0)
+    return -1;
+  return cst_http_call(w->srv, in, resp);
+}
+
+void cst_webui_response_free(cst_http_resp_t *resp) {
+  cst_http_resp_free(resp);
+}
+
+int cst_webui_turn(cst_webui_ctx_t *w_, const char *text, char *err,
+                   size_t err_sz) {
+  wui_t *w = w_;
+  if (!w) {
+    if (err && err_sz)
+      snprintf(err, err_sz, "no webui session");
+    return -1;
+  }
+  return wui_start_turn(w, text, 0, err, err_sz);
+}
+
+int cst_webui_busy(cst_webui_ctx_t *w_) {
+  wui_t *w = w_;
+  if (!w)
+    return 0;
+  pthread_mutex_lock(&w->mu);
+  int b = w->busy || w->op_busy;
+  pthread_mutex_unlock(&w->mu);
+  return b;
+}
+
+void cst_webui_cancel(cst_webui_ctx_t *w_) {
+  wui_t *w = w_;
+  if (w)
+    cst_agent_request_cancel(w->agent);
+}
+
+cst_webui_ctx_t *cst_webui_open(cst_agent_t *agent,
+                               const cst_webui_opts_t *opts, char *err,
+                               size_t err_sz) {
+  cst_webui_opts_t def;
+  if (!opts) {
+    memset(&def, 0, sizeof(def));
+    opts = &def;
+  }
+  wui_t *w = wui_new(agent, opts);
+  if (!w)
+    return NULL;
+
+  static cst_http_route_t routes[64];
+  int nroutes = wui_make_routes(w, routes, (int)(sizeof(routes) / sizeof(routes[0])));
+  if (nroutes < 0) {
+    wui_free(w);
+    return NULL;
+  }
+  cst_http_opts_t ho;
+  memset(&ho, 0, sizeof(ho));
+  ho.max_body = 1024 * 1024;
+  ho.max_conn = 32;
+  ho.routes = routes;
+  ho.nroutes = nroutes;
+  ho.auth = wui_auth;
+  ho.auth_ud = w;
+  w->srv = cst_http_embedded(&ho);
+  if (!w->srv) {
+    if (err)
+      snprintf(err, err_sz, "cannot create the in-process server");
+    wui_free(w);
+    return NULL;
+  }
+  wui_emit_state(w);
+  return w;
+}
+
+void cst_webui_close(cst_webui_ctx_t *w_) {
+  wui_t *w = w_;
+  if (!w)
+    return;
+  pthread_mutex_lock(&w->mu);
+  w->stopping = 1;
+  pthread_cond_broadcast(&w->cv);
+  int live = w->turn_live;
+  pthread_mutex_unlock(&w->mu);
+  cst_agent_request_cancel(w->agent);
+  if (live) {
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 30;
+    pthread_mutex_lock(&w->mu);
+    while (w->turn_live &&
+           pthread_cond_timedwait(&w->cv, &w->mu, &deadline) == 0)
+      ;
+    pthread_mutex_unlock(&w->mu);
+  }
+  cst_http_stop(w->srv);
+  cst_http_free(w->srv);
+  wui_free(w);
 }

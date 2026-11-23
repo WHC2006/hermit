@@ -14,7 +14,7 @@ make -j$(nproc) && ./hermit          # 4.3 MB 二进制，无 node / python / JV
 | 产物 | `hermit` **4.27 MiB**；`libcstcore.a` **6.15 MiB**（可嵌入引擎） |
 | 外部依赖 | 4 个 C 库，全部 vendor 在树内：cJSON、Monocypher(+Ed25519)、sashidown、tre-regex |
 | 工具 | 28 个编译期内置 + 11 个运行期注册（子 agent / 后台作业 / skill / MCP） |
-| 测试 | 50 个测试二进制 + 260 题数学评测，`make check` 单条命令全跑 |
+| 测试 | 56 个测试二进制 + 260 题数学评测，`make check` 单条命令全跑 |
 | 平台 | Linux(glibc/musl)、macOS、Windows、Android/Termux |
 
 ---
@@ -238,7 +238,7 @@ curl -fsSL https://git.whcself.xyz/WHC/Hermit/raw/branch/main/scripts/bootstrap_
 curl -fsSL https://git.whcself.xyz/WHC/Hermit/raw/branch/main/scripts/bootstrap_linux.sh | bash -s -- --release
 
 ./scripts/bootstrap_linux.sh .        # 在已有检出里
-hermit --version                      # hermit 1.1.1
+hermit --version                      # hermit 1.2.0
 hermit-update                         # 升级
 ```
 
@@ -246,7 +246,7 @@ hermit-update                         # 升级
 
 ```bash
 cd ~/my-project && hermit             # TUI；首次会问 provider 和 API key
-hermit --web                         # HTTP/SSE 引擎 + 健康页（127.0.0.1:8787）
+hermit --web                         # HTTP/SSE 引擎 + 内建 Web 前端（127.0.0.1:8787）
 hermit --headless -p '…'             # 一次性
 hermit -M math                       # 推导：每步落 derivation.md 并用 calc 复核
 ```
@@ -260,7 +260,7 @@ hermit -M math                       # 推导：每步落 derivation.md 并用 c
 
 ```bash
 make -j$(nproc)          # hermit + libcstcore.a + cst-agent 软链
-make -j$(nproc) check    # 50 个测试二进制 + 260 题数学评测
+make -j$(nproc) check    # 56 个测试二进制 + 260 题数学评测
 make asan                # ASan + UBSan 全量重编并跑 check
 make install-user        # 免 root 装到 ~/.local/bin
 make hermit-font         # 烘焙彩色位图字体（Pillow + fonttools）
@@ -294,10 +294,10 @@ CI（`.gitea/workflows/ci.yml`）：
 ```
 src/                引擎（agent_loop, llm_*, tools/, sandbox*, session, realm, parliament…）
 include/            公共头（cst_agent.h 是主契约）
-tests/              50 个测试二进制 + math_eval/ 260 题用例
+tests/              56 个测试二进制 + math_eval/ 260 题用例
 fixtures/           e2e 任务（每个含 TASK.md + check.sh，判分独立于实现）
 scripts/            bootstrap / 打包 / CI / e2e / 跑分矩阵
-web/                内建健康页
+web/                内建 Web 前端（miuix 设计令牌，无构建步骤）
 vendor/             cJSON, Monocypher, sashidown, tre-regex
 docs/               契约与平台文档（见下）
 ```
@@ -315,7 +315,9 @@ docs/               契约与平台文档（见下）
 | [docs/workers.md](docs/workers.md) | 多模型 worker 与编排 |
 | [docs/webui.md](docs/webui.md) / [webui-schema.md](docs/webui-schema.md) | `cst-webui/1` 契约 |
 | [docs/plugins.md](docs/plugins.md) | Skills / 插件 / MCP |
+| [docs/forge.md](docs/forge.md) | 端侧微应用锻造（spec → 真实签名 APK） |
 | [docs/README-windows.md](docs/README-windows.md) · [docs/android.md](docs/android.md) | 平台细节 |
+| [docs/packaging.md](docs/packaging.md) | AppImage / APK 的构建与真机验证 |
 | [MIGRATION.md](MIGRATION.md) | 从 `CST-Agent` 改名迁移 |
 | [plan.md](plan.md) | 数学能力路线与验收记录 |
 | [docs/review-2026-11.md](docs/review-2026-11.md) | 全项目不足盘点（含未修项） |
@@ -332,7 +334,8 @@ docs/               契约与平台文档（见下）
 - **上下文压缩是启发式**：摘要质量取决于压缩用的模型；数学/长链任务请用 `math` 模式
   把推导落到 `derivation.md`。
 - **TUI 每帧全窗重绘**，超长会话的滚动仍有优化空间（`docs/review-2026-11.md` D5）。
-- **没有内建 GUI**：Web 侧只交付健康页和 API 契约，SPA/桌面客户端由外部按契约实现。
+- **桌面/移动原生 GUI 不在本仓**：`hermit --web` 自带一个完整的浏览器前端（`web/`），
+  原生外壳按 `cst-webui/1` 或进程内 `libcstcore` + `cst_agent_hooks_t` 实现。
 
 ---
 

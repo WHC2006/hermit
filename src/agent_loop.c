@@ -1792,6 +1792,50 @@ static void sync_notes(cst_agent_t *a) {
   cst_buf_free(&b);
 }
 
+void cst_agent_config_defaults(cst_agent_config_t *cfg) {
+  if (!cfg)
+    return;
+  cst_settings_t saved;
+  cst_settings_load(&saved);
+  const cst_provider_t *prov = NULL;
+  if (cfg->provider[0])
+    prov = cst_provider_find(cfg->provider);
+  if (!prov && saved.provider[0])
+    prov = cst_provider_find(saved.provider);
+  if (!prov)
+    prov = cst_provider_default();
+  if (!prov)
+    return;
+  if (!cfg->provider[0])
+    snprintf(cfg->provider, sizeof(cfg->provider), "%s", prov->name);
+  if (!cfg->effort[0])
+    snprintf(cfg->effort, sizeof(cfg->effort), "%s",
+             cst_effort_valid(saved.effort) ? saved.effort : CST_DEFAULT_EFFORT);
+  if (!cfg->mode[0])
+    snprintf(cfg->mode, sizeof(cfg->mode), "%s",
+             cst_mode_valid(saved.mode) ? cst_mode_name(saved.mode)
+                                        : "coding");
+  if (!cfg->api_base[0])
+    snprintf(cfg->api_base, sizeof(cfg->api_base), "%s", prov->api_base);
+  if (!cfg->model[0]) {
+    const char *m = cst_settings_model(&saved, prov->name);
+    snprintf(cfg->model, sizeof(cfg->model), "%s", m && m[0] ? m : prov->model);
+  }
+  if (!cfg->api_key[0])
+    cst_creds_resolve(prov->name, cfg->api_key, sizeof(cfg->api_key), NULL);
+  /* Same default session under <workspace>/.agent/sessions/ the CLI picks in
+   * main.c. Without it cst_agent_create() falls back to the relative path
+   * "session.jsonl", which a host whose CWD is not writable (Android's is /)
+   * cannot open, and the whole engine fails to start. */
+  if (!cfg->session_path[0] && cfg->workspace_root[0]) {
+    if (cst_agent_store_resolve_default(cfg->workspace_root, cfg->session_path,
+                                        sizeof(cfg->session_path), NULL,
+                                        0) != 0)
+      os_path_join(cfg->session_path, sizeof(cfg->session_path),
+                   cfg->workspace_root, "session.jsonl");
+  }
+}
+
 cst_agent_t *cst_agent_create(const cst_agent_config_t *cfg) {
   if (!cfg)
     return NULL;

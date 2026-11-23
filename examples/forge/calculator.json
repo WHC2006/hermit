@@ -1,0 +1,363 @@
+{
+  "id": "calculator",
+  "label": "计算器",
+  "versionCode": 1,
+  "state": {
+    "expr": "0"
+  },
+  "screen": {
+    "type": "column",
+    "bg": "#0b0b0b",
+    "pad": 14,
+    "gap": 10,
+    "children": [
+      {
+        "type": "text",
+        "text": "计算器",
+        "size": 13,
+        "color": "#6f6f6f",
+        "padLeft": 6
+      },
+      {
+        "type": "text",
+        "bind": "expr",
+        "size": 42,
+        "bold": true,
+        "color": "#ffffff",
+        "align": "right",
+        "padRight": 8,
+        "weight": 1
+      },
+      {
+        "type": "row",
+        "gap": 8,
+        "weight": 1,
+        "children": [
+          {
+            "type": "button",
+            "text": "C",
+            "size": 20,
+            "weight": 1,
+            "minHeight": 62,
+            "bg": "#3a2222",
+            "color": "#ff8a80",
+            "action": {
+              "do": "set",
+              "key": "expr",
+              "value": "0"
+            }
+          },
+          {
+            "type": "button",
+            "text": "⌫",
+            "size": 20,
+            "weight": 1,
+            "minHeight": 62,
+            "bg": "#262626",
+            "color": "#e8e8e8",
+            "action": {
+              "do": "back",
+              "key": "expr"
+            }
+          },
+          {
+            "type": "button",
+            "text": "(",
+            "size": 22,
+            "weight": 1,
+            "minHeight": 62,
+            "bg": "#262626",
+            "color": "#e8e8e8",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "(",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": ")",
+            "size": 22,
+            "weight": 1,
+            "minHeight": 62,
+            "bg": "#262626",
+            "color": "#e8e8e8",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": ")",
+              "replaceIf": "0,Error"
+            }
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "gap": 8,
+        "weight": 1,
+        "children": [
+          {
+            "type": "button",
+            "text": "7",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#1c1c1c",
+            "color": "#f2f2f2",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "7",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": "8",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#1c1c1c",
+            "color": "#f2f2f2",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "8",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": "9",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#1c1c1c",
+            "color": "#f2f2f2",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "9",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": "÷",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#2b2b2b",
+            "color": "#8ab4ff",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "/",
+              "replaceIf": "0,Error"
+            }
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "gap": 8,
+        "weight": 1,
+        "children": [
+          {
+            "type": "button",
+            "text": "4",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#1c1c1c",
+            "color": "#f2f2f2",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "4",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": "5",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#1c1c1c",
+            "color": "#f2f2f2",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "5",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": "6",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#1c1c1c",
+            "color": "#f2f2f2",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "6",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": "×",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#2b2b2b",
+            "color": "#8ab4ff",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "*",
+              "replaceIf": "0,Error"
+            }
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "gap": 8,
+        "weight": 1,
+        "children": [
+          {
+            "type": "button",
+            "text": "1",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#1c1c1c",
+            "color": "#f2f2f2",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "1",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": "2",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#1c1c1c",
+            "color": "#f2f2f2",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "2",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": "3",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#1c1c1c",
+            "color": "#f2f2f2",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "3",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": "−",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#2b2b2b",
+            "color": "#8ab4ff",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "-",
+              "replaceIf": "0,Error"
+            }
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "gap": 8,
+        "weight": 1,
+        "children": [
+          {
+            "type": "button",
+            "text": "0",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#1c1c1c",
+            "color": "#f2f2f2",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "0",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": ".",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#1c1c1c",
+            "color": "#f2f2f2",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": ".",
+              "replaceIf": "0,Error"
+            }
+          },
+          {
+            "type": "button",
+            "text": "=",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#2f6f4f",
+            "color": "#c8ffdd",
+            "action": {
+              "do": "eval",
+              "key": "expr"
+            }
+          },
+          {
+            "type": "button",
+            "text": "+",
+            "size": 24,
+            "weight": 1,
+            "minHeight": 74,
+            "bg": "#2b2b2b",
+            "color": "#8ab4ff",
+            "action": {
+              "do": "concat",
+              "key": "expr",
+              "value": "+",
+              "replaceIf": "0,Error"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

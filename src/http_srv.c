@@ -50,6 +50,11 @@ struct cst_http_conn {
   int nreq;            /* requests served on this connection */
   int expect_continue; /* the client waits for "100 Continue" */
   int keep_alive_req;  /* what the client asked for */
+  /* in-process call: no socket, and the response is collected here */
+  int mem;
+  cst_buf_t out;
+  char *mem_ctype;
+  int resp_status;
   cst_http_conn_t *prev, *next;
 };
 
@@ -345,6 +350,16 @@ static int read_request(cst_http_conn_t *c, size_t *want_body) {
 
 static int send_head(cst_http_conn_t *c, int status, const char *ctype,
                      size_t len, int chunked) {
+  if (c->mem) {
+    /* No wire to format for: the caller reads status/ctype/body directly.
+     * A streaming response cannot be collected, so it is refused. */
+    if (chunked)
+      return -1;
+    free(c->mem_ctype);
+    c->mem_ctype = strdup(ctype ? ctype : "text/plain");
+    c->out.len = 0;
+    return 0;
+  }
   cst_buf_t out = {0};
   cst_buf_printf(&out, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n",
                  status, status_text(status), ctype ? ctype : "text/plain");
@@ -367,6 +382,18 @@ int cst_http_send(cst_http_conn_t *c, int status, const char *ctype,
   if (!c || c->sent)
     return -1;
   c->sent = 1;
+  if (c->mem) {
+    if (send_head(c, status, ctype, n, 0) != 0) {
+      c->failed = 1;
+      return -1;
+    }
+    c->resp_status = status;
+    if (n && cst_buf_append(&c->out, body, n) != 0) {
+      c->failed = 1;
+      return -1;
+    }
+    return 0;
+  }
   if (send_head(c, status, ctype, n, 0) != 0) {
     c->failed = 1;
     return -1;
@@ -666,6 +693,107 @@ static void *accept_main(void *arg) {
     pthread_detach(th);
   }
   return NULL;
+}
+
+int cst_http_call(cst_http_server_t *s, const cst_http_reqin_t *in,
+                  cst_http_resp_t *resp) {
+  if (!s || !in || !resp || !in->method || !in->path)
+    return -1;
+  memset(resp, 0, sizeof(*resp));
+  cst_http_conn_t c;
+  memset(&c, 0, sizeof(c));
+  c.srv = s;
+  c.mem = 1;
+  c.nreq = 1;
+  cst_http_req_t *r = &c.req;
+  snprintf(r->method, sizeof(r->method), "%s", in->method);
+  /* path + optional query, decoded the way read_request() does it */
+  {
+    char raw[sizeof(r->path)];
+    snprintf(raw, sizeof(raw), "%s", in->path);
+    char *q = strchr(raw, '?');
+    if (q) {
+      *q = 0;
+      snprintf(r->query, sizeof(r->query), "%s", q + 1);
+    }
+    if (url_decode(raw, r->path, sizeof(r->path), 0) != 0)
+      return -1;
+    if (!r->path[0] || strstr(r->path, ".."))
+      return -1;
+  }
+  r->body = in->body ? in->body : "";
+  r->body_len = in->body ? (in->body_len ? in->body_len : strlen(in->body)) : 0;
+  r->authorization = in->authorization;
+  r->origin = in->origin;
+  r->host = in->host;
+  r->content_type = in->content_type;
+  r->keep_alive = 0;
+
+  const cst_http_route_t *route = find_route(s, r);
+  if (!route)
+    return -1;
+  size_t cap = route->max_body ? route->max_body : s->o.max_body;
+  if (r->body_len > cap) {
+    cst_http_send_err(&c, 413, "request body too large");
+  } else if (route->auth && s->o.auth && s->o.auth(r, s->o.auth_ud) != 0) {
+    cst_http_send_err(&c, 401, "unauthorized");
+  } else {
+    int rc = route->fn(&c, route->ud);
+    if (!c.sent)
+      cst_http_send_err(&c, rc == 0 ? 500 : 404,
+                        rc == 0 ? "handler sent no response" : "not found");
+  }
+  if (!c.sent)
+    return -1; /* a streaming handler: not collectable */
+  resp->status = c.resp_status ? c.resp_status : 200;
+  resp->ctype = c.mem_ctype ? c.mem_ctype : strdup("text/plain");
+  c.mem_ctype = NULL;
+  /* Always hand back a NUL-terminated buffer, even for an empty body. */
+  if (c.out.buf) {
+    resp->body = c.out.buf;
+    resp->body_len = c.out.len;
+    c.out.buf = NULL;
+  } else {
+    resp->body = strdup("");
+    resp->body_len = 0;
+  }
+  cst_buf_free(&c.out);
+  return 0;
+}
+
+void cst_http_resp_free(cst_http_resp_t *resp) {
+  if (!resp)
+    return;
+  free(resp->ctype);
+  free(resp->body);
+  resp->ctype = resp->body = NULL;
+  resp->body_len = 0;
+}
+
+/* Build a server that never listens: routes, auth hook and handlers only,
+ * for a host that calls cst_http_call() in-process. */
+cst_http_server_t *cst_http_embedded(const cst_http_opts_t *o) {
+  if (!o)
+    return NULL;
+  cst_http_server_t *s = calloc(1, sizeof(*s));
+  if (!s)
+    return NULL;
+  s->o = *o;
+  s->o.max_body = o->max_body ? o->max_body : HTTP_DEFAULT_BODY;
+  s->o.max_conn = o->max_conn ? o->max_conn : HTTP_DEFAULT_CONN;
+  if (o->nroutes > 0) {
+    s->routes = calloc((size_t)o->nroutes, sizeof(*s->routes));
+    if (!s->routes) {
+      free(s);
+      return NULL;
+    }
+    memcpy(s->routes, o->routes, (size_t)o->nroutes * sizeof(*s->routes));
+    s->nroutes = o->nroutes;
+  }
+  pthread_mutex_init(&s->mu, NULL);
+  pthread_cond_init(&s->cv, NULL);
+  s->listener = OS_SOCKET_BAD;
+  return s;
 }
 
 cst_http_server_t *cst_http_start(const cst_http_opts_t *o, char *err,

@@ -304,6 +304,19 @@ int cst_skills_list(const char *ws, cst_skill_t *out, int max) {
   UNLOCK();
   for (int i = 0; i < nr; i++)
     n = scan_root(roots[i], srcs[i], out, n, max);
+  /* Built-ins last, so any scanned skill of the same name wins. */
+  for (int i = 0; i < cst_builtin_skill_count() && n < max; i++) {
+    cst_skill_t s;
+    memset(&s, 0, sizeof(s));
+    snprintf(s.name, sizeof(s.name), "%s", cst_builtin_skill(i, "name"));
+    snprintf(s.desc, sizeof(s.desc), "%s", cst_builtin_skill(i, "desc"));
+    /* No files: a built-in has a body but no directory. Keeping the dir
+     * empty is what makes skill_read's file path fail honestly instead of
+     * reading some unrelated directory. */
+    snprintf(s.source, sizeof(s.source), "builtin");
+    if (!have(out, n, s.name))
+      out[n++] = s;
+  }
   qsort(out, (size_t)n, sizeof(*out), skill_cmp);
   return n;
 }
@@ -435,6 +448,22 @@ char *cst_skill_read(const char *ws, const char *name, const char *file,
                    name ? name : "", names ? names : "");
     free(names);
     return r;
+  }
+  /* A built-in has a body and no files, so the file branch would be a
+   * misleading "no such file" on a skill that plainly exists. */
+  int bi = strcmp(s.source, "builtin") == 0 ? cst_builtin_skill_find(s.name) : -1;
+  if (bi >= 0) {
+    if (file && file[0])
+      return errf(exit_code,
+                  "error: skill %s has no files — it is built in and has no "
+                  "directory; %.100s is not readable",
+                  s.name, file);
+    cst_buf_t b = {0};
+    cst_buf_printf(&b, "skill %s (builtin)\n\n", s.name);
+    cst_buf_puts(&b, cst_builtin_skill(bi, "body"));
+    if (b.len && b.buf[b.len - 1] != '\n')
+      cst_buf_puts(&b, "\n");
+    return cst_buf_steal(&b);
   }
   if (file && file[0]) {
     char want[OS_PATH_MAX * 2], real[OS_PATH_MAX], root[OS_PATH_MAX];

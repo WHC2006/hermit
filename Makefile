@@ -92,7 +92,8 @@ LDLIBS += -lsashidown -lm $(PKG_LIBS) $(PTHREAD_LIBS) $(RPATH_LIBS)
 
 WEB_DIR := web
 WEB_ASSETS := $(wildcard $(WEB_DIR)/*.html) $(wildcard $(WEB_DIR)/*.js) \
-	$(wildcard $(WEB_DIR)/*.css) $(wildcard $(WEB_DIR)/*.svg)
+	$(wildcard $(WEB_DIR)/*.css) $(wildcard $(WEB_DIR)/*.svg) \
+	$(wildcard $(WEB_DIR)/*.json) $(wildcard $(WEB_DIR)/*.woff2)
 ifeq ($(CST_WEBUI),0)
 WEB_SRC := src/net.c src/http_srv.c src/web_md.c src/webui_stub.c
 # The stub body is guarded by this, so the switch has to define it too.
@@ -113,6 +114,7 @@ CORE_SRC = \
 	src/sandbox_exec.c \
 	src/keymap.c \
 	src/skills.c \
+	src/skill_builtin.c \
 	src/extensions.c src/plugins.c src/mcp.c src/subagent.c src/attach.c src/clipboard.c \
 	src/pdf_text.c \
 	src/session.c src/runtime.c src/worktree.c src/realm.c src/discover.c \
@@ -126,6 +128,7 @@ CORE_SRC = \
 	src/tools/session_tools.c \
 	src/tools/refactor.c \
 	src/tools/math_tools.c \
+	src/tools/forge_tool.c \
 	src/tools/diff.c \
 	src/undo.c \
 	src/permissions.c \
@@ -139,12 +142,15 @@ CORE_SRC = \
 	src/agent_store.c \
 	src/json_baseline.c \
 	src/creds.c src/provider_switch.c \
+	src/update.c \
 	src/mm_tool.c \
 	src/models.c src/model_registry.c \
 	src/metrics.c \
 	src/math_kernel.c \
 	src/cst_i128.c \
 	src/hermit_glyph.c \
+	src/forge/zip.c src/forge/rsa.c src/forge/axml.c src/forge/png.c \
+	src/forge/store.c src/forge/forge.c src/forge/cli.c \
 	$(WEB_SRC)
 
 SRC = $(CORE_SRC) src/textsel.c src/tui.c src/tui_cmd.c src/tui_draw.c src/main.c
@@ -189,6 +195,7 @@ TESTS = \
 	tests/test_ctx_budget \
 	tests/test_models \
 	tests/test_model_registry \
+	tests/test_provider_switch \
 	tests/test_sandbox \
 	tests/test_keymap \
 	tests/test_textsel \
@@ -207,11 +214,15 @@ TESTS = \
 	tests/test_parliament \
 	tests/test_lowil \
 	tests/test_win_utf8 \
+	tests/test_forge \
+	tests/test_update \
 	tests/test_os_dir \
 	tests/test_tmpdir
 # test_webui drives the real server; there is nothing to test with the stub.
 ifneq ($(CST_WEBUI),0)
 TESTS += tests/test_webui
+# The same routes served in-process: no socket, no port, no threads.
+TESTS += tests/test_webui_embed
 endif
 
 TEST_SYS_LIBS = -lm $(PTHREAD_LIBS) $(LINK_STATIC)

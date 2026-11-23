@@ -1,0 +1,1932 @@
+/* Hermit web client.
+ *
+ * All visual values come from miuix-tokens.css (the miuix design tokens);
+ * this file only says where things go, so re-theming never touches layout.
+ *
+ * Layout: three columns above 900px (rail · thread · panel), two below
+ * (the rail becomes a drawer, the panel a sheet), one below 640px (both
+ * overlay the thread). Every breakpoint is also reachable by URL
+ * (?side=0, ?panel=0) and remembered in localStorage.
+ */
+
+/* MUST be the first rule in the file: a CSS @import is only honoured before
+ * any other rule, and one placed later is dropped — which silently drops
+ * every --mx-* token with it (everything fell back to transparent). */
+@import url("miuix-tokens.css");
+
+/* Pure black for the dark palette. An AMOLED panel draws #000 with the pixel
+ * off — the page costs no power where it is empty, and white prose on true
+ * black is what a phone UI at night should look like. The surfaces step up in
+ * small increments so the columns, cards and the composer still separate
+ * without any of them reading as grey-on-black. miuix-tokens.css itself is
+ * left untouched (it mirrors the upstream library); this is our alias layer. */
+[data-miuix-theme="dark"] {
+  --mx-background: #000000;
+  --mx-surface: #0a0a0a;
+  --mx-surfaceVariant: #000000;
+  --mx-surfaceContainer: #121212;
+  --mx-surfaceContainerHigh: #1a1a1a;
+  --mx-surfaceContainerHighest: #242424;
+  --mx-outline: #2a2a2a;
+  --mx-dividerLine: #1c1c1c;
+}
+
+/* Motion tokens. Two kinds on purpose:
+ *   --ease-*   non-linear curves for a change of state (a column opening, a
+ *              sheet arriving): the eye expects the ends of the move to be
+ *              slower than the middle, so it reads as one gesture.
+ *   linear     continuous progress only (a spinner, a bar filling): an eased
+ *              loop would look like it stutters every cycle.
+ * The durations are short enough that a second tap never waits for the first. */
+:root {
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slow: 280ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);      /* arrives, settles */
+  --ease-emphasized: cubic-bezier(0.3, 0, 0.1, 1);  /* larger surfaces */
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);          /* leaves quickly */
+}
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--mx-text-body1);
+  color: var(--ui-text);
+  background: var(--ui-bg);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ── shell ─────────────────────────────────────────────────────────── */
+
+.app {
+  display: grid;
+  grid-template-columns: 264px minmax(0, 1fr) 300px;
+  /* Which column each area owns. Without this a collapsed column's
+   * display:none re-flows the other two into positions 1 and 2: the panel
+   * lands in the middle and the thread collapses to width 0 — literally the
+   * "收起左边栏后画面失调" that shows up on a wide screen. Explicit
+   * placement keeps each area in its own column whatever is hidden. */
+  grid-template-areas: "rail main panel";
+  /* 100% of body, not 100dvh: dvh follows the browser's own chrome (a
+   * collapsing URL bar), not the soft keyboard, so with the IME open it
+   * stayed at the full screen height and the app's top slid off the display.
+   * The host shortens the WebView's content box when the IME appears (see
+   * absorbImeInsets in MainActivity), and 100% is what follows that. */
+  height: 100%;
+  min-height: 0;
+  /* Edge-to-edge is forced from targetSdk 35 on, so the page owns the area
+   * under the status and navigation bars. Without these the top bar draws
+   * behind the clock (39px on the test tablet). viewport-fit=cover in
+   * index.html is what makes env() report real numbers here. */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           env(safe-area-inset-bottom) env(safe-area-inset-left);
+  /* A collapse is one state change, so it eases instead of snapping. Both
+   * ends are three-track lists, which is what makes the width interpolate. */
+  transition: grid-template-columns var(--dur-slow) var(--ease-emphasized);
+}
+
+/* The rail is 0px wide (not display:none) when collapsed: a hidden column
+ * with its track still reserved is what pushed the panel into the middle. */
+.rail   { grid-area: rail; }
+.main   { grid-area: main; }
+.panel  { grid-area: panel; }
+
+html.no-rail  .app { grid-template-columns: 0 minmax(0, 1fr) 300px; }
+html.no-panel .app { grid-template-columns: 264px minmax(0, 1fr) 0; }
+html.no-rail.no-panel .app { grid-template-columns: 0 minmax(0, 1fr) 0; }
+
+.rail,
+.panel {
+  min-width: 0;
+  overflow: hidden auto;
+  background: var(--mx-surface);
+  border-right: 1px solid var(--ui-divider);
+}
+
+.panel {
+  border-right: 0;
+  border-left: 1px solid var(--ui-divider);
+  padding: var(--mx-gap) 0;
+}
+
+/* Fade the contents out rather than yanking the column: the track is already
+ * animating to 0, so the inside going quiet at the same time reads as one
+ * movement instead of content being clipped away. */
+html.no-rail .rail,
+html.no-panel .panel {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  /* A collapsed column must not leave its 1px divider painted: at width 0 it
+   * is a stray line down the edge of the conversation. */
+  border-width: 0;
+  transition: opacity var(--dur-fast) var(--ease-exit),
+              border-width 0s linear var(--dur-fast),
+              visibility 0s linear var(--dur-fast);
+}
+
+/* Drawer mode (≤1180px) is a different mechanism: a remembered no-rail from
+ * a wide window must not keep the drawer invisible once it is opened. */
+html.rail-open .rail,
+html.panel-open .panel {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity var(--dur-base) var(--ease-standard);
+}
+
+.rail, .panel { transition: opacity var(--dur-base) var(--ease-standard); }
+
+/* ── rail ──────────────────────────────────────────────────────────── */
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-gap-sm);
+  padding: var(--mx-gap-sm);
+}
+
+.rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 2px 8px;
+}
+
+.brand {
+  font-size: var(--mx-text-footnote1);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--ui-text-faint);
+}
+
+.new-session {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px var(--mx-gap);
+  font: inherit;
+  font-size: var(--mx-text-body2);
+  font-weight: 600;
+  color: var(--mx-onPrimary);
+  background: var(--mx-primary);
+  border: 0;
+  border-radius: var(--mx-radius);
+  cursor: pointer;
+  corner-shape: var(--mx-corner-shape, round);
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+
+.new-session:hover { background: var(--mx-primaryVariant); }
+
+.rail-search .mx-field {
+  width: 100%;
+  font-size: var(--mx-text-footnote1);
+  padding: 6px var(--mx-gap-sm);
+}
+
+.session-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.session-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+  padding: 7px var(--mx-gap-sm);
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: var(--ui-text-dim);
+  cursor: pointer;
+}
+
+/* the row and its ⋯ share a line; the ⋯ is hidden until the row is hovered,
+ * focused or current so the list stays quiet, but it keeps its box so the
+ * title's width does not jump when it appears */
+.session-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.session-item .session-row { padding-right: 4px; }
+
+.session-more {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+  font: inherit;
+  font-size: var(--mx-text-body1);
+  line-height: 1;
+  color: var(--ui-text-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.session-item:hover .session-more,
+.session-item:focus-within .session-more,
+.session-row[aria-current="true"] + .session-more { opacity: 1; }
+
+.session-more:hover { background: var(--mx-surfaceContainerHighest); color: var(--ui-text); }
+
+/* The row menu shares .menu's surface but is appended to <body>, so it needs
+ * the danger item to read as one. */
+.menu button.danger { color: var(--ui-err); }
+.menu button.danger:hover { background: var(--mx-errorContainer); }
+
+.session-row:hover { background: var(--mx-surfaceContainerHighest); }
+
+.session-row[aria-current="true"] {
+  background: var(--mx-tertiaryContainer);
+  color: var(--mx-onTertiaryContainer);
+}
+
+.session-row-title {
+  font-size: var(--mx-text-body2);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-row[aria-current="true"] .session-row-title { font-weight: 600; }
+
+.session-row-meta {
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 2px;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ui-text-faint);
+  flex: none;
+}
+
+.dot[data-state="open"]    { background: var(--ui-ok); }
+.dot[data-state="busy"]    { background: var(--ui-warn); }
+.dot[data-state="retry"]   { background: var(--ui-err); }
+.dot[data-state="closed"]  { background: var(--ui-text-faint); }
+
+/* ── main column ───────────────────────────────────────────────────── */
+
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ui-bg);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--mx-gap-sm);
+  height: 48px;
+  padding: 0 var(--mx-gap);
+  border-bottom: 1px solid var(--ui-divider);
+  flex: none;
+}
+
+.topbar-title {
+  font-size: var(--mx-text-body2);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 40%;
+}
+
+.topbar-meta {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  padding: 0;
+  color: var(--ui-text-dim);
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.icon-btn:hover { background: var(--mx-surfaceContainerHighest); color: var(--ui-text); }
+
+/* One theme icon at a time: the sun means "tap for light", the moon means
+ * "tap for dark" — never both, which read as two unrelated controls. */
+.theme-moon { display: none; }
+[data-miuix-theme="light"] .theme-sun { display: none; }
+[data-miuix-theme="light"] .theme-moon { display: block; }
+
+.chip {
+  flex: none;
+  padding: 3px 11px;
+  font: inherit;
+  font-size: var(--mx-text-footnote1);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--mx-onTertiaryContainer);
+  background: var(--mx-tertiaryContainer);
+  border: 0;
+  border-radius: var(--mx-radius-pill);
+  cursor: pointer;
+}
+
+.chip[data-mode="yolo"] { color: var(--mx-onErrorContainer); background: var(--mx-errorContainer); }
+.chip[data-mode="ask"]  { color: var(--mx-onSecondaryVariant); background: var(--mx-secondaryContainer); }
+
+/* The approval chip sits inside the composer, so it has to look like a
+ * control of the input row rather than a badge of the top bar: no growing
+ * border, no baseline shift when the textarea wraps to three lines, and the
+ * same height as the send button beside it. `align-self:flex-end` keeps it
+ * on the last line, where the finger already is. */
+.approval-chip {
+  flex: none;
+  align-self: flex-end;
+  margin-bottom: 1px;
+  font-variant-numeric: tabular-nums;
+  /* ask / auto / yolo are different lengths, and a chip that changes width
+   * moves the send button under the user's thumb mid-tap. */
+  min-width: 5.2em;
+  text-align: center;
+}
+
+.approval-chip:hover { filter: brightness(1.12); }
+
+/* ── empty state ───────────────────────────────────────────────────── */
+
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--mx-gap-sm);
+  color: var(--ui-text-faint);
+}
+
+.empty[hidden] { display: none; }
+
+.empty-mark {
+  font-size: var(--mx-text-title1);
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: var(--ui-border);
+}
+
+.empty-hint { font-size: var(--mx-text-body2); margin: 0; }
+.empty-hint code {
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote1);
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--mx-surfaceContainerHighest);
+}
+
+/* ── thread ────────────────────────────────────────────────────────── */
+
+.thread {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--mx-gap-lg) var(--mx-gap-lg) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-gap);
+  scroll-behavior: smooth;
+  overscroll-behavior: contain;
+}
+
+.thread-inner {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-gap);
+}
+
+/* user bubble */
+.turn-user {
+  align-self: flex-end;
+  max-width: min(86%, 620px);
+  padding: 9px var(--mx-gap-lg);
+  font-size: var(--mx-text-paragraph);
+  line-height: var(--mx-line-paragraph);
+  color: var(--mx-onPrimary);
+  background: var(--mx-primary);
+  border-radius: var(--mx-radius);
+  corner-shape: var(--mx-corner-shape, round);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Engine notes (see renderNote): a single muted line — "后台任务完成" — with
+ * the raw text one click away. They used to print the whole JSON page into
+ * the middle of the conversation. */
+.turn-note {
+  align-self: stretch;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+}
+
+.turn-note-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 4px;
+  font: inherit;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.turn-note-head:hover { color: var(--ui-text-dim); background: var(--mx-surfaceContainerHigh); }
+
+.turn-note-caret {
+  display: inline-block;
+  transition: transform var(--dur-base) var(--ease-standard);
+}
+
+.turn-note[data-open="true"] .turn-note-caret { transform: rotate(90deg); }
+
+.turn-note-body {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  font-family: var(--ui-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ui-text-dim);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--mx-surfaceContainer);
+  border: 1px solid var(--ui-divider);
+  border-radius: 8px;
+}
+
+/* A clamped user bubble (a skill's inlined instructions, or a pasted log):
+ * the first few lines, then a "展开全文" toggle. line-clamp needs the text in
+ * its own element so the button is not clamped with it. */
+.turn-user[data-clamped="true"] {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.turn-user[data-clamped="true"] .turn-user-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+
+.turn-user-more {
+  align-self: flex-start;
+  padding: 2px 0;
+  font: inherit;
+  font-size: var(--mx-text-footnote1);
+  color: var(--mx-onPrimaryVariant);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid currentColor;
+  cursor: pointer;
+}
+
+/* assistant prose */
+.turn-bot {
+  align-self: flex-start;
+  max-width: 100%;
+  font-size: var(--mx-text-paragraph);
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+  /* A message appearing is an entrance: brief, decelerating, no bounce.
+   * The streaming path rewrites innerHTML but keeps the element, so the
+   * animation runs once per answer, not once per chunk. */
+  animation: block-in var(--dur-base) var(--ease-standard) both;
+}
+
+@keyframes block-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to   { opacity: 1; transform: none; }
+}
+
+.turn-bot > :first-child { margin-top: 0; }
+.turn-bot > :last-child { margin-bottom: 0; }
+.turn-bot p { margin: 0 0 0.7em; }
+.turn-bot h1, .turn-bot h2, .turn-bot h3, .turn-bot h4 {
+  margin: 1.1em 0 0.5em;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.turn-bot h1 { font-size: var(--mx-text-title3); }
+.turn-bot h2 { font-size: var(--mx-text-title4); }
+.turn-bot h3 { font-size: var(--mx-text-body1); }
+.turn-bot ul, .turn-bot ol { margin: 0 0 0.7em; padding-left: 1.35em; }
+.turn-bot li { margin: 0.18em 0; }
+.turn-bot a { color: var(--mx-primary); text-underline-offset: 2px; }
+.turn-bot strong { font-weight: 650; }
+.turn-bot hr {
+  height: 1px;
+  margin: 1em 0;
+  border: 0;
+  background: var(--ui-divider);
+}
+.turn-bot blockquote {
+  margin: 0 0 0.7em;
+  padding-left: var(--mx-gap);
+  border-left: 2px solid var(--ui-border);
+  color: var(--ui-text-dim);
+}
+.turn-bot table {
+  width: 100%;
+  margin: 0 0 0.8em;
+  border-collapse: collapse;
+  font-size: var(--mx-text-body2);
+}
+.turn-bot th, .turn-bot td {
+  padding: 5px 10px;
+  border: 1px solid var(--ui-border);
+  text-align: left;
+}
+.turn-bot th { background: var(--mx-surface); font-weight: 600; }
+.turn-bot code {
+  font-family: var(--ui-font-mono);
+  font-size: 0.88em;
+  padding: 1.5px 5px;
+  border-radius: 5px;
+  background: var(--mx-surfaceContainerHighest);
+  overflow-wrap: anywhere;
+}
+.turn-bot pre {
+  margin: 0 0 0.8em;
+  padding: var(--mx-gap);
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid var(--ui-border);
+  background: var(--mx-surface);
+  font-size: var(--mx-text-footnote1);
+  line-height: 1.55;
+}
+.turn-bot pre code { padding: 0; background: transparent; font-size: inherit; }
+.turn-bot math { font-size: 1.06em; }
+
+/* ── process timeline (thinking + tools) ───────────────────────────── */
+
+.proc {
+  align-self: flex-start;
+  width: 100%;
+  max-width: 100%;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--mx-radius);
+  corner-shape: var(--mx-corner-shape, round);
+  background: var(--mx-surface);
+  overflow: hidden;
+  font-size: var(--mx-text-body2);
+}
+
+.proc-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px var(--mx-gap);
+  font: inherit;
+  font-size: var(--mx-text-body2);
+  color: var(--ui-text-dim);
+  background: transparent;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.proc-head:hover { background: var(--mx-surfaceContainerHighest); }
+
+.proc-caret {
+  flex: none;
+  width: 9px;
+  color: var(--ui-text-faint);
+  transition: transform var(--dur-base) var(--ease-standard);
+}
+
+.proc[data-open="true"] .proc-caret { transform: rotate(90deg); }
+
+.proc-summary {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.proc-summary b { color: var(--ui-text); font-weight: 600; }
+
+.spin {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border: 1.6px solid var(--ui-border);
+  border-top-color: var(--mx-primary);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .spin { animation-duration: 2.4s; }
+  .thread { scroll-behavior: auto; }
+}
+
+/* A reader who asked for less motion gets state changes instantly, not
+ * slower ones: the column still collapses, it just does not slide. */
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-fast: 0ms; --dur-base: 0ms; --dur-slow: 0ms; }
+  .menu, .sheet, .layer, .lightbox, .turn-bot { animation: none; }
+  .app, .rail, .panel, .scrim { transition: none; }
+}
+
+.proc-body {
+  display: none;
+  padding: 2px 0 var(--mx-gap-sm);
+  border-top: 1px solid var(--ui-divider);
+}
+
+.proc[data-open="true"] .proc-body { display: block; }
+
+.proc-step {
+  display: flex;
+  gap: var(--mx-gap-sm);
+  padding: 4px var(--mx-gap) 4px 0;
+  margin-left: 21px;
+  border-left: 1px solid var(--ui-divider);
+  padding-left: var(--mx-gap);
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-dim);
+}
+
+.proc-step + .proc-step { margin-top: 1px; }
+
+.step-icon {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  color: var(--ui-text-faint);
+  line-height: 1.5;
+}
+
+.step-icon[data-ok="true"]   { color: var(--ui-ok); }
+.step-icon[data-ok="false"]  { color: var(--ui-err); }
+
+.step-main { flex: 1; min-width: 0; }
+
+.step-name {
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text);
+}
+
+.step-arg {
+  color: var(--ui-text-faint);
+  overflow-wrap: anywhere;
+}
+
+.step-think {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ui-text-faint);
+  font-style: italic;
+}
+
+.step-think[data-full="false"] {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.step-out {
+  margin: 5px 0 1px;
+  padding: var(--mx-gap-sm);
+  max-height: 340px;
+  overflow: auto;
+  border-radius: 9px;
+  background: var(--mx-surfaceContainer);
+  border: 1px solid var(--ui-divider);
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote2);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.step-out[hidden] { display: none; }
+
+.out-add { color: var(--ui-ok); }
+.out-del { color: var(--ui-err); }
+.out-hunk { color: var(--mx-primary); }
+.out-meta { color: var(--ui-text-faint); }
+
+.step-exit {
+  margin-left: 5px;
+  font-size: var(--mx-text-footnote2);
+  color: var(--ui-text-faint);
+}
+
+.step-exit[data-bad="true"] { color: var(--ui-err); }
+
+.step-toggle {
+  margin-top: 4px;
+  padding: 1px 7px;
+  font: inherit;
+  font-size: var(--mx-text-footnote2);
+  color: var(--ui-text-dim);
+  background: var(--mx-surfaceContainer);
+  border: 1px solid var(--ui-divider);
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.step-toggle:hover { background: var(--mx-surfaceContainerHighest); }
+
+/* status line */
+.turn-status {
+  align-self: center;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+  padding: 1px var(--mx-gap);
+}
+
+.turn-error {
+  align-self: stretch;
+  padding: 7px var(--mx-gap);
+  border-radius: 10px;
+  border: 1px solid var(--mx-error);
+  background: var(--mx-errorContainer);
+  color: var(--mx-onErrorContainer);
+  font-size: var(--mx-text-body2);
+}
+
+/* ── composer ──────────────────────────────────────────────────────── */
+
+.composer-wrap {
+  flex: none;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: var(--mx-gap) var(--mx-gap-lg) var(--mx-gap-sm);
+}
+
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--mx-gap-sm);
+  padding: 7px 7px 7px var(--mx-gap-lg);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--mx-radius);
+  corner-shape: var(--mx-corner-shape, round);
+  background: var(--mx-surfaceContainer);
+  transition: border-color var(--dur-fast) var(--ease-standard),
+              box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+.composer:focus-within {
+  border-color: var(--mx-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mx-primary) 16%, transparent);
+}
+
+.composer-input {
+  flex: 1;
+  min-width: 0;
+  max-height: 220px;
+  padding: 6px 0;
+  font: inherit;
+  font-size: var(--mx-text-body1);
+  line-height: 1.5;
+  color: var(--ui-text);
+  background: transparent;
+  border: 0;
+  resize: none;
+  outline: none;
+  overflow-y: auto;
+}
+
+.composer-input::placeholder { color: var(--ui-text-faint); }
+
+.send {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  color: var(--mx-onPrimary);
+  background: var(--mx-primary);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard),
+              opacity var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard);
+}
+
+.send:hover { background: var(--mx-primaryVariant); }
+
+.send:disabled {
+  background: var(--mx-disabledPrimaryButton);
+  color: var(--mx-disabledOnPrimaryButton);
+  cursor: default;
+}
+
+/* One button, two states. The icon, colour and label all come from data-mode
+ * so they cannot drift apart. */
+.stop-icon { display: none; }
+.send[data-mode="stop"] { color: var(--ui-err); background: var(--mx-errorContainer); }
+.send[data-mode="stop"]:hover { background: color-mix(in srgb, var(--mx-errorContainer) 80%, var(--ui-err)); }
+.send[data-mode="stop"] .send-icon { display: none; }
+.send[data-mode="stop"] .stop-icon { display: block; }
+
+.composer-hint {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--mx-gap);
+  padding: 5px 3px 0;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+}
+
+.pending-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mx-gap-sm);
+  padding-bottom: var(--mx-gap-sm);
+}
+
+.pending-images[hidden] { display: none; }
+
+/* The skill chosen from /extensions sits above the composer, like an
+ * attachment: visible, removable, and gone once the turn starts. */
+.skill-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--mx-gap-sm);
+  margin-bottom: var(--mx-gap-sm);
+  padding: 4px 4px 4px var(--mx-gap);
+  font-size: var(--mx-text-footnote1);
+  color: var(--mx-onTertiaryContainer);
+  background: var(--mx-tertiaryContainer);
+  border-radius: var(--mx-radius-pill);
+}
+
+.skill-chip[hidden] { display: none; }
+
+.skill-chip-name {
+  font-family: var(--ui-font-mono);
+  font-weight: 600;
+}
+
+.skill-chip .faint { margin-left: auto; }
+
+.skill-chip button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  padding: 0;
+  font: inherit;
+  font-size: var(--mx-text-body1);
+  line-height: 1;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.skill-chip button:hover { background: var(--mx-surfaceContainerHighest); }
+
+/* ── more menu ─────────────────────────────────────────────────────── */
+
+.menu {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  min-width: 208px;
+  padding: 5px;
+  border: 1px solid var(--ui-border);
+  border-radius: 14px;
+  background: var(--mx-surfaceContainer);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.34);
+  /* Arrives from under the button that opened it: a short, decelerating move
+   * so the eye follows it to the menu instead of finding it already there. */
+  transform-origin: top right;
+  animation: menu-in var(--dur-base) var(--ease-emphasized) both;
+}
+
+@keyframes menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to   { opacity: 1; transform: none; }
+}
+
+.menu[hidden] { display: none; }
+
+.menu button {
+  display: flex;
+  align-items: baseline;
+  gap: var(--mx-gap);
+  width: 100%;
+  padding: 8px var(--mx-gap);
+  font: inherit;
+  font-size: var(--mx-text-body2);
+  text-align: left;
+  color: var(--ui-text);
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.menu button:hover,
+.menu button:focus-visible { background: var(--mx-surfaceContainerHighest); }
+
+.menu-note {
+  margin-left: auto;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+}
+
+.menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--ui-divider);
+}
+
+/* ── settings / extensions sheet parts ─────────────────────────────── */
+
+.sheet-sub {
+  margin: var(--mx-gap-lg) 0 var(--mx-gap-sm);
+  font-size: var(--mx-text-footnote1);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ui-text-faint);
+}
+
+/* one checkbox per line, the label occupying the whole row so the whole line
+ * is the hit area on a touch screen */
+.check-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--mx-gap-sm);
+  padding: 6px var(--mx-gap-sm);
+  border-radius: 9px;
+  font-size: var(--mx-text-body2);
+  cursor: pointer;
+}
+
+.check:hover { background: var(--mx-surfaceContainerHighest); }
+
+.check input {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--mx-primary);
+}
+
+.tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tool-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.tool-name {
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote1);
+  font-weight: 600;
+}
+
+.tool-owner,
+.tool-perm {
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+}
+
+.tool-owner::before { content: "· "; }
+
+.tool-perm {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.tool-desc {
+  flex: 1 1 100%;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+  overflow-wrap: anywhere;
+}
+
+.ext-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--mx-gap-sm);
+  width: 100%;
+  padding: 6px var(--mx-gap-sm);
+  font: inherit;
+  font-size: var(--mx-text-body2);
+  text-align: left;
+  color: var(--ui-text);
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+}
+
+.ext-row.clickable { cursor: pointer; }
+.ext-row.clickable:hover { background: var(--mx-surfaceContainerHighest); }
+
+.ext-name {
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote1);
+  font-weight: 600;
+}
+
+.ext-state {
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-dim);
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: var(--mx-gap);
+}
+
+.chip.static { cursor: default; }
+
+/* ── task sheet: one card per background job ───────────────────────── */
+
+.job-card {
+  margin-bottom: var(--mx-gap-sm);
+  padding: var(--mx-gap-sm) var(--mx-gap);
+  border: 1px solid var(--ui-divider);
+  border-radius: 11px;
+  background: var(--mx-surface);
+}
+
+.job-head {
+  display: flex;
+  align-items: center;
+  gap: var(--mx-gap-sm);
+  font-size: var(--mx-text-footnote1);
+}
+
+.job-kind {
+  font-family: var(--ui-font-mono);
+  font-weight: 600;
+  color: var(--ui-text);
+}
+
+.job-status { color: var(--ui-text-dim); }
+
+.job-stop {
+  margin-left: auto;
+  min-height: 0;
+  padding: 2px 10px;
+  font-size: var(--mx-text-footnote1);
+}
+
+.job-out {
+  margin: 6px 0 0;
+  padding: var(--mx-gap-sm);
+  max-height: 200px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--mx-surfaceContainer);
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote2);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* preview / integrate for an isolated edit worker's delta */
+.job-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mx-gap-sm);
+  margin-top: var(--mx-gap-sm);
+}
+
+/* the stop button of a running sub-agent, pushed to the row's end */
+.run-stop {
+  margin-left: auto;
+  min-height: 0;
+  padding: 2px 10px;
+  font-size: var(--mx-text-footnote1);
+}
+
+/* workers.json: a JSON editor, monospace and tall enough to see the routing */
+.workers-json {
+  width: 100%;
+  min-height: 160px;
+  margin-bottom: var(--mx-gap-sm);
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote1);
+  line-height: 1.5;
+  white-space: pre;
+  overflow: auto;
+  resize: vertical;
+}
+
+/* a diff row's filename, truncated to the row's width */
+.diff-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A pending image is a framed picture with a small × on its corner. The ×
+ * gets a 44px tap area that overhangs the frame (the frame itself keeps
+ * overflow:hidden), because a 17px glyph is not a touch target. */
+.pending-thumb {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  /* room for the overhanging × so it cannot be clipped by a neighbour */
+  margin: 0 10px 10px 0;
+}
+
+.pending-thumb-frame {
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid var(--ui-border);
+  background: var(--mx-surfaceContainerHighest);
+}
+
+.pending-thumb img { width: 100%; height: 100%; object-fit: cover; }
+
+/* An engine that reports only a description (no rel) gets readable text
+   instead of a broken image icon. */
+.pending-label {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 2px;
+  font-size: var(--mx-text-footnote2);
+  line-height: 1.15;
+  text-align: center;
+  color: var(--ui-text-dim);
+  overflow-wrap: anywhere;
+}
+
+.pending-thumb button {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: var(--mx-text-footnote1);
+  line-height: 1;
+  color: #fff;
+  background: var(--mx-surfaceContainerHighest);
+  border: 1px solid var(--ui-border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+/* The visible circle stays 28px (a 44px one would cover the picture), but the
+ * hit area is a finger's: an invisible pseudo-element centred on it. */
+.pending-thumb button::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+}
+
+.pending-thumb button:hover { background: var(--mx-error); border-color: var(--mx-error); }
+
+/* ── composer extras: attach button, hint keys, `/` menu ───────────── */
+
+.attach-btn {
+  align-self: flex-end;
+  margin-bottom: 1px;
+  color: var(--ui-text-faint);
+}
+
+.attach-btn:hover { color: var(--ui-text); }
+
+.hint-keys {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+.slash-menu {
+  max-height: 320px;
+  overflow-y: auto;
+  margin-bottom: var(--mx-gap-sm);
+  padding: 4px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--mx-radius);
+  background: var(--mx-surfaceContainer);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+}
+
+.slash-menu[hidden] { display: none; }
+
+.slash-row,
+.palette-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--mx-gap-sm);
+  width: 100%;
+  padding: 8px var(--mx-gap);
+  font: inherit;
+  font-size: var(--mx-text-body2);
+  text-align: left;
+  color: var(--ui-text);
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.slash-row[aria-selected="true"],
+.palette-row[aria-selected="true"] { background: var(--mx-tertiaryContainer); }
+
+.slash-row:hover,
+.palette-row:hover { background: var(--mx-surfaceContainerHighest); }
+
+.slash-name {
+  flex: none;
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote1);
+  font-weight: 600;
+  color: var(--mx-primary);
+}
+
+.slash-help {
+  flex: 1;
+  min-width: 0;
+  color: var(--ui-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slash-args {
+  flex: none;
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote2);
+  color: var(--ui-text-faint);
+}
+
+/* ── per-message actions ───────────────────────────────────────────── */
+
+/* Appended inside the last answer (see showActions in app.js), so it sits
+ * under the prose instead of floating over it. Quiet by default: the answer
+ * is the thing to read, and the buttons are a small footer under it. */
+.msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-divider);
+}
+
+.msg-actions[hidden] { display: none; }
+
+.msg-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-dim);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.msg-actions button:hover {
+  background: var(--mx-surfaceContainerHighest);
+  color: var(--ui-text);
+}
+
+.msg-actions button svg { flex: none; opacity: 0.85; }
+
+/* ── command palette ───────────────────────────────────────────────── */
+
+.palette {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mx-gap-sm);
+  width: min(520px, 100%);
+  max-height: min(72dvh, 560px);
+  padding: var(--mx-gap-lg);
+}
+
+.palette-input { width: 100%; }
+
+.palette-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.palette-keys {
+  padding-top: 2px;
+  font-size: var(--mx-text-footnote1);
+}
+
+.list-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--mx-gap-sm);
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.list-current {
+  margin-left: auto;
+  font-size: var(--mx-text-footnote1);
+  color: var(--mx-primary);
+}
+
+/* ── right panel ───────────────────────────────────────────────────── */
+
+/* The panel's own header: its close button is the visible way to collapse
+ * the column on a wide screen (Ctrl+J also works and is remembered). */
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mx-gap-sm);
+  padding: 0 var(--mx-gap) 0 var(--mx-gap-lg);
+}
+
+.panel-sec { padding: 0 var(--mx-gap-lg) var(--mx-gap-lg); }
+.panel-sec[hidden] { display: none; }
+
+.panel h2 {
+  margin: var(--mx-gap-sm) 0 var(--mx-gap-sm);
+  font-size: var(--mx-text-footnote1);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ui-text-faint);
+}
+
+.todo {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-dim);
+}
+
+.todo-item { display: flex; gap: 7px; align-items: baseline; }
+.todo-item[data-done="true"] { color: var(--ui-text-faint); text-decoration: line-through; }
+.todo-box { flex: none; font-family: var(--ui-font-mono); }
+
+.faint { color: var(--ui-text-faint); }
+
+.meter {
+  height: 5px;
+  margin-bottom: var(--mx-gap-sm);
+  border-radius: var(--mx-radius-pill);
+  background: var(--mx-surfaceContainerHigh);
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--mx-primary);
+  transition: width var(--dur-slow) linear, background var(--dur-slow) linear;
+}
+
+.meter-fill[data-warn="true"] { background: var(--ui-warn); }
+.meter-fill[data-bad="true"]  { background: var(--ui-err); }
+
+.panel-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--mx-gap);
+  padding: 2px 0;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+}
+
+.panel-row b {
+  font-weight: 600;
+  color: var(--ui-text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-file {
+  display: flex;
+  gap: 7px;
+  align-items: baseline;
+  width: 100%;
+  padding: 3px 6px;
+  font: inherit;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-dim);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.diff-file:hover { background: var(--mx-surfaceContainerHighest); }
+
+.diff-stat {
+  flex: none;
+  width: 2ch;
+  font-family: var(--ui-font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.diff-add { color: var(--ui-ok); }
+.diff-del { color: var(--ui-err); }
+
+/* ── the forge ─────────────────────────────────────────────────────── */
+
+/* One row per forged app: the launcher label and its size on the left, the
+ * install button on the right. The whole row is not a button — tapping it
+ * installs, which is too sharp an action for a stray thumb — so the button
+ * carries that meaning alone. */
+.forge-app {
+  display: flex;
+  align-items: center;
+  gap: var(--mx-gap-sm);
+  padding: 3px 4px 3px 6px;
+  border-radius: 9px;
+}
+
+.forge-app:hover { background: var(--mx-surfaceContainerHigh); }
+
+.forge-app-head {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  padding: 0;
+  font: inherit;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-dim);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: default;
+}
+
+.forge-app-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.forge-app-size {
+  flex: none;
+  font-size: var(--mx-text-footnote2);
+  font-variant-numeric: tabular-nums;
+}
+
+.forge-app-acts { display: flex; flex: none; gap: var(--mx-gap-xs); }
+
+.forge-x {
+  min-height: 26px;
+  padding: 0 10px;
+  font-size: var(--mx-text-footnote2);
+}
+
+/* The shell template path is long and boring: one line, tail-ellipsised, the
+ * full text on hover (title). A wrapped absolute path would push the app list
+ * off the panel. */
+.forge-path {
+  overflow: hidden;
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl; /* keep the file name readable, cut the prefix */
+  text-align: left;
+}
+
+.forge-open {
+  width: 100%;
+  margin-top: var(--mx-gap-sm);
+}
+
+.forge-spec {
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote1);
+  line-height: 1.45;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.forge-note {
+  display: block;
+  margin-top: var(--mx-gap-sm);
+  min-height: 1.2em;
+  font-size: var(--mx-text-footnote2);
+  word-break: break-all;
+}
+
+/* ── modal layer ───────────────────────────────────────────────────── */
+
+.layer {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: var(--mx-gap-lg);
+  background: var(--mx-windowDimming);
+  backdrop-filter: blur(3px);
+  animation: layer-in var(--dur-fast) linear both;
+}
+
+@keyframes layer-in { from { opacity: 0; } to { opacity: 1; } }
+
+.layer[hidden] { display: none; }
+
+.sheet {
+  width: min(560px, 100%);
+  max-height: min(80dvh, 640px);
+  overflow-y: auto;
+  padding: var(--mx-gap-lg) var(--mx-gap-xl) var(--mx-gap-xl);
+  border-radius: 20px;
+  corner-shape: var(--mx-corner-shape, round);
+  background: var(--mx-surfaceContainer);
+  border: 1px solid var(--ui-border);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.34);
+  /* The sheet overshoots nothing: it rises 12px and settles, which reads as
+   * "this came up from the bottom of the screen" without bouncing. */
+  animation: sheet-in var(--dur-slow) var(--ease-emphasized) both;
+}
+
+@keyframes sheet-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.985); }
+  to   { opacity: 1; transform: none; }
+}
+
+.sheet-title {
+  margin: 0 0 var(--mx-gap-sm);
+  font-size: var(--mx-text-title4);
+  font-weight: 650;
+}
+
+.sheet-tool {
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-dim);
+  margin-bottom: var(--mx-gap-sm);
+}
+
+.sheet-body {
+  font-size: var(--mx-text-body2);
+  line-height: 1.6;
+  color: var(--ui-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* the provider/key form: label above field, still the sheet's typography */
+.setup-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: var(--mx-gap);
+}
+
+.setup-label {
+  font-size: var(--mx-text-footnote1);
+  font-weight: 600;
+  color: var(--ui-text-dim);
+}
+
+.setup-field .mx-field {
+  width: 100%;
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote1);
+}
+
+.sheet-preview {
+  margin: 0 0 var(--mx-gap);
+  padding: var(--mx-gap);
+  max-height: 260px;
+  overflow: auto;
+  border-radius: 11px;
+  border: 1px solid var(--ui-divider);
+  background: var(--mx-surface);
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote2);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.sheet-preview[hidden] { display: none; }
+
+.sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mx-gap-sm);
+  margin-top: var(--mx-gap-lg);
+}
+
+.sheet-actions .mx-button { flex: 1 1 auto; }
+
+.mx-button.ghost {
+  color: var(--ui-text-dim);
+  background: var(--mx-surfaceContainerHigh);
+}
+
+.mx-button.ghost:hover { background: var(--mx-surfaceContainerHighest); }
+
+.mx-button.danger {
+  color: var(--mx-onError);
+  background: var(--mx-error);
+}
+
+.mx-button.danger:hover { background: var(--mx-error); filter: brightness(1.08); }
+
+.sheet-timer {
+  margin-top: var(--mx-gap-sm);
+  font-size: var(--mx-text-footnote2);
+  color: var(--ui-text-faint);
+}
+
+.sheet-timer[hidden] { display: none; }
+
+/* ── lightbox ──────────────────────────────────────────────────────── */
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: var(--mx-gap-xl);
+  background: rgba(0, 0, 0, 0.82);
+  cursor: zoom-out;
+  animation: layer-in var(--dur-fast) linear both;
+}
+
+.lightbox[hidden] { display: none; }
+.lightbox img { max-width: 100%; max-height: 100%; border-radius: 10px; }
+
+/* ── message attachments ───────────────────────────────────────────── */
+
+.attach-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mx-gap-sm);
+  align-self: flex-end;
+  justify-content: flex-end;
+  max-width: 100%;
+}
+
+.attach-row img {
+  max-width: 260px;
+  max-height: 260px;
+  border-radius: 12px;
+  border: 1px solid var(--ui-border);
+  cursor: zoom-out;
+}
+
+/* ── responsive ────────────────────────────────────────────────────── */
+
+/* tablet: the rail collapses to a drawer, the panel stays */
+@media (max-width: 1180px) {
+  .app,
+  html.no-rail .app { grid-template-columns: 0 minmax(0, 1fr) 280px; }
+  html.no-panel .app,
+  html.no-rail.no-panel .app { grid-template-columns: 0 minmax(0, 1fr) 0; }
+  .rail {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 30;
+    width: 280px;
+    display: flex;
+    /* In drawer mode the rail is out of the grid; no-rail must not zero its
+     * own width, so the transform is the only thing that hides it. */
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: translateX(-100%);
+    transition: transform var(--dur-base) var(--ease-standard),
+                opacity var(--dur-base) var(--ease-standard);
+    box-shadow: 0 0 0 1px var(--ui-divider), 14px 0 40px rgba(0, 0, 0, 0.3);
+    /* A fixed drawer is outside the grid's safe-area padding. */
+    padding-top: max(var(--mx-gap-sm), env(safe-area-inset-top));
+    padding-bottom: max(var(--mx-gap-sm), env(safe-area-inset-bottom));
+  }
+  html.rail-open .rail { transform: none; }
+  html.rail-open .scrim { display: block; }
+}
+
+@media (min-width: 1181px) {
+  /* The rail's own ‹ button collapses it; the top bar's ☰ is only the way
+   * back once it is gone, so the two never sit on screen together. */
+  html:not(.no-rail) #rail-open { display: none; }
+  .scrim { display: none !important; }
+}
+
+/* phone: both side columns become overlays, composer is thumb-sized */
+@media (max-width: 900px) {
+  .app,
+  html.no-rail .app,
+  html.no-panel .app,
+  html.no-rail.no-panel .app { grid-template-columns: minmax(0, 1fr); }
+
+  .panel {
+    position: fixed;
+    inset: 0 0 0 auto;
+    z-index: 30;
+    width: min(320px, 88vw);
+    /* Same rule as the rail: the fixed drawer's own width is not the grid's,
+     * so a remembered no-panel must not hide it once panel-open is set. */
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: translateX(100%);
+    transition: transform var(--dur-base) var(--ease-standard),
+                opacity var(--dur-base) var(--ease-standard);
+    box-shadow: 0 0 0 1px var(--ui-divider), -14px 0 40px rgba(0, 0, 0, 0.3);
+    padding-top: max(var(--mx-gap-sm), env(safe-area-inset-top));
+    padding-bottom: max(var(--mx-gap), env(safe-area-inset-bottom));
+  }
+
+  html.panel-open .panel { transform: none; }
+  html.panel-open .scrim { display: block; }
+  /* was `display:none`, which killed the slide-out transition entirely */
+  html.no-panel .panel { transform: translateX(100%); opacity: 0; visibility: hidden; }
+
+  .topbar { height: 46px; padding: 0 var(--mx-gap-sm); }
+  .topbar-title { max-width: 34%; }
+  .thread { padding: var(--mx-gap) var(--mx-gap) 0; }
+  .composer-wrap { padding: var(--mx-gap-sm) var(--mx-gap) var(--mx-gap-sm); }
+  .composer { padding-left: var(--mx-gap); }
+  .composer-input { font-size: 16px; } /* no iOS zoom */
+  /* a finger needs ~40px, not a mouse's 32 */
+  .send, .stop { width: 40px; height: 40px; }
+  .icon-btn { width: 36px; height: 36px; }
+  .sheet { border-radius: 18px; }
+}
+
+@media (max-width: 640px) {
+  .turn-user { max-width: 92%; font-size: var(--mx-text-body1); }
+  .turn-bot { font-size: var(--mx-text-body1); }
+  .topbar-meta { display: none; }
+  .sheet { max-height: 86dvh; padding: var(--mx-gap-lg); }
+  .sheet-actions { flex-direction: column-reverse; }
+  .sheet-actions .mx-button { width: 100%; }
+}
+
+/* A finger is not a mouse. Every control gets a 44px box on a touch screen
+ * (the platform minimum, and what Miuix's own 48dp buttons round to once
+ * the padding is counted); the mouse keeps the denser 30-32px layout. */
+@media (pointer: coarse) {
+  .icon-btn { width: 44px; height: 44px; border-radius: 12px; }
+  .send, .stop { width: 44px; height: 44px; }
+  .composer-input { min-height: 44px; padding: 10px 0; }
+  .new-session { min-height: 44px; }
+  .rail-search .mx-field { min-height: 44px; }
+  .session-row { min-height: 48px; justify-content: center; }
+  /* no hover on glass: the row's ⋯ must be visible without one */
+  .session-more { opacity: 1; width: 44px; height: 44px; }
+  .proc-head { min-height: 44px; }
+  .chip { min-height: 44px; padding: 0 14px; border-radius: var(--mx-radius-pill); }
+  .step-toggle { min-height: 36px; padding: 4px 12px; }
+  .pending-thumb button { width: 28px; height: 28px; border-radius: 0 0 0 10px; }
+  .mx-button { min-height: 44px; }
+  .mx-field { min-height: 44px; }
+  .slash-row, .palette-row { min-height: 44px; align-items: center; }
+  .msg-actions button { min-height: 44px; padding: 0 12px; }
+  .menu button { min-height: 44px; }
+  .check { min-height: 44px; }
+  .ext-row { min-height: 44px; }
+  .skill-chip button { width: 36px; height: 36px; }
+}
+
+.scrim {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  background: rgba(0, 0, 0, 0.42);
+  /* The drawer's dimming is part of the same gesture as the slide. */
+  animation: layer-in var(--dur-base) var(--ease-standard) both;
+}
+
+
+/* ── scrollbars ────────────────────────────────────────────────────── */
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--mx-surfaceContainerHigh) transparent;
+}
+
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 99px;
+  background-clip: content-box;
+  background-color: var(--mx-surfaceContainerHigh);
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--ui-border); }
+
+:focus-visible {
+  outline: 2px solid var(--mx-primary);
+  outline-offset: 2px;
+}

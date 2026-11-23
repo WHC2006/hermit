@@ -8,7 +8,20 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/.gen/web_assets.inc}"
 DIR="${2:-$ROOT/web}"
 
-FILES="index.html app.js style.css favicon.svg"
+# Every file in the directory, so a new module (app/api.js, app/model.js …)
+# is embedded by existing rather than by being added to a list here — the
+# list is exactly the kind of thing that goes stale and silently serves a
+# 404 for a page the binary claims to contain.
+FILES=""
+for f in "$DIR"/*; do
+  [ -f "$f" ] || continue
+  base="$(basename "$f")"
+  case "$base" in
+    *.png|*.jpg|*.jpeg|*.webp|*.gif) continue ;;  # screenshots, not assets
+  esac
+  FILES="$FILES $base"
+done
+[ -n "$FILES" ] || { echo "embed_web.sh: no assets in $DIR" >&2; exit 1; }
 
 mkdir -p "$(dirname "$OUT")"
 {
@@ -29,6 +42,9 @@ mkdir -p "$(dirname "$OUT")"
       *.js)   ctype="text/javascript; charset=utf-8" ;;
       *.css)  ctype="text/css; charset=utf-8" ;;
       *.svg)  ctype="image/svg+xml" ;;
+      *.json) ctype="application/json; charset=utf-8" ;;
+      *.woff2) ctype="font/woff2" ;;
+      *.map)  ctype="application/json; charset=utf-8" ;;
       *)      ctype="application/octet-stream" ;;
     esac
     echo "  {\"$f\", \"$ctype\", ${var}, sizeof(${var}) - 1},"
