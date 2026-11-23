@@ -550,6 +550,39 @@ static void test_build(void) {
   EXPECT(err[0] != 0, "with a reason");
 }
 
+/* ── the install hook ───────────────────────────────────────────────── */
+
+/** Counts what the C side asked the host to install. */
+static int g_installed;
+static char g_installed_path[1200];
+
+static int fake_installer(const char *apk, const char *serial, void *ud) {
+  (void)serial;
+  (void)ud;
+  g_installed++;
+  snprintf(g_installed_path, sizeof(g_installed_path), "%s", apk ? apk : "");
+  return 0;
+}
+
+/** The Android app has no adb to spawn, so it registers an installer and the
+ *  C side must route to it instead. This is the half of the phone pipeline
+ *  that is testable off-device: everything else is Java. */
+static void test_install_hook(void) {
+  EXPECT(!cst_forge_install_is_host(),
+         "a desktop install is not host-driven until one is registered");
+  cst_forge_set_installer(fake_installer, NULL);
+  EXPECT(cst_forge_install_is_host(), "registering an installer switches the path");
+  EXPECT(cst_forge_cli_install("/store/out/abc/app.apk", NULL) == 0,
+         "the host installer takes the call");
+  EXPECT(g_installed == 1, "exactly once");
+  EXPECT(strcmp(g_installed_path, "/store/out/abc/app.apk") == 0,
+         "with the path it was given");
+  /* A NULL path is not an install: the host must not be asked to start an
+   * installer for nothing (and adb would not be either). */
+  cst_forge_set_installer(NULL, NULL);
+  EXPECT(!cst_forge_install_is_host(), "clearing the installer restores adb");
+}
+
 /* ── the default paths ──────────────────────────────────────────────── */
 
 static void test_defaults(void) {
@@ -593,6 +626,7 @@ int main(void) {
   test_rsa();
   test_store();
   test_build();
+  test_install_hook();
   test_defaults();
 
   test_rmrf(g_tmp);

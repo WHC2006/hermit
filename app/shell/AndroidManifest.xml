@@ -23,11 +23,26 @@
 
   <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
 
+  <!-- What a forged app is allowed to reach on the device.
+       Every permission here is a *normal* one (granted at install, no
+       runtime dialog), which is why they can be declared once for every
+       app instead of being patched into each manifest: the forge patches
+       strings in place, and adding an element would mean rebuilding the
+       compiled manifest. A spec that uses none of them simply never calls
+       the code, and the platform never shows a prompt for a permission the
+       app does not exercise. Dangerous permissions (camera, location,
+       contacts) are deliberately absent — an app that needs one needs a
+       real runtime permission flow, which is not a DSL. -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.VIBRATE" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
   <application
       android:label="..............................."
       android:icon="@mipmap/ic_launcher"
       android:allowBackup="false"
       android:supportsRtl="true"
+      android:usesCleartextTraffic="true"
       android:theme="@android:style/Theme.Material.NoActionBar">
 
     <!--

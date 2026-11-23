@@ -1,0 +1,131 @@
+{
+  "id": "timer",
+  "label": "计时器",
+  "versionCode": 1,
+  "state": {
+    "elapsed": 0,
+    "running": false,
+    "laps": []
+  },
+  "tick": {
+    "into": "elapsed",
+    "if": "running",
+    "every": 100
+  },
+  "screen": {
+    "type": "column",
+    "bg": "#0b0b0b",
+    "pad": 18,
+    "gap": 14,
+    "children": [
+      {
+        "type": "text",
+        "text": "计时器",
+        "size": 13,
+        "color": "#6f6f6f"
+      },
+      {
+        "type": "text",
+        "text": "{elapsed:ms}",
+        "size": 76,
+        "mono": true,
+        "bold": true,
+        "color": "#ffffff",
+        "align": "center",
+        "weight": 1
+      },
+      {
+        "type": "row",
+        "gap": 10,
+        "children": [
+          {
+            "type": "button",
+            "text": "开始",
+            "size": 20,
+            "weight": 1,
+            "minHeight": 78,
+            "bg": "#12271a",
+            "color": "#7ee2a8",
+            "action": {
+              "do": "set",
+              "key": "running",
+              "value": true
+            }
+          },
+          {
+            "type": "button",
+            "text": "暂停",
+            "size": 20,
+            "weight": 1,
+            "minHeight": 78,
+            "bg": "#2a2412",
+            "color": "#ffd479",
+            "action": {
+              "do": "set",
+              "key": "running",
+              "value": false
+            }
+          },
+          {
+            "type": "button",
+            "text": "重置",
+            "size": 20,
+            "weight": 1,
+            "minHeight": 78,
+            "bg": "#2a1a1a",
+            "color": "#ff8a80",
+            "action": {
+              "do": "set",
+              "key": "elapsed",
+              "value": 0
+            }
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "gap": 10,
+        "children": [
+          {
+            "type": "button",
+            "text": "记一圈",
+            "size": 17,
+            "weight": 1,
+            "bg": "#1e1e1e",
+            "color": "#e8e8e8",
+            "action": {
+              "do": "append",
+              "key": "laps",
+              "value": "{elapsed:ms}"
+            }
+          },
+          {
+            "type": "button",
+            "text": "清空",
+            "size": 17,
+            "weight": 1,
+            "bg": "#1e1e1e",
+            "color": "#e8e8e8",
+            "action": {
+              "do": "clear",
+              "key": "laps"
+            }
+          }
+        ]
+      },
+      {
+        "type": "list",
+        "bind": "laps",
+        "item": {
+          "type": "text",
+          "text": "{item}",
+          "size": 18,
+          "mono": true,
+          "color": "#9a9a9a",
+          "padTop": 4,
+          "padBottom": 4
+        }
+      }
+    ]
+  }
+}

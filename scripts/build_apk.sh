@@ -84,6 +84,23 @@ mkdir -p "$WORK/assets/web"
 cp "$ROOT"/web/*.html "$ROOT"/web/*.js "$ROOT"/web/*.css "$WORK/assets/web/"
 echo "    $(ls "$WORK/assets/web" | wc -l) files, $(du -sh "$WORK/assets/web" | cut -f1)"
 
+# The forge shell template: the APK the forge grafts every spec onto. It is
+# one asset because a phone has no dist/ directory and no way to fetch one —
+# without it /api/forge answers ready:false and nothing can be forged on the
+# device at all. Engine.stageShellTemplate() unpacks it before the engine
+# starts and points HERMIT_FORGE_SHELL at the copy. Built here rather than
+# required beforehand so `scripts/build_apk.sh` alone produces a phone that
+# can forge.
+echo "==> forge shell template"
+SHELL_APK="$ROOT/dist/forge-shell-$ABI.apk"
+if [[ ! -f "$SHELL_APK" ]]; then
+  echo "    building $SHELL_APK"
+  sh "$ROOT/scripts/build_shell.sh" "$ABI" >/dev/null
+fi
+mkdir -p "$WORK/assets/forge"
+cp "$SHELL_APK" "$WORK/assets/forge/forge-shell.apk"
+echo "    $(du -h "$WORK/assets/forge/forge-shell.apk" | cut -f1)"
+
 echo "==> resources"
 rm -rf "$WORK/res-compiled" "$WORK/gen" "$WORK/dex" "$WORK/apk"
 mkdir -p "$WORK/res-compiled" "$WORK/gen" "$WORK/dex" "$WORK/apk"

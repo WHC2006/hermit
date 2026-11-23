@@ -348,7 +348,27 @@ int cst_forge_cli(const char *shell_path, const char *spec_path,
                   const char *root, int install, const char *install_serial,
                   int json_out);
 
-/** `adb install -r -d` one forged APK. 0 on success. */
+/** Where an "install" goes when the engine does not own the device.
+ *
+ *  On a desktop the answer is `adb`, run as a child process. Inside the
+ *  Android app there is no adb — the engine *is* the app — so the host
+ *  registers the one thing that can install there: an Intent handed to the
+ *  system installer. Returning 0 means "taken", anything else is a failure
+ *  reported to whoever asked. */
+typedef int (*cst_forge_installer_t)(const char *apk_path, const char *serial,
+                                     void *ud);
+
+/** Install through `fn` instead of spawning adb. `fn` must stay valid for
+ *  the life of the process (the app registers one that never changes). */
+void cst_forge_set_installer(cst_forge_installer_t fn, void *ud);
+
+/** Whether installs go through the host's installer (see above) rather than
+ *  a child process. The UI says "confirm it in the system installer" when
+ *  true, because the download has only been handed over at that point. */
+int cst_forge_install_is_host(void);
+
+/** One forged APK, installed: `adb install -r -d` on a desktop, the
+ *  system installer on Android. 0 when it was installed or handed over. */
 int cst_forge_cli_install(const char *apk_path, const char *serial);
 
 /** Where the store lives when nobody said: HERMIT_FORGE_ROOT, else

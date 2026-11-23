@@ -25,6 +25,19 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+/** Where an install goes when this process does not own the device: the
+ *  Android app registers an Intent hand-off, a desktop leaves it NULL and
+ *  gets `adb`. */
+static cst_forge_installer_t g_installer;
+static void *g_installer_ud;
+
+void cst_forge_set_installer(cst_forge_installer_t fn, void *ud) {
+  g_installer = fn;
+  g_installer_ud = ud;
+}
+
+int cst_forge_install_is_host(void) { return g_installer != NULL; }
+
 /** Run adb without a shell: the APK path is a real path that may contain
  *  spaces, and quoting it for /bin/sh would be a way to get it wrong. */
 static int run_adb(const char *serial, const char *apk_path) {
@@ -288,6 +301,11 @@ int cst_forge_cli(const char *shell_path, const char *spec_path,
 }
 
 int cst_forge_cli_install(const char *apk_path, const char *serial) {
+  /* A host installer is the whole point of the Android build: there is no
+   * adb in the app's sandbox, and spawning one would fail after a second of
+   * silence. Hand the file to the platform instead. */
+  if (g_installer && apk_path && apk_path[0])
+    return g_installer(apk_path, serial, g_installer_ud);
   int status = run_adb(serial, apk_path);
   if (status != 0) {
     fprintf(stderr, "install failed (exit %d)\n", status);

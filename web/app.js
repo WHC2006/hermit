@@ -2028,17 +2028,24 @@ async function installForged(app, button) {
   const was = button.textContent;
   button.textContent = "安装中…";
   try {
-    await api.forgeInstall(app.sha256);
-    button.textContent = "已安装";
-    toast("已安装 " + (app.label || app.id));
+    const r = await api.forgeInstall(app.sha256);
+    /* Two hosts, two meanings of "installed": over adb the app is on the
+     * device when this returns; in the phone's own app the file has only
+     * been handed to the system installer, which is still asking. Saying
+     * "已安装" there would be a lie the user finds out about. */
+    const viaSystem = r && r.installer === "system";
+    button.textContent = viaSystem ? "待确认" : "已安装";
+    toast(viaSystem ? "请在系统安装器中确认 " + (app.label || app.id)
+                    : "已安装 " + (app.label || app.id));
   } catch (e) {
     button.textContent = was;
     toast("安装失败：" + e.message);
   } finally {
     button.disabled = false;
     setTimeout(() => {
-      if (button.textContent === "已安装") button.textContent = was;
-    }, 2500);
+      if (button.textContent === "已安装" || button.textContent === "待确认")
+        button.textContent = was;
+    }, 4000);
   }
 }
 

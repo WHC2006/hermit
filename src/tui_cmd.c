@@ -1805,7 +1805,15 @@ static void cmd_forge(tui_t *t, char *arg, int *quit) {
     free(apps);
     push_system_line(t, "installing %s ...", path);
     int rc = cst_forge_cli_install(path, NULL);
-    push_system_line(t, rc == 0 ? "installed." : "adb install failed.");
+    /* A phone cannot install by itself: the file goes to the system
+     * installer, which is still waiting for the user. Saying "installed."
+     * there would be a lie the user finds out about two seconds later. */
+    if (rc != 0)
+      push_system_line(t, "install failed.");
+    else if (cst_forge_install_is_host())
+      push_system_line(t, "handed to the system installer — confirm it there.");
+    else
+      push_system_line(t, "installed.");
     return;
   }
 

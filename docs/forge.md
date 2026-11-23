@@ -35,6 +35,40 @@ shell.apk ──┘                                            │
 | **工具** | `forge_app(spec)` —— 模型自己锻造，不用人代劳 |
 | **技能** | `skill("forge")` —— 汇编进二进制的设计指南 |
 
+### 手机上的一条龙
+
+在**平板/手机自己身上**也能走完整条链路，不需要连电脑：
+
+```
+spec  ──►  /api/forge（本进程）  ──►  files/…/.hermit/forge/out/<sha>/app.apk
+                                          │
+                                          ▼
+                         ForgeInstall ──► 系统安装器（ACTION_VIEW + content://）
+                                          │
+                                          ▼
+                                   装上、点开、走秒
+```
+
+两处平台缺口补在 JNI 里（`app/android/jni/hermit_jni.c` 的
+`nativeForgeSetup`）：
+
+* **外壳模板**。桌面版探 `dist/forge-shell-<abi>.apk`，而 APK 里没有
+  `dist/` 目录。`scripts/build_apk.sh` 把模板打进 `assets/forge/forge-shell.apk`，
+  `Engine.stageShellTemplate()` 在引擎启动前解到 `filesDir/`，再
+  `setenv("HERMIT_FORGE_SHELL", …)` 指过去。没有它 `/api/forge` 只会回
+  `ready:false`。
+* **装机**。`cst_forge_cli_install()` 在桌面上 fork 一个 `adb`；应用沙箱里
+  没有 adb，而且应用**就是**设备侧。所以 C 侧留了一个
+  `cst_forge_set_installer()` 回调，Android 注册的实现在
+  `ForgeInstall.install()`：把 APK 拷到 `cacheDir/forge-share/`，
+  再用 `ACTION_VIEW` + `ForgeFiles`（自己写的极简 FileProvider，
+  因为项目没有 Gradle/AndroidX）触发系统安装器。
+
+  `/api/forge/apk?install=1` 的回复里因此多一个 `installer` 字段：
+  `adb` 表示装完了，`system` 表示**只是交给了系统安装器**，还要用户在
+  弹窗上点确认。页面据此显示「已安装」还是「待确认」——把前者用在后者上
+  就是一句会被拆穿的谎。
+
 前三者都落到 `cst_forge_build_text()`：读外壳、解析 spec、打开存储、载入签名密钥、
 构建。差别只在前端——命令行打印 JSON 或装盘，TUI 打印成行，HTTP 回 JSON 并
 在侧栏里画出来。
@@ -111,7 +145,7 @@ sh scripts/build_shell.sh                       # → dist/forge-shell-arm64-v8a
 |---|---|
 | `column` / `row` | `gap`、`pad`、`children` |
 | `scroll` | `children`（滚动它的单个子树） |
-| `text` | `text`（支持 `{key}` 插值）、`size`、`bold`、`color`、`bind`、`align` |
+| `text` | `text`（支持 `{key}` 与 `{key:格式}`）、`size`、`bold`、`mono`、`color`、`bind`、`align`、`letterSpacing` |
 | `button` | `text`、`action`、`weight`、`minHeight` |
 | `field` | `bind`、`hint`、`input`（`text`/`number`/`password`） |
 | `check` | `bind`、`text` |
@@ -122,6 +156,19 @@ sh scripts/build_shell.sh                       # → dist/forge-shell-arm64-v8a
 每个节点都接受 `color`、`bg`、`pad`（或 `padLeft`/`padTop`/`padRight`/
 `padBottom`）、`gap`、`size`、`weight`、`minHeight`。`{key}` 在任何字符串里
 都会被状态替换，所以一行文字就能跟着状态走，不需要逻辑。
+
+### 数字格式
+
+`{key:格式}` 把状态里的数字格式化后再显示——DSL 没有字符串函数，这是让
+毫秒计数变成 `00:05.3` 的唯一办法：
+
+| 写法 | 结果 |
+|---|---|
+| `{elapsed:ms}` | `mm:ss.d`，超过一小时是 `h:mm:ss.d` |
+| `{elapsed:s}` | 整秒 |
+| `{elapsed:d}` | 秒 + 一位小数 |
+
+未知格式原样输出，所以打错一个字符退化成一个数字，而不是一片空白。
 
 `weight` 沿**父容器自己的轴**分配：`row` 里分宽度，`column` 里分高度。
 `column` 的子节点默认撑满宽度（这是让一行按键铺满屏幕、让读数右对齐的前提），
@@ -139,6 +186,12 @@ sh scripts/build_shell.sh                       # → dist/forge-shell-arm64-v8a
 {"do":"back","key":"expr"}
 {"do":"eval","key":"expr","into":"result"}
 {"do":"toast","text":"saved"}
+{"do":"read","key":"battery","from":"battery"}
+{"do":"sensor","key":"accel","sensor":"accelerometer"}
+{"do":"vibrate","ms":90}
+{"do":"fetch","url":"https://…","key":"body"}
+{"do":"open","url":"https://…"}
+{"do":"share","text":"..."}
 ```
 
 `concat` 是给"一个键一个键敲出来"的字符串用的：计算器的数字键、搜索框的
@@ -153,6 +206,47 @@ sh scripts/build_shell.sh                       # → dist/forge-shell-arm64-v8a
 
 `action` 也可以是一个字符串，只用内建的几种。未知的 `type` 和未知的 `do`
 都**什么都不画**并且不崩溃——spec 是数据，坏节点不能带崩应用。
+
+### 计时（`tick`）
+
+秒表不是"每帧改一次状态"能写出来的：那会把整棵树重建十次每秒，输入框丢焦点、
+整屏闪烁。所以 `tick` 是 spec 顶层的一个独立块：
+
+```json
+"tick": {"into":"elapsed", "if":"running", "every":100}
+```
+
+* `into` —— 计数的状态键，写进去的是**毫秒**（用 `{elapsed:ms}` 显示）。
+* `if` —— 真假值键；为假时时钟停下，**停下的那段时间不计入**。
+  前台恢复时把离开的时长一次补上（后台期间秒表确实在走）。
+* `every` —— 回调间隔，下限 16ms。
+* `total` —— 给了就变成**倒计时**：`into` 存剩余量，归零时清 `if` 并置位
+  `done`。没有它倒计时就得在 spec 里做算术，而 DSL 没有算术。
+
+只有文字里带 `{into}` 的 `text` 会被重画，树本身不动——这才是秒表能走一整
+分钟而不抖的原因。计时用的步长是 `SystemClock.elapsedRealtime()` 的**实测差值**，
+不是假设的 `every`：主线程忙的时候 Handler 会迟到，按固定步长加会越走越慢。
+
+### 设备能力
+
+spec 是数据，不能跑代码——但这不等于应用必须是瞎的。下面每个动作都是一扇
+**具名**的门，读写都不阻塞主线程，出错时写一个字符串回状态而不是让应用崩：
+
+| 动作 | 说明 |
+|---|---|
+| `read` | 一次性读一个设备值到 `key`：`from` 取 `battery`（电量百分比）、`charging`、`network`（`wifi`/`cell`/`ethernet`/`none`）、`model`、`device`、`sdk`、`locale`、`time`（毫秒时间戳）、`uptime`、`screenOn`、`rotation`、`brightness`（百分比） |
+| `sensor` | 持续订阅一个传感器到 `key`：`accelerometer`、`gyroscope`、`magnetometer`、`light`、`proximity`、`pressure`、`humidity`、`temperature`、`step`、`gravity`、`rotation`。向量传感器是 `"x,y,z"`，其余是单个数字；没有这个传感器时写 `unavailable`。节流到 1Hz——再快也读不出来，只会让主线程永远不空闲 |
+| `vibrate` | 振动 `ms` 毫秒（上限 5 秒） |
+| `fetch` | GET 一个 URL，body 写进 `key`（超过 2000 字符截断）；失败写 `error: …`，不保留上一次的旧值 |
+| `open` | 用系统浏览器打开 URL |
+| `share` | 拉起系统分享面板，`text` 是内容 |
+
+设备权限在**外壳**里声明（`INTERNET`、`VIBRATE`、`ACCESS_NETWORK_STATE`）：
+都是安装即授予的普通权限，不需要运行时弹窗，所以每个 forged app 都带着也
+没有代价。危险权限（相机、定位、通讯录）故意没有——需要它们的应用需要真正的
+运行时授权流程，那不是一份 spec 能表达的东西。
+
+`examples/forge/device-panel.json` 是这些动作的完整例子。
 
 ## APK 里到底装了什么
 
@@ -321,10 +415,17 @@ adb shell uiautomator dump /sdcard/x.xml && adb shell cat /sdcard/x.xml | grep T
 
 ## 已知边界
 
-- **DSL 不是通用 UI 框架**：没有自定义绘制、没有动画、没有传感器、没有后台任务。
+- **DSL 不是通用 UI 框架**：没有自定义绘制、没有动画、没有后台任务。
   要这些就得写真正的代码，那就不是"即时锻造"了。
+- **设备能力是白名单**：`read`/`sensor`/`fetch`/`vibrate`/`open`/`share`
+  是全部的门。危险权限（相机、定位、通讯录、短信）需要运行时授权弹窗，
+  那不是一份 spec 能表达的东西，所以故意没有——想要这些的应用，应该写
+  真正的代码而不是锻造。
+- **`fetch` 只会 GET**：没有 header、没有 body、没有 POST，spec 无法签名或
+  授权任何东西。
 - **外壳模板必须外部构建**：`scripts/build_shell.sh` 需要 aapt2/d8/javac。
-  引擎自己不编译 Java，也不打包 dex。
+  引擎自己不编译 Java，也不打包 dex。Android 版把这个模板打进
+  `assets/forge/forge-shell.apk`（见上文「手机上的一条龙」）。
 - **一个存储一把密钥，没有密钥轮换**：换密钥等于换开发者身份，已装的应用会
   拒绝升级。这是 Android 的规则，不是我们的。
 - **v1 签名没有**：只有 v2。`minSdk` 低于 24 的设备装不上，外壳是 API 24。

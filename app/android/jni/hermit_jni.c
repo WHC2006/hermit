@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "cst_agent.h"
+#include "cst_forge.h"
 #include "cst_http.h"
 #include "cst_webui.h"
 
@@ -30,6 +31,20 @@ static cst_agent_t *g_agent;
 static cst_webui_ctx_t *g_web;
 static char g_workspace[1024];
 static unsigned long long g_cursor;
+
+/* ── the forge's two platform holes ───────────────────────────────────
+ *
+ * Forging is pure C. *Finding* the shell template and *installing* the
+ * result are not: a desktop probe stats dist/ and a desktop install spawns
+ * adb, and neither exists inside an APK. So the host hands both in before
+ * the engine starts (Engine.start -> nativeForgeSetup).
+ *
+ * The installer is a global ref to a ForgeInstall instance; its method is
+ * called from whatever thread the HTTP handler runs on, so the JNIEnv comes
+ * from the VM instead of being assumed. */
+static JavaVM *g_vm;
+static jobject g_installer_obj; /* a global ref to ForgeInstall */
+static jmethodID g_installer_mid;
 
 static void throw_illegal(JNIEnv *env, const char *msg) {
   jclass cls = (*env)->FindClass(env, "java/lang/IllegalStateException");
@@ -47,6 +62,39 @@ static char *jstr_dup(JNIEnv *env, jstring s) {
   char *dup = strdup(p);
   (*env)->ReleaseStringUTFChars(env, s, p);
   return dup;
+}
+
+/** The host's install path, called by cst_forge_cli_install() in place of
+ *  adb. 0 when the platform installer was started. */
+static int host_install(const char *apk, const char *serial, void *ud) {
+  (void)serial; /* the platform installer has no notion of a device */
+  (void)ud;
+  if (!g_vm || !g_installer_obj || !g_installer_mid)
+    return -1;
+  JNIEnv *env = NULL;
+  int attached = 0;
+  jint st = (*g_vm)->GetEnv(g_vm, (void **)&env, JNI_VERSION_1_6);
+  if (st == JNI_EDETACHED) {
+    if ((*g_vm)->AttachCurrentThread(g_vm, &env, NULL) != JNI_OK)
+      return -1;
+    attached = 1;
+  } else if (st != JNI_OK) {
+    return -1;
+  }
+  int rc = -1;
+  jstring jpath = (*env)->NewStringUTF(env, apk);
+  if (jpath) {
+    rc = (*env)->CallIntMethod(env, g_installer_obj, g_installer_mid, jpath);
+    (*env)->DeleteLocalRef(env, jpath);
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionDescribe(env);
+      (*env)->ExceptionClear(env);
+      rc = -1;
+    }
+  }
+  if (attached)
+    (*g_vm)->DetachCurrentThread(g_vm);
+  return rc == 0 ? 0 : -1;
 }
 
 /* JSON-escape into a cst_buf-free string; returns malloc'd. */
@@ -159,6 +207,44 @@ static jstring reply_json(JNIEnv *env, int status, const char *ctype,
   jstring result = (*env)->NewStringUTF(env, out);
   free(out);
   return result;
+}
+
+JNIEXPORT void JNICALL
+Java_xyz_whcself_hermit_Engine_nativeForgeSetup(JNIEnv *env, jclass cls,
+                                                jstring shell,
+                                                jobject installer) {
+  (void)cls;
+  (*env)->GetJavaVM(env, &g_vm);
+
+  char *path = jstr_dup(env, shell);
+  if (path && path[0]) {
+    /* The env var is how the C probe finds a template that is not beside
+     * the binary. Setting it here means every later caller — /api/forge,
+     * the forge_app tool, the TUI command — sees the same template. */
+    setenv("HERMIT_FORGE_SHELL", path, 1);
+  }
+  free(path);
+
+  if (g_installer_obj) {
+    (*env)->DeleteGlobalRef(env, g_installer_obj);
+    g_installer_obj = NULL;
+  }
+  g_installer_mid = NULL;
+  if (!installer)
+    return;
+  jclass k = (*env)->GetObjectClass(env, installer);
+  if (!k)
+    return;
+  g_installer_mid = (*env)->GetMethodID(env, k, "install", "(Ljava/lang/String;)I");
+  (*env)->DeleteLocalRef(env, k);
+  if (!g_installer_mid) {
+    /* A wrong signature is a build error, not a runtime one. Clearing it
+     * here leaves the engine on adb, which at least fails loudly. */
+    (*env)->ExceptionClear(env);
+    return;
+  }
+  g_installer_obj = (*env)->NewGlobalRef(env, installer);
+  cst_forge_set_installer(host_install, NULL);
 }
 
 JNIEXPORT jboolean JNICALL

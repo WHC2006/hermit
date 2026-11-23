@@ -145,6 +145,10 @@ static int forge_build(const cst_tool_ctx_t *ctx, const char *spec_rel,
                "\nInstall it with `adb install -r <apk>` on a connected "
                "device, or open the file on the phone. Forging the same spec "
                "again answers `cached` and reuses this exact APK.\n");
+  if (cst_forge_install_is_host())
+    cst_buf_puts(&b,
+                 "There is no adb here: open the forged app from the Web UI's "
+                 "forge panel (`安装`) and confirm in the system installer.\n");
   return tool_take_buf(r, &b, 0);
 }
 
@@ -169,8 +173,10 @@ int cst_tool_forge_register(void) {
       "(the app's own package name, label, launcher icon and signature). "
       "`spec` is the path of a spec file in the workspace; omit it to list "
       "the apps already in the store. The spec's `screen` tree is drawn by a "
-      "declarative renderer, so a whole app is data, not code. Read the "
-      "forge skill before writing a spec.";
+      "declarative renderer, so a whole app is data, not code: a `tick` "
+      "block gives it a stopwatch or countdown, and `read`/`sensor`/`fetch`/"
+      "`vibrate`/`open`/`share` actions reach the device. Read the forge "
+      "skill before writing a spec.";
   d.schema_json =
       "{\"type\":\"object\",\"properties\":{"
       "\"spec\":{\"type\":\"string\",\"description\":\"workspace path of the "

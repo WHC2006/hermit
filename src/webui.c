@@ -2629,7 +2629,16 @@ static int h_forge_apk(cst_http_conn_t *c, void *ud) {
     cJSON *o = cJSON_CreateObject();
     if (!o) return cst_http_send_err(c, 500, "out of memory");
     cJSON_AddBoolToObject(o, "ok", rc == 0);
-    if (rc != 0) cJSON_AddStringToObject(o, "error", "adb install failed");
+    /* Two different successes, and the page has to say which: a desktop
+     * finished installing, a phone has only opened its installer and is
+     * waiting for the user to confirm. */
+    cJSON_AddStringToObject(o, "installer",
+                            cst_forge_install_is_host() ? "system" : "adb");
+    if (rc != 0)
+      cJSON_AddStringToObject(o, "error",
+                              cst_forge_install_is_host()
+                                  ? "the system installer refused it"
+                                  : "adb install failed");
     return wui_send_obj(c, rc == 0 ? 200 : 500, o);
   }
   char *data = NULL;
