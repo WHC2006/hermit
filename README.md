@@ -127,7 +127,7 @@ curl -fsSL https://git.whcself.xyz/WHC/Hermit/raw/branch/main/scripts/bootstrap_
 
 ```bash
 ./scripts/bootstrap_linux.sh .
-hermit --version      # hermit 1.2.1
+hermit --version      # hermit 1.2.4
 hermit-update         # 升级
 ```
 
@@ -168,7 +168,7 @@ spec 的完整字段见 [docs/forge.md](docs/forge.md)。
 
 ### 在手机上锻造
 
-安装 `dist/hermit-1.2.1-arm64-v8a.apk`。手机上没有 adb、没有 `dist/` 目录，
+安装 `dist/hermit-1.2.4-arm64-v8a.apk`。手机上没有 adb、没有 `dist/` 目录，
 所以外壳模板作为 asset 打在 APK 里，首次启动时解到私有目录；安装走 Android 的
 `PackageInstaller` 会话，会弹系统确认框。
 

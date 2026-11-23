@@ -188,6 +188,10 @@ typedef struct {
   char meta[256];  /* phase / timing / detail */
   char tool_name[CTL_MAX_NAME];
   char tool_id[CTL_MAX_ID];
+  /* Tool cards: no event can reach this card any more (done, denied, or the
+   * turn that owned it ended). Call ids are only unique within a step, so a
+   * later call reusing one must get its own card instead of this one. */
+  int finished;
   unsigned long rev; /* bumped whenever title/body/render change */
   /* Wrapped lines for the width and detail level they were last laid out at,
    * so a streaming frame only re-wraps the blocks that changed. */
@@ -422,7 +426,8 @@ void live_render(tui_t *t);
 int live_drip(tui_t *t);
 void live_end_cleanup(tui_t *t);
 void collapse_open_think(tui_t *t);
-int find_tool_block(tui_t *t, const char *id);
+int find_tool_block(tui_t *t, const char *id, const char *name, int opening);
+void finish_tool_blocks(tui_t *t);
 void attach_tool_output_from_session(tui_t *t, block_t *b);
 void set_status(tui_t *t, const char *msg);
 void set_status_locked(tui_t *t, const char *msg);

@@ -846,28 +846,45 @@ static void draw_topbar(tui_t *t) {
  * terminal. Every draw_* name keeps its old "paint now" contract through the
  * wrappers below, so existing call sites need no changes and no extra
  * refreshes: one frame = one doupdate instead of one per window. */
+/* The turn worker appends to the transcript and rewrites its wrapped-line
+ * caches from another thread, so every draw holds the TUI lock: `hist` may be
+ * reallocated under a frame otherwise, and a card head could be drawn from one
+ * revision beside a body from the next. The mutex is recursive, so a modal or
+ * a slash command that already holds it still redraws. */
 void draw_topbar_f(tui_t *t) {
+  tui_lock(t);
   draw_topbar(t);
+  tui_unlock(t);
   doupdate();
 }
 void draw_log_f(tui_t *t) {
+  tui_lock(t);
   draw_log(t);
+  tui_unlock(t);
   doupdate();
 }
 static void draw_side_f(tui_t *t) {
+  tui_lock(t);
   draw_side(t);
+  tui_unlock(t);
   doupdate();
 }
 void draw_status_f(tui_t *t) {
+  tui_lock(t);
   draw_status(t);
+  tui_unlock(t);
   doupdate();
 }
 static void draw_input_f(tui_t *t) {
+  tui_lock(t);
   draw_input(t);
+  tui_unlock(t);
   doupdate();
 }
 
 void redraw_all(tui_t *t) {
+  tui_lock(t);
+  /* Layout re-measures the transcript, so it belongs under the same lock. */
   if (is_home(t) != t->home)
     layout(t);
   theme_paint_root();
@@ -877,6 +894,7 @@ void redraw_all(tui_t *t) {
   draw_side(t);
   draw_status(t);
   draw_input(t);
+  tui_unlock(t);
   doupdate();
 }
 
@@ -1019,6 +1037,8 @@ void reload_hist_from_session(tui_t *t) {
         b->expanded = 1;
       else
         b->expanded = 0;
+      /* Replayed history: no live event will ever address this card again. */
+      b->finished = 1;
       t->last_tool_idx = t->hist.n - 1;
     } else if (cst_message_is_note(m)) {
       b->kind = BLK_SYSTEM;
@@ -1497,7 +1517,8 @@ static void on_tool_event(const char *phase, const ctl_tool_call_t *call,
     return;
   }
 
-  int idx = find_tool_block(t, call->id);
+  int op = strcmp(phase, "open") == 0;
+  int idx = find_tool_block(t, call->id, call->name, op);
   block_t *b = NULL;
   if (idx < 0) {
     b = blocks_push(&t->hist);
@@ -1537,6 +1558,7 @@ static void on_tool_event(const char *phase, const ctl_tool_call_t *call,
   } else if (strcmp(phase, "denied") == 0) {
     snprintf(b->meta, sizeof(b->meta), "denied");
     block_set_body(b, "denied by user", strlen("denied by user"));
+    b->finished = 1;
     set_status_locked(t, "tool denied");
   } else if (strcmp(phase, "done") == 0) {
     snprintf(b->meta, sizeof(b->meta), "%s", detail ? detail : "done");
@@ -1545,6 +1567,7 @@ static void on_tool_event(const char *phase, const ctl_tool_call_t *call,
     /* Auto-expand write/patch cards so diffs are visible like OpenCode. */
     if (cst_tool_is_write(call->name))
       b->expanded = 1;
+    b->finished = 1;
     set_status_locked(t, "tool done");
   }
 
@@ -1560,7 +1583,7 @@ static void on_tool_result(const ctl_tool_call_t *call, const char *out,
   if (!call)
     return;
   tui_lock(t);
-  int idx = find_tool_block(t, call->id);
+  int idx = find_tool_block(t, call->id, call->name, 0);
   if (idx >= 0) {
     block_t *b = &t->hist.items[idx];
     block_set_body(b, out ? out : "", out ? len : 0);
@@ -2274,9 +2297,15 @@ static void *turn_thread(void *arg) {
   if (t->as_live)
     live_seal(t);
   for (int i = 0; i < t->hist.n; i++) {
-    if (t->hist.items[i].kind == BLK_TOOL)
-      attach_tool_output_from_session(t, &t->hist.items[i]);
+    block_t *b = &t->hist.items[i];
+    /* Finished cards keep the body their own turn gave them: an older card
+     * whose id a later turn reused would otherwise take the newer output. */
+    if (b->kind == BLK_TOOL && !b->finished)
+      attach_tool_output_from_session(t, b);
   }
+  /* The turn is over: whatever it left unfinished (a cancelled call, a
+   * provider that never sent `done`) must not adopt the next turn's cards. */
+  finish_tool_blocks(t);
   if (rc == 0) {
     const cst_agent_config_t *cfg = cst_agent_config(t->agent);
     block_t *fb = blocks_push(&t->hist);
@@ -3386,7 +3415,14 @@ int cst_tui_run(cst_agent_t *agent) {
   t.tip = TIPS[(unsigned)time(NULL) % (sizeof(TIPS) / sizeof(TIPS[0]))];
   where_label(cst_agent_config(agent)->workspace_root, t.where,
               sizeof(t.where));
-  pthread_mutex_init(&t.mu, NULL);
+  pthread_mutexattr_t ma;
+  pthread_mutexattr_init(&ma);
+  /* Recursive: a draw path may be reached from code that already holds the
+   * lock (the /details toggle, the modals), and re-entering the same mutex
+   * must not deadlock. */
+  pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
+  pthread_mutex_init(&t.mu, &ma);
+  pthread_mutexattr_destroy(&ma);
   blocks_init(&t.hist);
   if (!t.hist.items) {
     endwin();
@@ -3426,8 +3462,15 @@ int cst_tui_run(cst_agent_t *agent) {
   redraw_all(&t);
 
   for (;;) {
-    if (g_am_changed) {
-      g_am_changed = 0;
+    /* Read the flag under the same mutex the probe thread sets it with: a
+     * bare volatile read is still a data race (and the compiler may not
+     * order it against the state it guards). */
+    int am_changed;
+    pthread_mutex_lock(&g_am_mu);
+    am_changed = g_am_changed;
+    g_am_changed = 0;
+    pthread_mutex_unlock(&g_am_mu);
+    if (am_changed) {
       am_check_model(&t);
       draw_status_f(&t);
     }

@@ -803,15 +803,58 @@ void collapse_open_think(tui_t *t) {
   t->think_idx = -1;
 }
 
-int find_tool_block(tui_t *t, const char *id) {
-  if (!id || !id[0])
+/* The card a tool event belongs to. Providers only promise that call ids are
+ * unique within one step, and the text protocols here generate them per turn
+ * (`call_0`, `call_1_1`), so an id comes back later and must then get its own
+ * card instead of steering an older one: only an unfinished card is a
+ * candidate.
+ *
+ * Two cases need adoption: a gateway that opens a call before its id arrives
+ * (the card starts id-less and the first event carrying the id claims it),
+ * and a text protocol whose `ready` is the first event with an id. With no id
+ * at all only `open` makes a card; later phases take the newest id-less card
+ * of the same tool. */
+int find_tool_block(tui_t *t, const char *id, const char *name, int opening) {
+  int named = name && name[0];
+  int has_id = id && id[0];
+  if (has_id) {
+    for (int i = t->hist.n - 1; i >= 0; i--) {
+      block_t *b = &t->hist.items[i];
+      if (b->kind == BLK_TOOL && !b->finished && strcmp(b->tool_id, id) == 0)
+        return i;
+    }
+  }
+  if (!has_id && opening)
+    return -1; /* nothing to match on: the caller opens a new card */
+  if (has_id) {
+    /* Oldest first, so parallel calls pair up in the order they opened. */
+    for (int i = 0; i < t->hist.n; i++) {
+      block_t *b = &t->hist.items[i];
+      if (b->kind != BLK_TOOL || b->finished || b->tool_id[0])
+        continue;
+      if (named && b->tool_name[0] && strcmp(b->tool_name, name) != 0)
+        continue;
+      snprintf(b->tool_id, sizeof(b->tool_id), "%s", id);
+      return i;
+    }
     return -1;
+  }
   for (int i = t->hist.n - 1; i >= 0; i--) {
     block_t *b = &t->hist.items[i];
-    if (b->kind == BLK_TOOL && strcmp(b->tool_id, id) == 0)
-      return i;
+    if (b->kind != BLK_TOOL || b->finished || b->tool_id[0])
+      continue;
+    if (named && b->tool_name[0] && strcmp(b->tool_name, name) != 0)
+      continue;
+    return i;
   }
   return -1;
+}
+
+/* Marks every card the ended turn owned: nothing will address them again. */
+void finish_tool_blocks(tui_t *t) {
+  for (int i = 0; i < t->hist.n; i++)
+    if (t->hist.items[i].kind == BLK_TOOL)
+      t->hist.items[i].finished = 1;
 }
 
 

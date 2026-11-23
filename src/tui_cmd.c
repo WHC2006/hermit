@@ -990,6 +990,8 @@ static void cmd_diff(tui_t *t, char *arg, int *quit) {
       block_set_body(b, df.out, df.out_len);
       snprintf(b->meta, sizeof(b->meta), "done");
       b->expanded = 1;
+      /* A snapshot of the workspace, not a live call: no event addresses it. */
+      b->finished = 1;
     }
   }
   free(st.out);
