@@ -22,8 +22,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 /** Where an install goes when this process does not own the device: the
  *  Android app registers an Intent hand-off, a desktop leaves it NULL and
@@ -39,25 +37,30 @@ void cst_forge_set_installer(cst_forge_installer_t fn, void *ud) {
 int cst_forge_install_is_host(void) { return g_installer != NULL; }
 
 /** Run adb without a shell: the APK path is a real path that may contain
- *  spaces, and quoting it for /bin/sh would be a way to get it wrong. */
+ *  spaces, and quoting it for /bin/sh would be a way to get it wrong.
+ *
+ *  Through os_run_capture rather than fork/exec so the same code works on
+ *  Windows, where a forged APK is installed from the desktop build just as
+ *  often. The argv form keeps the path out of a shell's reach on both. */
 static int run_adb(const char *serial, const char *apk_path) {
-  pid_t pid = fork();
-  if (pid < 0) return -1;
-  if (pid == 0) {
-    if (serial && serial[0]) {
-      char *argv[] = {"adb", "-s", (char *)serial, "install", "-r", "-d",
-                      (char *)apk_path, NULL};
-      execvp("adb", argv);
-    } else {
-      char *argv[] = {"adb", "install", "-r", "-d", (char *)apk_path, NULL};
-      execvp("adb", argv);
-    }
-    _exit(127);
+  const char *argv[9];
+  int i = 0;
+  argv[i++] = "adb";
+  if (serial && serial[0]) {
+    argv[i++] = "-s";
+    argv[i++] = serial;
   }
-  int status = 0;
-  if (waitpid(pid, &status, 0) < 0) return -1;
-  if (!WIFEXITED(status)) return -1;
-  return WEXITSTATUS(status);
+  argv[i++] = "install";
+  argv[i++] = "-r";
+  argv[i++] = "-d";
+  argv[i++] = apk_path;
+  argv[i] = NULL;
+  os_run_result_t r;
+  memset(&r, 0, sizeof(r));
+  int rc = os_run_capture(NULL, argv, 64 * 1024, &r);
+  int code = rc == 0 ? r.exit_code : -1;
+  os_run_result_free(&r);
+  return code;
 }
 
 static int read_file(const char *path, unsigned char **out, size_t *n) {

@@ -19,44 +19,29 @@
  * launched mid-forge must never read a half-written slot.
  */
 
-/* fileno, lstat and fsync are POSIX, not C11, so this must precede the
- * first system header. */
-#if !defined(_POSIX_C_SOURCE) || _POSIX_C_SOURCE < 200809L
-#define _POSIX_C_SOURCE 200809L
-#endif
-
 #include "cst_forge.h"
 
-#include <dirent.h>
+#include "os_compat.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <sys/types.h>
+
+/* Anything POSIX-specific here (lstat, mkdir, fsync, directory listing) goes
+ * through os_compat.h: the same store is written by the Windows build, and a
+ * `#ifdef _WIN32` per call site is how that stays true only on one platform.
+ * The one exception is fsync's fileno(), which is behind a guard below. */
+#if !defined(_WIN32)
+#if !defined(_POSIX_C_SOURCE) || _POSIX_C_SOURCE < 200809L
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <unistd.h>
+#endif
 
 /* ── directories ────────────────────────────────────────────────────── */
 
-static int mkdir_one(const char *path) {
-  if (mkdir(path, 0700) == 0) return 0;
-  return errno == EEXIST ? 0 : -1;
-}
-
-/** mkdir -p for the paths this file writes (no trailing slash expected). */
-static int mkdir_p(const char *path) {
-  char tmp[1200];
-  size_t n = strlen(path);
-  if (n == 0 || n >= sizeof(tmp)) return -1;
-  memcpy(tmp, path, n + 1);
-  for (size_t i = 1; i < n; i++) {
-    if (tmp[i] != '/') continue;
-    tmp[i] = 0;
-    if (mkdir_one(tmp) != 0) return -1;
-    tmp[i] = '/';
-  }
-  return mkdir_one(tmp);
-}
+static int mkdir_p(const char *path) { return os_mkdir_p(path, 0700); }
 
 /** Read a whole file (malloc'd). Returns 0, or -1 when it is absent. */
 static int slurp(const char *path, unsigned char **out, size_t *n) {
@@ -171,8 +156,8 @@ int cst_forge_store_blob_path(const cst_forge_store_t *s, const char *hex,
 int cst_forge_store_has(const cst_forge_store_t *s, const char *hex) {
   char p[1200];
   if (cst_forge_store_blob_path(s, hex, p, sizeof(p)) != 0) return 0;
-  struct stat st;
-  return stat(p, &st) == 0 && S_ISREG(st.st_mode);
+  os_stat_t st;
+  return os_stat(p, &st) == 0 && st.is_reg;
 }
 
 int cst_forge_store_put(cst_forge_store_t *s, const void *data, size_t n,
@@ -227,8 +212,8 @@ int cst_forge_store_drv(cst_forge_store_t *s, const char *recipe_json,
     snprintf(err, err_sz, "root path too long");
     return -1;
   }
-  struct stat st;
-  if (stat(p, &st) == 0) return 0; /* derivations are immutable too */
+  os_stat_t st;
+  if (os_stat(p, &st) == 0) return 0; /* derivations are immutable too */
   if (spit(p, recipe_json, strlen(recipe_json)) != 0) {
     snprintf(err, err_sz, "cannot write derivation");
     return -1;
@@ -285,14 +270,14 @@ static int rooted(const cst_forge_store_t *s, const char *hex) {
   char dir[1100];
   int k = snprintf(dir, sizeof(dir), "%s/gc_roots", s->root);
   if (k < 0 || (size_t)k >= sizeof(dir)) return 1; /* be safe: keep */
-  DIR *d = opendir(dir);
+  os_dir_t *d = os_dir_open(dir);
   if (!d) return 1;
   int found = 0;
-  struct dirent *e;
-  while (!found && (e = readdir(d))) {
-    if (e->d_name[0] == '.') continue;
+  const os_dirent_t *e;
+  while (!found && (e = os_dir_next(d)) != NULL) {
+    if (e->name[0] == '.' || e->is_dir) continue;
     char p[1300];
-    k = snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
+    k = snprintf(p, sizeof(p), "%s/%s", dir, e->name);
     if (k < 0 || (size_t)k >= sizeof(p)) continue;
     unsigned char *buf = NULL;
     size_t n = 0;
@@ -302,36 +287,77 @@ static int rooted(const cst_forge_store_t *s, const char *hex) {
       free(buf);
     }
   }
-  closedir(d);
+  os_dir_close(d);
   return found;
 }
 
-/** rm -rf one output directory (only files and nested dirs it created). */
+/** rm -rf one output directory (only files and nested dirs it created).
+ *
+ *  `remove` deletes a file and, on Windows, an empty directory; on POSIX a
+ *  directory still needs rmdir, which `remove` also is there. One call covers
+ *  both, and os_lstat says which kind the entry is. */
 static int rm_tree(const char *path) {
-  DIR *d = opendir(path);
-  if (!d) return unlink(path) == 0 ? 0 : -1;
-  struct dirent *e;
+  os_stat_t st;
+  if (os_lstat(path, &st) != 0) return -1;
+  if (!st.is_dir) return remove(path) == 0 ? 0 : -1;
+  os_dir_t *d = os_dir_open(path);
+  if (!d) return remove(path) == 0 ? 0 : -1;
   int rc = 0;
-  while ((e = readdir(d))) {
-    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+  const os_dirent_t *e;
+  while ((e = os_dir_next(d)) != NULL) {
     char p[1400];
-    int k = snprintf(p, sizeof(p), "%s/%s", path, e->d_name);
+    int k = snprintf(p, sizeof(p), "%s/%s", path, e->name);
     if (k < 0 || (size_t)k >= sizeof(p)) {
       rc = -1;
       continue;
     }
-    struct stat st;
-    if (lstat(p, &st) != 0) {
-      rc = -1;
-    } else if (S_ISDIR(st.st_mode)) {
-      if (rm_tree(p) != 0) rc = -1;
-    } else if (unlink(p) != 0) {
-      rc = -1;
-    }
+    if (rm_tree(p) != 0) rc = -1;
   }
-  closedir(d);
-  if (rmdir(path) != 0) rc = -1;
+  os_dir_close(d);
+  if (remove(path) != 0) rc = -1;
   return rc;
+}
+
+int cst_forge_store_remove(cst_forge_store_t *s, const char *hex, char *err,
+                           size_t err_sz) {
+  char dummy[64];
+  if (!err) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  if (!s || !is_hex64(hex)) {
+    snprintf(err, err_sz, "bad arguments");
+    return -1;
+  }
+  /* The root is a pin, not a copy: removing a pinned output would mean the
+   * next gc quietly kept a directory that no longer exists, and the reason
+   * the pin was there (this app is installed) is not something this layer
+   * can know. Saying so is better than breaking the pin. */
+  if (rooted(s, hex)) {
+    snprintf(err, err_sz, "this app is pinned by a gc root");
+    return -1;
+  }
+  char p[1300];
+  int k = snprintf(p, sizeof(p), "%s/out/%s", s->root, hex);
+  if (k < 0 || (size_t)k >= sizeof(p)) {
+    snprintf(err, err_sz, "path too long");
+    return -1;
+  }
+  os_stat_t st;
+  if (os_lstat(p, &st) != 0) {
+    snprintf(err, err_sz, "no such app");
+    return -1;
+  }
+  if (rm_tree(p) != 0) {
+    snprintf(err, err_sz, "cannot remove %s", p);
+    return -1;
+  }
+  /* A derivation is what makes out/<hex> reproducible; with the output gone
+   * it is a record of something that no longer exists, so it goes too. The
+   * blobs it names stay: they are content-addressed and shared. */
+  k = snprintf(p, sizeof(p), "%s/drv/%s.json", s->root, hex);
+  if (k > 0 && (size_t)k < sizeof(p)) remove(p);
+  return 0;
 }
 
 int cst_forge_store_gc(cst_forge_store_t *s, const char *keep_hex) {
@@ -339,19 +365,19 @@ int cst_forge_store_gc(cst_forge_store_t *s, const char *keep_hex) {
   char dir[1100];
   int k = snprintf(dir, sizeof(dir), "%s/out", s->root);
   if (k < 0 || (size_t)k >= sizeof(dir)) return -1;
-  DIR *d = opendir(dir);
+  os_dir_t *d = os_dir_open(dir);
   if (!d) return -1;
   /* Collect first: removing while iterating is undefined on some systems. */
   char victims[128][65];
   int nv = 0;
-  struct dirent *e;
-  while ((e = readdir(d)) && nv < 128) {
-    if (!is_hex64(e->d_name)) continue;
-    if (keep_hex && strcmp(e->d_name, keep_hex) == 0) continue;
-    if (rooted(s, e->d_name)) continue;
-    memcpy(victims[nv++], e->d_name, 65);
+  const os_dirent_t *e;
+  while ((e = os_dir_next(d)) != NULL && nv < 128) {
+    if (!is_hex64(e->name)) continue;
+    if (keep_hex && strcmp(e->name, keep_hex) == 0) continue;
+    if (rooted(s, e->name)) continue;
+    memcpy(victims[nv++], e->name, 65);
   }
-  closedir(d);
+  os_dir_close(d);
   int removed = 0;
   for (int i = 0; i < nv; i++) {
     char p[1300];

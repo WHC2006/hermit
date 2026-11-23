@@ -262,6 +262,11 @@ int cst_forge_store_out(cst_forge_store_t *s, const char *hex, char *out,
 /** Pin an output so gc keeps it. */
 int cst_forge_store_root(cst_forge_store_t *s, const char *name,
                          const char *hex, char *err, size_t err_sz);
+/** Delete one realised app (out/<hex> and its drv record). A pinned output
+ *  is refused rather than silently un-pinned: the pin says something outside
+ *  the store still refers to it. */
+int cst_forge_store_remove(cst_forge_store_t *s, const char *hex, char *err,
+                           size_t err_sz);
 /** Drop unreferenced outputs; returns how many were removed. `keep_hex` (may
  *  be NULL) survives even without a root. */
 int cst_forge_store_gc(cst_forge_store_t *s, const char *keep_hex);

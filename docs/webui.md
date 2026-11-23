@@ -173,7 +173,11 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 | DELETE | `/api/attach` | 清空待发送图片 |
 | GET | `/api/attach/<rel>` | 读回已存进会话的图片（`rel` 由消息的 `attach[].rel` 给出） |
 | POST | `/api/quit` | 关闭进程 |
-| GET | `/api/update[?refresh=1]` | 有没有更新的发布：`{current,latest,page,url,newer,cached,platform,error?}`。`current` 是编译进引擎的版本，`latest` 是发布 API 的 `tag_name`（`v1.2.0` 这种），`newer` 是两者的点分整数比较结果。**不下载、不替换二进制**——见下。结果缓存 1 分钟（`cached:true`），`refresh=1` 强制重查；检查失败时 `error` 有原因且 `latest` 为空，**不会**报成"已是最新" |
+| GET | `/api/forge` | 锻造面板的列表：`{shell,ready,root,apps:[{sha256,id,label,versionCode,bytes}]}`。`shell` 是外壳模板路径，`ready:false` 时页面提示先构建模板 |
+| POST | `/api/forge` | 请求体就是 spec 本身（与 `hermit --forge --spec` 读的同一份 JSON，不套 wrapper）→ `{ok,apk,package,label,versionCode,bytes,sha256,cached}` |
+| GET | `/api/forge/apk?sha256=<64hex>[&install=1]` | 不给 `install` 就是 APK 字节本身；给了则安装：`{ok,installer:"system"\|"adb",error?}`。`system` 表示只把文件交给了系统安装器、还等用户确认，`adb` 表示已经装完 |
+| DELETE | `/api/forge?sha256=<64hex>` | 从 store 删掉一个锻造产物（`out/<sha>` 与其 drv 记录）。被 gc root 钉住 → 404 `{error:"this app is pinned by a gc root"}`；hex 不合法 → 400；不存在 → 404 |
+| GET | `/api/update[?refresh=1]` | 有没有更新的发布：`{current,latest,page,url,newer,cached,platform,error?}`。`current` 是编译进引擎的版本，`latest` 是发布 API 的 `tag_name`（`v1.2.1` 这种），`newer` 是两者的点分整数比较结果。**不下载、不替换二进制**——见下。结果缓存 1 分钟（`cached:true`），`refresh=1` 强制重查；检查失败时 `error` 有原因且 `latest` 为空，**不会**报成"已是最新" |
 
 `/api/update` 只回答"有没有新版"，不负责安装。换掉正在运行的二进制是唯一
 能把一次安装搞坏的操作，"引擎说 1.3.0 出来了、给你发布页"和"谁来换文件"必须

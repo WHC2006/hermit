@@ -264,6 +264,8 @@ export const api = {
    * the command line's format. */
   forge: () => req("GET", "/api/forge"),
   forgeBuild: (spec) => req("POST", "/api/forge", spec),
+  forgeDelete: (sha256) =>
+    req("DELETE", "/api/forge?sha256=" + encodeURIComponent(sha256)),
   forgeInstall: (sha256) =>
     req("GET", "/api/forge/apk?sha256=" + encodeURIComponent(sha256) + "&install=1"),
   /* The release check: says whether a newer tag is published. It never

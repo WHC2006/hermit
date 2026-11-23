@@ -41,6 +41,7 @@
 
 #ifdef _WIN32
 #include <io.h>
+#include <unistd.h> /* usleep */
 #include <windows.h>
 #else
 #include <langinfo.h>
@@ -110,7 +111,7 @@ static void kitty_restore(void) {
 static int tui_wget_wch(WINDOW *w, wint_t *wch) {
   for (;;) {
     int rc = wget_wch(w, wch);
-#ifdef NCURSES_VERSION
+#if defined(NCURSES_VERSION) && !defined(_WIN32)
     if (rc != KEY_CODE_YES)
       return rc;
     if (*wch == KEY_KITTY_REPLY) {

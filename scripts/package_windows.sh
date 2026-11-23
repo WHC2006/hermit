@@ -8,13 +8,16 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/lib_release.sh"
 REL="$ROOT/dist/windows-x86_64"
 if [[ -n "${CST_WIN_BUILD:-}" ]]; then
-  EXE="$ROOT/$CST_WIN_BUILD/cst-agent.exe"
+  EXE="$ROOT/$CST_WIN_BUILD/hermit.exe"
+  [[ -f "$EXE" ]] || EXE="$ROOT/$CST_WIN_BUILD/cst-agent.exe"
 else
-  EXE="$ROOT/build-win-tui/cst-agent.exe"
+  EXE="$ROOT/build-win-tui/hermit.exe"
+  [[ -f "$EXE" ]] || EXE="$ROOT/build-win-tui/cst-agent.exe"
+  [[ -f "$EXE" ]] || EXE="$ROOT/build-win/hermit.exe"
   [[ -f "$EXE" ]] || EXE="$ROOT/build-win/cst-agent.exe"
 fi
 BB="$ROOT/third_party/busybox/busybox.exe"
-[[ -f "$EXE" ]] || { echo "no cst-agent.exe; build first" >&2; exit 1; }
+[[ -f "$EXE" ]] || { echo "no hermit.exe; build first" >&2; exit 1; }
 [[ -f "$BB" ]] || { echo "no busybox.exe; scripts/build_third_party_mingw.sh busybox-w32" >&2; exit 1; }
 
 ver="$(cst_version)"

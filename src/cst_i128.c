@@ -145,16 +145,6 @@ static int mag_cmp(cst_i128 a, cst_i128 b) {
   return 0;
 }
 
-static cst_i128 mag_add(cst_i128 a, cst_i128 b, int *carry) {
-  cst_i128 r;
-  r.lo = a.lo + b.lo;
-  const uint64_t c = r.lo < a.lo; /* unsigned add wrapped */
-  r.hi = a.hi + b.hi + c;
-  if (carry)
-    *carry = r.hi < a.hi || (c && r.hi == a.hi);
-  return r;
-}
-
 static cst_i128 mag_sub(cst_i128 a, cst_i128 b) {
   /* Requires a >= b. */
   cst_i128 r;

@@ -2013,7 +2013,14 @@ async function refreshForge() {
     const install = el("button", "mx-button ghost forge-x", "安装");
     install.type = "button";
     install.addEventListener("click", () => installForged(a, install));
-    acts.append(install);
+    /* Deleting is about the store, not the phone: it removes the APK the
+     * forge produced, so a spec that is no longer wanted stops taking up a
+     * directory. Uninstalling an app that is already on the device is the
+     * platform's own dialog — the app's `uninstall` action opens it. */
+    const remove = el("button", "mx-button ghost forge-x", "删除");
+    remove.type = "button";
+    remove.addEventListener("click", () => deleteForged(a, remove));
+    acts.append(install, remove);
     row.append(head, acts);
     frag.append(row);
   }
@@ -2046,6 +2053,25 @@ async function installForged(app, button) {
       if (button.textContent === "已安装" || button.textContent === "待确认")
         button.textContent = was;
     }, 4000);
+  }
+}
+
+/** Remove one forged app from the store. A pinned app is refused by the
+ *  store (its gc root means something still refers to it), and the server's
+ *  message is what the toast shows. */
+async function deleteForged(app, button) {
+  button.disabled = true;
+  const was = button.textContent;
+  button.textContent = "删除中…";
+  try {
+    await api.forgeDelete(app.sha256);
+    toast("已删除 " + (app.label || app.id));
+    await refreshForge();
+  } catch (e) {
+    button.textContent = was;
+    toast("删除失败：" + e.message);
+  } finally {
+    button.disabled = false;
   }
 }
 

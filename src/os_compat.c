@@ -236,6 +236,18 @@ int os_lstat(const char *path, os_stat_t *st) {
   return 0;
 }
 
+int os_stat(const char *path, os_stat_t *st) {
+  struct stat s;
+  memset(st, 0, sizeof(*st));
+  if (!path || stat(path, &s) != 0)
+    return -1;
+  st->is_dir = S_ISDIR(s.st_mode);
+  st->is_reg = S_ISREG(s.st_mode);
+  st->size = (long long)s.st_size;
+  st->mtime = (double)s.st_mtime;
+  return 0;
+}
+
 int os_rename_replace(const char *from, const char *to) {
   return rename(from, to) == 0 ? 0 : -1;
 }
@@ -276,13 +288,13 @@ int os_config_dir(char *out, size_t out_sz) {
 #endif
   /* Prefer hermit/; fall back to legacy cst-agent/ when hermit is absent. */
   {
-    struct stat st;
-    if (stat(neu, &st) == 0 && S_ISDIR(st.st_mode)) {
+    os_stat_t st;
+    if (os_stat(neu, &st) == 0 && st.is_dir) {
       if (snprintf(out, out_sz, "%s", neu) < 0 || strlen(neu) >= out_sz)
         return -1;
       return 0;
     }
-    if (stat(old, &st) == 0 && S_ISDIR(st.st_mode)) {
+    if (os_stat(old, &st) == 0 && st.is_dir) {
       if (snprintf(out, out_sz, "%s", old) < 0 || strlen(old) >= out_sz)
         return -1;
       return 0;

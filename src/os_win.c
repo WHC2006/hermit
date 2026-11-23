@@ -330,6 +330,27 @@ int os_lstat(const char *path, os_stat_t *st) {
   return 0;
 }
 
+/* stat(2) semantics: a symlink or junction is resolved and the target is
+ * what gets reported. A directory reparse point is still a directory. */
+int os_stat(const char *path, os_stat_t *st) {
+  memset(st, 0, sizeof(*st));
+  wchar_t *w = path ? wpath(path) : NULL;
+  if (!w)
+    return -1;
+  WIN32_FILE_ATTRIBUTE_DATA fa;
+  if (!GetFileAttributesExW(w, GetFileExInfoStandard, &fa)) {
+    free(w);
+    return -1;
+  }
+  free(w);
+  DWORD a = fa.dwFileAttributes;
+  st->is_dir = (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  st->is_reg = !st->is_dir;
+  st->size = (long long)(((ULONGLONG)fa.nFileSizeHigh << 32) | fa.nFileSizeLow);
+  st->mtime = filetime_secs(fa.ftLastWriteTime);
+  return 0;
+}
+
 int os_rename_replace(const char *from, const char *to) {
   wchar_t *wf = wpath(from), *wt = wpath(to);
   int ok = wf && wt &&

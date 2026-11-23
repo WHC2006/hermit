@@ -1,0 +1,105 @@
+{
+  "id": "lua-demo",
+  "label": "Lua 计算",
+  "versionCode": 1,
+  "state": {
+    "a": "",
+    "b": "",
+    "sum": "",
+    "note": "",
+    "items": [],
+    "total": ""
+  },
+  "screen": {
+    "type": "column",
+    "bg": "#0b0b0b",
+    "pad": 18,
+    "gap": 12,
+    "children": [
+      {
+        "type": "text",
+        "text": "Lua 计算",
+        "size": 13,
+        "color": "#6f6f6f"
+      },
+      {
+        "type": "field",
+        "bind": "a",
+        "hint": "第一个数"
+      },
+      {
+        "type": "field",
+        "bind": "b",
+        "hint": "第二个数"
+      },
+      {
+        "type": "row",
+        "gap": 10,
+        "children": [
+          {
+            "type": "button",
+            "text": "求和",
+            "weight": 1,
+            "action": {
+              "do": "lua",
+              "into": "sum",
+              "code": "local x = tonumber(state.a) or 0\nlocal y = tonumber(state.b) or 0\nreturn string.format('%g', x + y)"
+            }
+          },
+          {
+            "type": "button",
+            "text": "表",
+            "weight": 1,
+            "action": {
+              "do": "lua",
+              "code": "local rows = {}\nfor i = 1, 3 do\n  rows[i] = '第 ' .. i .. ' 行'\nend\nreturn {items = rows, total = #rows * 10}"
+            }
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "text": "和 = {sum}",
+        "size": 34,
+        "bold": true
+      },
+      {
+        "type": "text",
+        "text": "行数 = {total}",
+        "size": 18,
+        "color": "#8ab4f8"
+      },
+      {
+        "type": "list",
+        "bind": "items",
+        "item": {
+          "type": "text",
+          "text": "· {item}",
+          "size": 16
+        }
+      },
+      {
+        "type": "button",
+        "text": "坏脚本（应当报错不崩）",
+        "action": {
+          "do": "lua",
+          "into": "note",
+          "code": "error('故意失败')"
+        }
+      },
+      {
+        "type": "text",
+        "text": "{note}",
+        "size": 12,
+        "color": "#f28b82"
+      },
+      {
+        "type": "button",
+        "text": "删除这个应用",
+        "action": {
+          "do": "uninstall"
+        }
+      }
+    ]
+  }
+}

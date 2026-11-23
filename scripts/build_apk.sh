@@ -51,7 +51,8 @@ JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 OUT="$ROOT/dist"
 WORK="$ROOT/build-apk-$ABI"
 PREFIX="$ROOT/third_party/prefix-android-$ABI"
-VERSION="$("$ROOT/hermit" --version 2>/dev/null | awk '{print $2}' || echo 0.0.0)"
+VERSION="$(sed -n 's/^#define CST_VERSION_\(MAJOR\|MINOR\|PATCH\) \([0-9]*\)$/\2/p' \
+  "$ROOT/include/cst_version.h" | paste -sd.)"
 [[ -n "$VERSION" ]] || VERSION=0.0.0
 
 echo "==> engine + JNI bridge ($ABI, API $API_LEVEL)"

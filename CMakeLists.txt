@@ -322,6 +322,48 @@ if(CST_BUILD_JNI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/android/jni/hermit_
   endif()
 endif()
 
+# --- Lua, for the apps the forge produces --------------------------------
+# libforge_lua.so is a completely separate shared object: the vendored Lua
+# 5.4 sources plus the JNI bridge in app/shell/jni/forge_lua.c. It is not
+# linked into libhermit.so because only forged apps run scripts — the engine
+# itself never does — and the shell APK loads it by name.
+#
+# Nothing outside third_party/lua is used: the bridge carries its own JSON
+# reader rather than reaching for cjson, so this target has no include path
+# into the engine and cannot accidentally grow a dependency on it.
+option(CST_BUILD_FORGE_LUA "Build libforge_lua.so (Lua for forged apps)" ON)
+set(CST_LUA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua/src")
+if(CST_BUILD_FORGE_LUA AND EXISTS "${CST_LUA_DIR}/lua.h")
+  # The library set from third_party/lua/src/Makefile (BASE_O), minus the
+  # standalone interpreters. liolib and loadlib stay compiled — linit.c
+  # names them in its opening table — but forge_lua.c removes `io` and
+  # `package` from the globals, which is what actually closes the sandbox.
+  foreach(_lua_src
+      lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem lobject
+      lopcodes lparser lstate lstring ltable ltm lundump lvm lzio
+      lauxlib lbaselib lcorolib ldblib liolib lmathlib loadlib loslib
+      lstrlib ltablib lutf8lib linit)
+    list(APPEND CST_LUA_SOURCES "${CST_LUA_DIR}/${_lua_src}.c")
+  endforeach()
+  add_library(forge_lua SHARED app/shell/jni/forge_lua.c
+                               app/shell/jni/forge_lua_jni.c ${CST_LUA_SOURCES})
+  # The Lua sources are included by plain name, so the include directory has
+  # to be the source directory itself rather than its parent.
+  set_target_properties(forge_lua PROPERTIES
+    OUTPUT_NAME forge_lua
+    PREFIX "lib"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/jni"
+  )
+  # lprefix.h pulls in the target's headers; without this the NDK build finds
+  # the host's /usr/include/lua.h if one is installed.
+  target_include_directories(forge_lua PRIVATE
+    "${CST_LUA_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/shell/jni"
+  )
+  target_compile_definitions(forge_lua PRIVATE LUA_USE_POSIX _GNU_SOURCE)
+  target_link_libraries(forge_lua PRIVATE m ${CMAKE_DL_LIBS})
+endif()
+
 set(CST_WIN_CURSES "ncurses" CACHE STRING "Windows TUI backend: ncurses or pdcurses")
 set_property(CACHE CST_WIN_CURSES PROPERTY STRINGS ncurses pdcurses)
 if(CST_BUILD_TUI AND WIN32 AND CST_WIN_CURSES STREQUAL "ncurses")

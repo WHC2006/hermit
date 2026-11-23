@@ -99,7 +99,17 @@ static void test_compare(void) {
         "the running version is newer than 0.0.0");
   CHECK(cst_update_newer("99.0.0", CST_VERSION) == 1,
         "and older than 99.0.0");
-  CHECK(strcmp(CST_VERSION, "1.2.0") == 0, "this build is 1.2.0");
+  /* Not a literal "1.2.0": the assertion is that CST_VERSION is a real
+   * three-part version this parser can read, not that a release was not
+   * bumped. A literal here fails every version bump for no reason. */
+  {
+    int a = 0, b = 0, c = 0;
+    CHECK(sscanf(CST_VERSION, "%d.%d.%d", &a, &b, &c) == 3,
+          "this build has a three-part version");
+    CHECK(a == CST_VERSION_MAJOR, "major matches the header");
+    CHECK(b == CST_VERSION_MINOR, "minor matches the header");
+    CHECK(c == CST_VERSION_PATCH, "patch matches the header");
+  }
 }
 
 static void test_url(void) {

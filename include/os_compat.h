@@ -49,6 +49,8 @@ typedef struct {
 } os_stat_t;
 /* Like lstat(2): a link is reported as a link, not followed. */
 int os_lstat(const char *path, os_stat_t *st);
+/* Like stat(2): a link is followed and the target reported. */
+int os_stat(const char *path, os_stat_t *st);
 /* Replace `to` if it exists (atomic where the OS allows). */
 int os_rename_replace(const char *from, const char *to);
 

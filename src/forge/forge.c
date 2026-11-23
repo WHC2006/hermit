@@ -222,6 +222,12 @@ int cst_forge_entries_for(cst_zip_t *shell, const unsigned char *manifest,
      * leftover SF file claiming v2 would make the verifier reject the new
      * block. */
     if (strncmp(e->name, "META-INF/", 9) == 0) continue;
+    /* Directory entries (lib/, lib/arm64-v8a/) hold no bytes and exist only
+     * because the zip writer that made the shell emitted them. An APK does
+     * not need them — the package manager creates the paths it unpacks — and
+     * carrying them means carrying a zero-length payload, which reads back as
+     * a NULL buffer and would look like an allocation failure below. */
+    if (e->size == 0 && e->name[strlen(e->name) - 1] == '/') continue;
 
     owner_take(list, owned_name, &n, e->name);
 

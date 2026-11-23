@@ -26,6 +26,7 @@ import android.widget.TextView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -66,7 +67,15 @@ import java.util.Locale;
  *   {"do":"toggle","key":"done"}              flip a boolean
  *   {"do":"clear","key":"items"}              reset to [] or ""
  *   {"do":"toast","text":"saved"}
+ *   {"do":"lua","key":"out","code":"return 1+1"}
+ *   {"do":"uninstall"}                        the system's remove dialog
  * </pre>
+ *
+ * <p>{@code lua} is the escape hatch onto real code: the state is readable
+ * as the {@code state} table and the return value is written back (a table
+ * key by key, a scalar into {@code key}/{@code into}). {@code uninstall}
+ * opens the platform's own "remove this app" dialog — a forged app has no
+ * other way to delete itself, and none is silently possible.
  *
  * <p>Unknown types render nothing rather than crash: a spec is data from
  * outside this APK, and a bad node must not take the app down.
@@ -730,6 +739,64 @@ final class ForgeRenderer {
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                     } catch (Exception e) {
                         android.util.Log.w("Forge", "cannot share", e);
+                    }
+                    break;
+                }
+                case "lua": {
+                    // A real script, for the part a declarative screen
+                    // cannot express: the state goes in as the `state`
+                    // table, the return value comes back as JSON. A table
+                    // is applied key by key (the natural "compute these
+                    // fields"); anything else lands in `key`, or in `into`
+                    // when the spec names one. The engine is sandboxed and
+                    // budgeted — see app/shell/jni/forge_lua.c — and a
+                    // chunk that fails writes "error: ..." into the key
+                    // rather than taking the screen down.
+                    String code = action.optString("code", "");
+                    if (code.isEmpty()) break;
+                    String res = ForgeLua.run(state.toString(), code);
+                    String into = action.optString("into", key);
+                    if (res.startsWith("error: ")) {
+                        android.util.Log.w("Forge", "lua: " + res);
+                        if (!into.isEmpty()) state.put(into, res);
+                        changed = true;
+                        break;
+                    }
+                    Object parsed;
+                    try {
+                        parsed = new JSONTokener(res).nextValue();
+                    } catch (Exception e) {
+                        // Not even JSON: keep the text, it is all we have.
+                        parsed = res;
+                    }
+                    if (parsed instanceof JSONObject && into.isEmpty()) {
+                        JSONObject o = (JSONObject) parsed;
+                        for (Iterator<String> it = o.keys(); it.hasNext(); ) {
+                            String k = it.next();
+                            state.put(k, o.opt(k));
+                        }
+                    } else if (!into.isEmpty()) {
+                        state.put(into, parsed);
+                    } else {
+                        // No key and not a table: nowhere to put the value.
+                        // State is the only channel, so this is a spec bug.
+                        android.util.Log.w("Forge", "lua: scalar result with no key");
+                    }
+                    changed = true;
+                    break;
+                }
+                case "uninstall": {
+                    // The platform's own remove dialog. A forged app cannot
+                    // delete itself silently — the package manager has no
+                    // such API — and a silent one would be a malware
+                    // primitive; the user confirming is the whole point.
+                    Intent i = new Intent(Intent.ACTION_DELETE,
+                            Uri.parse("package:" + ctx.getPackageName()));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        ctx.startActivity(i);
+                    } catch (Exception e) {
+                        android.util.Log.w("Forge", "cannot open the uninstaller", e);
                     }
                     break;
                 }

@@ -16,13 +16,14 @@
 
 #include "cst_forge.h"
 
+#include "os_compat.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <unistd.h>
 
 /* ── fixed-size big integers ────────────────────────────────────────── */
 
@@ -1144,20 +1145,7 @@ done:
 #define KEY_FILE_BYTES                                     \
   (8 + CST_FORGE_RSA_BYTES * 3 + (CST_FORGE_RSA_BYTES / 2) * 5)
 
-static int mkdirs(const char *path) {
-  char tmp[1024];
-  size_t n = strlen(path);
-  if (n == 0 || n >= sizeof(tmp)) return -1;
-  memcpy(tmp, path, n + 1);
-  for (size_t i = 1; i < n; i++) {
-    if (tmp[i] != '/') continue;
-    tmp[i] = 0;
-    if (mkdir(tmp, 0700) != 0 && errno != EEXIST) return -1;
-    tmp[i] = '/';
-  }
-  if (mkdir(tmp, 0700) != 0 && errno != EEXIST) return -1;
-  return 0;
-}
+static int mkdirs(const char *path) { return os_mkdir_p(path, 0700); }
 
 /** The fields are fixed width, so the file is a flat 1408-byte record. */
 int cst_forge_key_load_or_create(const char *forge_root, cst_rsa_key_t *k,

@@ -17,6 +17,7 @@
 #include <time.h>
 
 #ifdef _WIN32
+#include <direct.h> /* _getcwd */
 #include <windows.h>
 #else
 #include <unistd.h>
@@ -199,7 +200,8 @@ char *cst_parliament_device_context(void) {
 #ifdef _WIN32
   DWORD n = sizeof(host);
   GetComputerNameA(host, &n);
-  _getcwd(cwd, (int)sizeof(cwd));
+  if (!_getcwd(cwd, (int)sizeof(cwd)))
+    snprintf(cwd, sizeof(cwd), ".");
   cst_buf_printf(&b, "os=windows\nhost=%s\ncwd=%s\npid=%d\n", host, cwd,
                  (int)GetCurrentProcessId());
 #else

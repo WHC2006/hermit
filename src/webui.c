@@ -2651,6 +2651,42 @@ static int h_forge_apk(cst_http_conn_t *c, void *ud) {
   return rc;
 }
 
+/* DELETE /api/forge?sha256=<hex>: drop one forged app from the store.
+ *
+ * This is the panel's "delete" and it is deliberately about the store, not
+ * the device: uninstalling the APK is the platform's job (an app's own
+ * `uninstall` action opens the system's remove dialog), while what lives
+ * here is the build artefact. A pinned output is refused — see
+ * cst_forge_store_remove. */
+static int h_forge_delete(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  const cst_http_req_t *req = cst_http_request(c);
+  char hex[128] = "";
+  cst_http_query(req, "sha256", hex, sizeof(hex));
+  if (strlen(hex) != 64)
+    return cst_http_send_err(c, 400, "需要 ?sha256=<64 hex>");
+  for (int i = 0; i < 64; i++)
+    if (!((hex[i] >= '0' && hex[i] <= '9') || (hex[i] >= 'a' && hex[i] <= 'f')))
+      return cst_http_send_err(c, 400, "sha256 必须是 64 位小写十六进制");
+  char shell[OS_PATH_MAX], root[1024];
+  wui_forge_paths(w, shell, sizeof(shell), root, sizeof(root));
+  if (!root[0]) return cst_http_send_err(c, 400, "没有配置 forge store");
+  cst_forge_store_t st;
+  char err[512] = "";
+  if (cst_forge_store_open(&st, root, err, sizeof(err)) != 0)
+    return cst_http_send_err(c, 500, err);
+  if (cst_forge_store_remove(&st, hex, err, sizeof(err)) != 0)
+    return cst_http_send_err(c, 404, err);
+  char note[256];
+  snprintf(note, sizeof(note), "删除了锻造应用 %.12s", hex);
+  wui_emit_str(w, "status", "message", note);
+  cJSON *o = cJSON_CreateObject();
+  if (!o) return cst_http_send_err(c, 500, "out of memory");
+  cJSON_AddBoolToObject(o, "ok", 1);
+  cJSON_AddStringToObject(o, "sha256", hex);
+  return wui_send_obj(c, 200, o);
+}
+
 /* POST /api/forge: the request body is the spec itself (the same JSON
  * `hermit --forge --spec` reads). Forging is CPU-bound for a second or two,
  * so it runs on the connection's own thread — the agent lock is not held
@@ -2962,6 +2998,7 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
       {"POST", "/api/compact", h_compact, 0},
       {"GET", "/api/forge", h_forge_get, 0},
       {"POST", "/api/forge", h_forge_post, 0},
+      {"DELETE", "/api/forge", h_forge_delete, 0},
       {"GET", "/api/forge/apk", h_forge_apk, 0},
       {"GET", "/api/update", h_update, 0},
       {"POST", "/api/attach", h_attach_upload, 32u * 1024u * 1024u},

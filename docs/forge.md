@@ -192,6 +192,8 @@ sh scripts/build_shell.sh                       # → dist/forge-shell-arm64-v8a
 {"do":"fetch","url":"https://…","key":"body"}
 {"do":"open","url":"https://…"}
 {"do":"share","text":"..."}
+{"do":"lua","key":"sum","code":"return tonumber(state.a) + tonumber(state.b)"}
+{"do":"uninstall"}
 ```
 
 `concat` 是给"一个键一个键敲出来"的字符串用的：计算器的数字键、搜索框的
@@ -206,6 +208,59 @@ sh scripts/build_shell.sh                       # → dist/forge-shell-arm64-v8a
 
 `action` 也可以是一个字符串，只用内建的几种。未知的 `type` 和未知的 `do`
 都**什么都不画**并且不崩溃——spec 是数据，坏节点不能带崩应用。
+
+### Lua（`lua`）
+
+声明式屏幕表达不了的算计交给真正的 Lua 5.4。状态是唯一通道：进去是
+`state` 表，出来是返回值。
+
+```json
+{"do":"lua","key":"sum","code":"return tonumber(state.a) + tonumber(state.b)"}
+{"do":"lua","into":"label","code":"return ('共 %d 条'):format(#state.items)"}
+{"do":"lua","code":"return {total = #state.items * 10, label = '合计'}"}
+```
+
+* 带 `key`（或 `into`）——返回值写进这个键；`into` 优先。
+* 不带 `key`，返回一张表——**逐键写入状态**，一个动作算多个字段。
+
+返回值的类型会被保留：`return 1+1` 存的是数字 `2`，`return '2'` 存的是字符串。
+一张表里全是 `1..n` 的正整数键就是 JSON 数组，否则是对象（数字键写成 `"1"`）。
+中文按 `\uXXXX` 转义过 JNI，emoji 走代理对。
+
+沙箱与预算是硬约束，不是约定：
+
+| 约束 | 做法 |
+|---|---|
+| 无文件 / 无网络 / 无进程 | `os`、`io`、`package`、`debug`、`dofile`、`loadfile`、`require`、`collectgarbage` 在 `luaL_openlibs` 之后被摘成 `nil` |
+| 不会卡死 UI | 每 10,000 条 VM 指令减一次预算，200 次（约 200 万条）后报错 |
+| 不跨动作留状态 | 每次调用 `luaL_newstate` / `lua_close`，一次性解释器 |
+| 出错不崩 | 语法错、运行错、超预算都变成状态里的 `"error: …"`，树继续渲染 |
+
+`string` / `math` / `table` / `utf8` / `coroutine` 都在。`load()` 保留
+（环境继承，逃不出去）。
+
+库是 `.so` 不是 dex 的一部分（Lua 是 C）：`third_party/lua/` 的源码 +
+`app/shell/jni/forge_lua.c`（引擎）+ `forge_lua_jni.c`（JNI 边），由
+CMake 的 `forge_lua` target 编成 `libforge_lua.so`，**打进外壳 APK**，所以
+每个锻造出的应用都继承它。外壳没有它能照常跑，`lua` 动作会报
+`error: this build has no Lua runtime`。
+
+测试在 `tests/test_forge_lua.c`，跑的是同一个 `forge_lua.c`（JNI 边不参与），
+`make check` 里有一条。
+
+### 卸载（`uninstall`）
+
+```json
+{"type":"button","text":"删除这个应用","action":{"do":"uninstall"}}
+```
+
+调起系统自己的"卸载 X"确认框（`Intent.ACTION_DELETE` +
+`package:<包名>`）。Android 没有静默自删的公开 API，也不应该有：用户确认
+是整个动作的重点。用户取消就什么都没发生。
+
+Web UI 的锻造面板另有一个「删除」，删的是 **store 里的构建产物**
+（`DELETE /api/forge?sha256=…`），与设备上安装的应用无关。被 gc root 钉住的
+输出会拒绝删除并说明原因。
 
 ### 计时（`tick`）
 

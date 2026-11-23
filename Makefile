@@ -84,6 +84,17 @@ RPATH_LIBS := $(patsubst -L%,-Wl$(comma)-rpath$(comma)%,$(filter -L%,$(PKG_LIBS)
 endif
 endif
 
+# The Lua runtime the forge shell ships. Built from the vendored sources the
+# same way CMakeLists.txt does it, as its own test target: the bridge is C,
+# so it is tested on the host rather than only on a device.
+LUA_DIR := third_party/lua/src
+LUA_SRC = $(addprefix $(LUA_DIR)/, \
+	lapi.c lcode.c lctype.c ldebug.c ldo.c ldump.c lfunc.c lgc.c llex.c \
+	lmem.c lobject.c lopcodes.c lparser.c lstate.c lstring.c ltable.c \
+	ltm.c lundump.c lvm.c lzio.c \
+	lauxlib.c lbaselib.c lcorolib.c ldblib.c liolib.c lmathlib.c \
+	loadlib.c loslib.c lstrlib.c ltablib.c lutf8lib.c linit.c)
+
 # Keep POSIX declarations visible for shared test helpers (notably symlink()).
 CPPFLAGS += -Iinclude -I.gen -I$(SD_DIR)/include -I$(CJSON_DIR) -I$(MONO_DIR) \
 	-D_POSIX_C_SOURCE=200809L -D_XOPEN_SOURCE_EXTENDED $(PKG_CFLAGS)
@@ -215,6 +226,7 @@ TESTS = \
 	tests/test_lowil \
 	tests/test_win_utf8 \
 	tests/test_forge \
+	tests/test_forge_lua \
 	tests/test_update \
 	tests/test_os_dir \
 	tests/test_tmpdir
@@ -331,6 +343,17 @@ tests/test_pdf_text: tests/test_pdf_text.c src/pdf_text.c include/cst_pdf.h $(TE
 
 tests/test_markdown: tests/test_markdown.c $(SD_DIR)/libsashidown.a
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_markdown.c $(LDFLAGS) -lsashidown -lm
+
+# The Lua runtime a forged app runs on: app/shell/jni/forge_lua.c plus the
+# vendored sources, exactly what libforge_lua.so packages — the JNI edge
+# (forge_lua_jni.c) is the only part left out, and it holds no logic. An
+# explicit rule because the generic one links cstcore, which this does not
+# need or want: it must stay linkable into the shell's own .so.
+tests/test_forge_lua: tests/test_forge_lua.c app/shell/jni/forge_lua.c \
+		app/shell/jni/forge_lua.h $(LUA_SRC)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -Iapp/shell/jni -I$(LUA_DIR) -DLUA_USE_POSIX \
+		-o $@ tests/test_forge_lua.c app/shell/jni/forge_lua.c $(LUA_SRC) \
+		-lm $(LINK_STATIC)
 
 # The kernel CLI behind tests/math_eval: same code path the calc tool uses.
 tools/calc_cli: tools/calc_cli.c $(CST_CORE_LIB)

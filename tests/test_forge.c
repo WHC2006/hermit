@@ -300,6 +300,15 @@ static void test_rsa(void) {
 
 /* ── the store ──────────────────────────────────────────────────────── */
 
+/** Write `n` bytes to `path` (a file, not a directory). */
+static int put_file(const char *path, const char *bytes, size_t n) {
+  FILE *f = fopen(path, "wb");
+  if (!f) return -1;
+  size_t put = fwrite(bytes, 1, n, f);
+  int bad = fclose(f) != 0;
+  return (bad || put != n) ? -1 : 0;
+}
+
 static void test_store(void) {
   char root[1100];
   snprintf(root, sizeof(root), "%s/store", g_tmp);
@@ -366,6 +375,56 @@ static void test_store(void) {
   EXPECT(ln == 9 && memcmp(live, "version-1", 9) == 0,
          "the previous good payload is the one that comes back");
   free(live);
+
+  /* Deleting an output: what the forge panel's "delete" is. out/<hex> goes,
+   * its drv record goes, and the store stops listing it. */
+  {
+    cst_forge_store_t rm;
+    EXPECT(cst_forge_store_open(&rm, root, err, sizeof(err)) == 0, "open for rm");
+    char outdir[1200];
+    EXPECT(cst_forge_store_out(&rm, hex, outdir, sizeof(outdir)) == 0,
+           "make an output directory");
+    char apk[1300];
+    snprintf(apk, sizeof(apk), "%s/app.apk", outdir);
+    EXPECT(put_file(apk, "fake-apk", 8) == 0, "write a fake apk into it");
+    /* cst_forge_list reads meta.json beside the apk, which is what the forge
+     * writes; the digest is the directory name, so a minimal record is
+     * enough to be listed. */
+    char meta[1300];
+    snprintf(meta, sizeof(meta), "%s/meta.json", outdir);
+    EXPECT(put_file(meta, "{\"id\":\"t\",\"bytes\":8}", 20) == 0, "meta.json");
+    char recipe[256];
+    snprintf(recipe, sizeof(recipe), "{\"apk\":\"%.64s\"}", hex);
+    char drv_hex[65];
+    EXPECT(cst_forge_store_drv(&rm, recipe, drv_hex, err, sizeof(err)) == 0,
+           "record a derivation");
+    cst_forge_app_t apps[8];
+    int listed = cst_forge_list(root, apps, 8);
+    EXPECT(listed == 1, "the store lists one app before the removal");
+
+    EXPECT(cst_forge_store_remove(&rm, hex, err, sizeof(err)) == 0, "remove");
+    FILE *gone = fopen(apk, "rb");
+    EXPECT(gone == NULL, "the apk is gone");
+    if (gone) fclose(gone);
+    EXPECT(cst_forge_list(root, apps, 8) == 0, "the store lists nothing after");
+    /* A second remove is "no such app", not a crash or a success. */
+    EXPECT(cst_forge_store_remove(&rm, hex, err, sizeof(err)) != 0,
+           "removing it twice is an error");
+    /* A bad digest is refused before it can name a path. */
+    EXPECT(cst_forge_store_remove(&rm, "../../etc", err, sizeof(err)) != 0,
+           "a non-hex digest is refused");
+
+    /* A pinned output is refused: the gc root says something outside the
+     * store still refers to it. */
+    EXPECT(cst_forge_store_out(&rm, hex, outdir, sizeof(outdir)) == 0,
+           "make the output directory again");
+    EXPECT(put_file(apk, "fake-apk", 8) == 0, "write the apk again");
+    EXPECT(cst_forge_store_root(&rm, "pinned", hex, err, sizeof(err)) == 0,
+           "pin it");
+    EXPECT(cst_forge_store_remove(&rm, hex, err, sizeof(err)) != 0,
+           "a pinned output is not removed");
+    EXPECT(strstr(err, "pinned") != NULL, "and the reason says so");
+  }
 }
 
 /* ── the whole build ────────────────────────────────────────────────── */
@@ -460,6 +519,17 @@ static void test_build(void) {
            "the icon sits where the manifest looks for it");
     EXPECT(cst_forge_zip_find(&z, "classes.dex") != NULL,
            "the shell's code came along");
+    /* A shell with native libraries carries directory entries (lib/,
+     * lib/<abi>/) that hold no bytes. Those used to read back as a NULL
+     * buffer and abort the whole build with "out of memory", which is every
+     * shell that ships a .so — libforge_lua.so is one. The directory entries
+     * are dropped and the library itself stays. */
+    EXPECT(cst_forge_zip_find(&z, "lib/") == NULL,
+           "empty directory entries are dropped");
+    if (cst_forge_zip_find(&z, "lib/arm64-v8a/libforge_lua.so")) {
+      const cst_zip_ent_t *so = cst_forge_zip_find(&z, "lib/arm64-v8a/libforge_lua.so");
+      EXPECT(so != NULL && so->size > 0, "the shell's .so came along");
+    }
     cst_forge_zip_close(&z);
   } else {
     EXPECT(0, "the built APK parses as a ZIP");
