@@ -36,7 +36,7 @@ Could not download busybox-w32 automatically.
 Manual steps:
   1. Visit https://frippery.org/busybox/ or busybox-w32 releases
   2. Save the 64-bit binary as agent/third_party/busybox/busybox.exe
-  3. Copy it next to cst-agent.exe on Windows releases
+  3. Copy it next to hermit.exe on Windows releases
 EOF
   exit 1
 fi
@@ -44,4 +44,4 @@ fi
 chmod +x "$OUT" || true
 file "$OUT" || true
 ls -la "$OUT"
-echo "OK: place this next to cst-agent.exe on Windows releases."
+echo "OK: place this next to hermit.exe on Windows releases."

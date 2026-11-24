@@ -1,6 +1,6 @@
 # OpenAI 兼容 API 环境变量
 
-CST-Agent 使用 **OpenAI Chat Completions** 协议（`POST {base}/chat/completions`，SSE 流式），
+Hermit 使用 **OpenAI Chat Completions** 协议（`POST {base}/chat/completions`，SSE 流式），
 可对接官方 OpenAI、DeepSeek、MiniMax，以及其它兼容网关。
 
 ## Provider 预设
@@ -130,8 +130,8 @@ provider 只跟着换 host/path，scheme 留在 http。而切换到本身就在 
 
 key 按 provider 保存在 credentials 文件（权限 0600），每行 `<provider>.api_key=...`；
 TUI 里 `/key` 更换，命令行 `--ask-key` 输入（不回显）：
-- Linux/macOS/Termux：`$XDG_CONFIG_HOME/cst-agent/credentials`（默认 `~/.config/cst-agent/`）
-- Windows：`%APPDATA%\cst-agent\credentials`
+- Linux/macOS/Termux：`$XDG_CONFIG_HOME/hermit/credentials`（默认 `~/.config/hermit/`）
+- Windows：`%APPDATA%\hermit\credentials`
 
 旧版只有一行 `api_key=` 的文件仍可读：按其中的 `api_base` 归到对应 provider（没有 `api_base` 时视为 MiniMax）。
 
@@ -140,34 +140,34 @@ TUI 里 `/key` 更换，命令行 `--ask-key` 输入（不回显）：
 ### DeepSeek
 
 ```bash
-cst-agent --provider deepseek                            # 首次会询问 key；默认 deepseek-flash
-cst-agent --provider deepseek --model deepseek-v4-pro -e high   # 推理内容显示为 Thought
+hermit --provider deepseek                            # 首次会询问 key；默认 deepseek-flash
+hermit --provider deepseek --model deepseek-v4-pro -e high   # 推理内容显示为 Thought
 ```
 
 ### Kimi
 
 ```bash
-cst-agent --provider kimi                         # 默认 kimi-k3
-cst-agent --provider kimi --model kimi-k2.6       # K2 thinking 模式
+hermit --provider kimi                         # 默认 kimi-k3
+hermit --provider kimi --model kimi-k2.6       # K2 thinking 模式
 ```
 
 ### Kimi Code
 
 ```bash
-cst-agent --provider kimi-code                   # 默认 k3
-cst-agent --provider kimi-code --model k3-256k
+hermit --provider kimi-code                   # 默认 k3
+hermit --provider kimi-code --model k3-256k
 ```
 
 ### OpenAI 官方
 
 ```bash
-cst-agent --provider openai
+hermit --provider openai
 ```
 
 ### MiniMax（默认）
 
 ```bash
-cst-agent --provider minimax
+hermit --provider minimax
 ```
 
 ### 腾讯云 TokenHub
@@ -189,7 +189,7 @@ hermit --provider tokenhub \
 export OPENAI_API_KEY='...'
 export OPENAI_BASE_URL='https://your-gateway.example/v1'
 export OPENAI_MODEL='your-model'
-./cst-agent --headless --prompt 'ping' --workspace .
+./hermit --headless --prompt 'ping' --workspace .
 ```
 
 网关不支持 `stream_options.include_usage` 时设 `CST_NO_STREAM_USAGE=1`。

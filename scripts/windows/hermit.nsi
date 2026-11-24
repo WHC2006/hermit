@@ -1,6 +1,6 @@
-; CST-Agent per-user installer (no admin rights).
-;   makensis -INPUTCHARSET UTF8 -DVERSION=0.8.5 -DSRCDIR=dist/windows-x86_64 -DOUTFILE=setup.exe cst-agent.nsi
-; Installs the same files as the zip into %LOCALAPPDATA%\Programs\cst-agent,
+; Hermit per-user installer (no admin rights).
+;   makensis -INPUTCHARSET UTF8 -DVERSION=1.2.6 -DSRCDIR=dist/windows-x86_64 -DOUTFILE=setup.exe hermit.nsi
+; Installs the same files as the zip into %LOCALAPPDATA%\Programs\hermit,
 ; adds that folder to the user PATH and registers an uninstaller under HKCU.
 Unicode true
 SetCompressor /SOLID lzma
@@ -13,11 +13,11 @@ RequestExecutionLevel user
   !error "pass -DSRCDIR=<dist/windows-x86_64>"
 !endif
 !ifndef OUTFILE
-  !define OUTFILE "cst-agent-${VERSION}-windows-x86_64-setup.exe"
+  !define OUTFILE "hermit-${VERSION}-windows-x86_64-setup.exe"
 !endif
 
 !define APP "Hermit"
-!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\hermit"
+!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hermit"
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -25,7 +25,7 @@ RequestExecutionLevel user
 
 Name "${APP} ${VERSION}"
 OutFile "${OUTFILE}"
-InstallDir "$LOCALAPPDATA\Programs\cst-agent"
+InstallDir "$LOCALAPPDATA\Programs\hermit"
 InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 BrandingText "${APP} ${VERSION}"
 
@@ -93,19 +93,19 @@ FunctionEnd
 
 Function LaunchWebUI
   SetOutPath "$PROFILE"
-  Exec '"$INSTDIR\cst-agent.exe" --web --web-open'
+  Exec '"$INSTDIR\hermit.exe" --web --web-open'
 FunctionEnd
 
 Section "Install"
   SetShellVarContext current
   SetOutPath "$INSTDIR"
-  !insertmacro MoveAside "cst-agent.exe"
+  !insertmacro MoveAside "hermit.exe"
   !insertmacro MoveAside "busybox.exe"
-  File "${SRCDIR}/cst-agent.exe"
+  File "${SRCDIR}/hermit.exe"
   File "${SRCDIR}/busybox.exe"
   File "${SRCDIR}/LICENSE.busybox"
   File "${SRCDIR}/README.md"
-  File "${SRCDIR}/cst-agent-update.cmd"
+  File "${SRCDIR}/hermit-update.cmd"
   File "${SRCDIR}/install_windows.ps1"
   File "${SRCDIR}/VERSION"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -117,17 +117,17 @@ Section "Install"
 
   ; The WebUI's workspace is the shortcut's start folder.
   SetOutPath "$PROFILE"
-  CreateShortCut "$SMPROGRAMS\${APP} WebUI.lnk" "$INSTDIR\cst-agent.exe" "--web --web-open" "$INSTDIR\cst-agent.exe" 0
+  CreateShortCut "$SMPROGRAMS\${APP} WebUI.lnk" "$INSTDIR\hermit.exe" "--web --web-open" "$INSTDIR\hermit.exe" 0
   SetOutPath "$INSTDIR"
 
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "WHC"
-  WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\cst-agent.exe"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\hermit.exe"
   WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
-  WriteRegStr HKCU "${UNINST_KEY}" "URLInfoAbout" "https://git.whcself.xyz/WHC/CST-agent"
+  WriteRegStr HKCU "${UNINST_KEY}" "URLInfoAbout" "https://git.whcself.xyz/WHC/Hermit"
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 SectionEnd
@@ -136,13 +136,13 @@ Section "Uninstall"
   SetShellVarContext current
   !insertmacro EditUserPath "remove"
   Delete "$SMPROGRAMS\${APP} WebUI.lnk"
-  Delete "$INSTDIR\cst-agent.exe"
-  Delete "$INSTDIR\cst-agent.exe.old"
+  Delete "$INSTDIR\hermit.exe"
+  Delete "$INSTDIR\hermit.exe.old"
   Delete "$INSTDIR\busybox.exe"
   Delete "$INSTDIR\busybox.exe.old"
   Delete "$INSTDIR\LICENSE.busybox"
   Delete "$INSTDIR\README.md"
-  Delete "$INSTDIR\cst-agent-update.cmd"
+  Delete "$INSTDIR\hermit-update.cmd"
   Delete "$INSTDIR\install_windows.ps1"
   Delete "$INSTDIR\VERSION"
   Delete "$INSTDIR\uninstall.exe"

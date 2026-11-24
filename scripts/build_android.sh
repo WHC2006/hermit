@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Cross-build the engine for Android: libcstcore.a (what the APK embeds) plus
-# cst-agent and tests/test_embed, which run straight from /data/local/tmp.
+# hermit (the cst-agent CMake target) and tests/test_embed, which run
+# straight from /data/local/tmp.
 # No TUI (no ncurses on Android) and no WebUI (the phone app talks to the
 # engine in-process; the stub compiles instead of the HTTP server).
 #
 #   scripts/build_android.sh [arm64-v8a|x86_64] [--push] [--run] [--run-tests]
 #
 #   --push       copy the binaries to /data/local/tmp
-#   --run        also smoke-test there: cst-agent --version, test_embed
+#   --run        also smoke-test there: hermit --version, test_embed
 #   --run-tests  build and run the whole tests/ suite on the device
 #
 # Needs ANDROID_NDK_HOME (see build_third_party_android.sh) and the deps from
@@ -65,8 +66,8 @@ echo "built in $BUILD"
 ADB="${ADB:-adb}"
 command -v "$ADB" >/dev/null || { echo "adb not found (nix-shell -p android-tools)" >&2; exit 1; }
 DEV=/data/local/tmp
-NAMES=(cst-agent test_embed)
-FILES=("$BUILD/cst-agent" "$BUILD/test_embed")
+NAMES=(hermit test_embed)
+FILES=("$BUILD/hermit" "$BUILD/test_embed")
 TESTS=()
 if [[ "$DO_TESTS" == 1 ]]; then
   mapfile -t TESTS < <(find "$BUILD" -maxdepth 1 -type f -name 'test_*' -perm -u+x | sort)
@@ -80,8 +81,8 @@ fi
 echo "pushed ${#NAMES[@]} binaries to $DEV"
 [[ "$DO_PUSH" == 1 && ( "$DO_RUN" == 1 || "$DO_TESTS" == 1 ) ]] || exit 0
 
-echo "--- $DEV/cst-agent --version"
-"$ADB" shell "$DEV/cst-agent --version"
+echo "--- $DEV/hermit --version"
+"$ADB" shell "$DEV/hermit --version"
 if [[ "$DO_TESTS" == 0 ]]; then
   echo "--- $DEV/test_embed"
   "$ADB" shell "cd $DEV && ./test_embed"

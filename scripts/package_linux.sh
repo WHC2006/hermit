@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Static musl build of cst-agent for one architecture, packed as
-# dist/cst-agent-VERSION-linux-ARCH.tar.gz (+ .sha256).
+# Static musl build of hermit for one architecture, packed as
+# dist/hermit-VERSION-linux-ARCH.tar.gz (+ .sha256).
 #   scripts/package_linux.sh x86_64|x86|aarch64
 # CST_LINUX_CHECK=1 also runs `make check` (only where the binaries can run).
 # CST_FORCE_REBUILD=1 forces a clean tree; otherwise same compiler+version
@@ -55,7 +55,6 @@ rel="dist/$name"
 rm -rf "$rel"
 mkdir -p "$rel"
 cp -f hermit "$rel/hermit"
-ln -sfr "$rel/hermit" "$rel/cst-agent" 2>/dev/null || ln -sf hermit "$rel/cst-agent"
 "${T}strip" "$rel/hermit"
 cp -f README.md "$rel/README.md"
 echo "$ver" >"$rel/VERSION"
@@ -74,8 +73,5 @@ if [[ -d res/hermit-frames ]]; then
   cp -a res/hermit-frames/. "$rel/share/hermit/frames/"
 fi
 tgz="$(cst_pack_tgz dist "$name")"
-# Compat alias package name for one release cycle
-cp -f "$tgz" "dist/cst-agent-$ver-linux-$ARCH.tar.gz"
-cst_sha256_write "dist/cst-agent-$ver-linux-$ARCH.tar.gz"
 ls -la "$rel"
 echo "$ROOT/$tgz"

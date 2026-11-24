@@ -7,7 +7,7 @@
 
 ```bash
 # 交互输入密码，或事先 export CST_REALM_PASSWORD=…
-cst-agent --realm-password-init
+hermit --realm-password-init
 ```
 
 磁盘只存 salt + 公钥，**不存私钥**。
@@ -16,9 +16,9 @@ cst-agent --realm-password-init
 
 ```bash
 export CST_INSTANCE_ID=laptop-a   # 可选；默认用本机 hostname
-cst-agent --login --realm-label "thinkpad"
+hermit --login --realm-label "thinkpad"
 # 其他机器（同 salt/公钥 + 密码）：
-cst-agent --join --instance phone-b --realm-label "pixel"
+hermit --join --instance phone-b --realm-label "pixel"
 # TUI: /realm login（夺主席）或 /realm join（不抢主席）
 ```
 
@@ -39,9 +39,9 @@ cst-agent --join --instance phone-b --realm-label "pixel"
 查看状态：
 
 ```bash
-cst-agent          # TUI: /status 或 /realm
+hermit          # TUI: /status 或 /realm
 # /realm login|join|stop
-cst-agent --service-stop
+hermit --service-stop
 ```
 
 ### 常驻服务（推荐）
@@ -50,15 +50,15 @@ cst-agent --service-stop
 
 ```bash
 # 安装脚本附带的辅助命令
-cst-agent-service install-unit
-# 在 ~/.config/cst-agent/parliament.env 写入：
+hermit-service install-unit
+# 在 ~/.config/hermit/parliament.env 写入：
 #   CST_REALM_PASSWORD=…
 #   CST_INSTANCE_ID=my-laptop
-systemctl --user enable --now cst-agent-parliament.service
-cst-agent-service status
+systemctl --user enable --now hermit-parliament.service
+hermit-service status
 ```
 
-或手动前台：`CST_REALM_PASSWORD=… cst-agent --service-fg`。
+或手动前台：`CST_REALM_PASSWORD=… hermit --service-fg`。
 
 ## 单机默认（solo）
 
@@ -90,7 +90,7 @@ cst-agent-service status
 ## 换项目（清场）
 
 ```bash
-cst-agent --new-project my-app
+hermit --new-project my-app
 ```
 
 清空共享上下文、撤销主席与登录票，并停止本机服务。Realm 密钥保留。

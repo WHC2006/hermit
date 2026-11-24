@@ -49,7 +49,7 @@ jobs:
         run: sh scripts/e2e_webui.sh
 
   # Release: static musl binaries, gcc with -Werror.
-  # dist/cst-agent-VERSION-linux-ARCH.tar.gz
+  # dist/hermit-VERSION-linux-ARCH.tar.gz
   linux:
     needs: tcc-check
     runs-on: ubuntu-latest
@@ -121,10 +121,10 @@ jobs:
           CST_GITEA: ${{ github.server_url }}
           CST_REPO: ${{ github.repository }}
           GITHUB_REF: ${{ github.ref }}
-        run: bash scripts/ci_publish.sh dist/hermit-*-linux-${{ matrix.arch }}.tar.gz dist/cst-agent-*-linux-${{ matrix.arch }}.tar.gz
+        run: bash scripts/ci_publish.sh dist/hermit-*-linux-${{ matrix.arch }}.tar.gz
 
   # Release: mingw-w64 UCRT gcc (Debian trixie) with -Werror.
-  # dist/cst-agent-VERSION-windows-x86_64.zip and -setup.exe (NSIS)
+  # dist/hermit-VERSION-windows-x86_64.zip and -setup.exe (NSIS)
   windows:
     needs: tcc-check
     runs-on: ubuntu-latest
@@ -167,9 +167,9 @@ jobs:
       - name: Verify
         run: |
           ls -lah dist/windows-x86_64/
-          file dist/windows-x86_64/cst-agent.exe dist/cst-agent-*-windows-x86_64-setup.exe
-          cat dist/cst-agent-*-windows-x86_64.zip.sha256 dist/cst-agent-*-windows-x86_64-setup.exe.sha256
-          unzip -l dist/cst-agent-*-windows-x86_64.zip
+          file dist/windows-x86_64/hermit.exe dist/hermit-*-windows-x86_64-setup.exe
+          cat dist/hermit-*-windows-x86_64.zip.sha256 dist/hermit-*-windows-x86_64-setup.exe.sha256
+          unzip -l dist/hermit-*-windows-x86_64.zip
       - name: Publish Gitea Release
         if: github.event_name == 'push'
         env:
@@ -179,5 +179,5 @@ jobs:
           CST_REPO: ${{ github.repository }}
           GITHUB_REF: ${{ github.ref }}
         run: |
-          bash scripts/ci_publish.sh dist/cst-agent-*-windows-x86_64.zip \
-            dist/cst-agent-*-windows-x86_64-setup.exe
+          bash scripts/ci_publish.sh dist/hermit-*-windows-x86_64.zip \
+            dist/hermit-*-windows-x86_64-setup.exe

@@ -209,9 +209,10 @@ Android APK：`scripts/build_apk.sh [--install] [--abi arm64-v8a|x86_64]`。
 | Android APK | 完整支持 | arm64-v8a / x86_64，内建 Web UI 与锻造功能 |
 | Termux | 完整支持 | `scripts/bootstrap_termux.sh` |
 
-发布产物：`dist/cst-agent-<ver>-linux-<arch>.tar.gz`、
-`dist/cst-agent-<ver>-windows-x86_64.zip`、`dist/hermit-<ver>-<abi>.apk`、
-`dist/Hermit-<ver>-x86_64.AppImage`。
+发布产物：`dist/hermit-<ver>-linux-<arch>.tar.gz`、
+`dist/hermit-<ver>-windows-x86_64.zip`（另有同内容的 `-setup.exe` 安装包）、
+`dist/hermit-<ver>-<abi>.apk`、`dist/Hermit-<ver>-x86_64.AppImage`。
+Linux 包另附一份 `cst-agent-*` 同名别名，供仍按旧名取包的脚本使用。
 
 ---
 

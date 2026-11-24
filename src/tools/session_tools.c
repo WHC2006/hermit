@@ -12,6 +12,7 @@
 
 #include "cJSON.h"
 #include "cst_agent.h"
+#include "cst_hermit_glyph.h"
 #include "cst_sandbox.h"
 #include "cst_tools.h"
 #include "cst_util.h"
@@ -230,7 +231,7 @@ int cst_tool_device_info(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                          cst_tool_result_t *r) {
   (void)c;
   cst_buf_t b = {0};
-  cst_buf_printf(&b, "cst-agent %s\n", CST_VERSION);
+  cst_buf_printf(&b, "%s %s\n", HERMIT_NAME, CST_VERSION);
 #if defined(__ANDROID__)
   const char *plat = "android";
 #elif defined(_WIN32)

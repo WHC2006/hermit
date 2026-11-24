@@ -4,6 +4,7 @@
 #include "tui_internal.h"
 
 #include "cst_clipboard.h"
+#include "cst_hermit_glyph.h"
 #include "cst_ext.h"
 #include "cst_forge.h"
 #include "cst_mcp.h"
@@ -1628,12 +1629,16 @@ static void cmd_web(tui_t *t, char *arg, int *quit) {
     waitpid(spawned, NULL, WNOHANG);
     spawned = 0;
   }
-  char dir[4096], exe[4096 + 16];
+  char dir[4096], exe[4096 + 16], self[4096 + 16];
   if (os_exe_dir(dir, sizeof(dir)) != 0) {
     push_system_line(t, "cannot locate this binary: run hermit --web yourself");
     return;
   }
-  snprintf(exe, sizeof(exe), "%s/cst-agent", dir);
+  /* Re-exec the image we are actually running, whatever it is called: the
+   * installed name is hermit, and a distribution may ship only that. */
+  if (os_exe_path(self, sizeof(self)) != 0)
+    snprintf(self, sizeof(self), "%s/hermit", dir);
+  snprintf(exe, sizeof(exe), "%s", self);
   const cst_agent_config_t *cfg = cst_agent_config(t->agent);
   const char *ws = (cfg && cfg->workspace_root[0]) ? cfg->workspace_root : ".";
   char logf[4096 + 32];
@@ -1644,7 +1649,7 @@ static void cmd_web(tui_t *t, char *arg, int *quit) {
    * switch...). The key goes through the environment, not argv (ps). */
   const char *argv[20];
   int na = 0;
-  argv[na++] = "cst-agent";
+  argv[na++] = HERMIT_BIN;
   argv[na++] = "--web";
   argv[na++] = "--workspace";
   argv[na++] = ws;

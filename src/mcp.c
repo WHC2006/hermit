@@ -5,6 +5,7 @@
 #define _XOPEN_SOURCE 700
 #endif
 
+#include "cst_hermit_glyph.h"
 #include "cst_mcp.h"
 #include "cst_agent.h"
 #include "cst_attach.h"
@@ -853,7 +854,7 @@ static void *starter_main(void *arg) {
   cJSON *roots = cJSON_AddObjectToObject(caps, "roots");
   cJSON_AddFalseToObject(roots, "listChanged");
   cJSON *ci = cJSON_AddObjectToObject(p, "clientInfo");
-  cJSON_AddStringToObject(ci, "name", "cst-agent");
+  cJSON_AddStringToObject(ci, "name", HERMIT_BIN);
   cJSON_AddStringToObject(ci, "version", CST_VERSION);
   cJSON *resp =
       request(s, "initialize", p, MCP_INIT_TIMEOUT_MS, err, sizeof(err));

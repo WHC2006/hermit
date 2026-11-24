@@ -1,6 +1,6 @@
 # Platform support: Linux, WSL, macOS
 
-CST-Agent targets POSIX systems: Linux (glibc and musl), WSL 2 and macOS.
+Hermit targets POSIX systems: Linux (glibc and musl), WSL 2 and macOS.
 Native Windows builds are covered separately in `README-windows.md`.
 
 ## Build
@@ -31,8 +31,8 @@ test on aarch64). macOS and WSL are checked by hand with the list below.
 
 | What | Where |
 |---|---|
-| API keys (one per provider, entered in the TUI or with `--ask-key`) | `$XDG_CONFIG_HOME/cst-agent/credentials` (default `~/.config/cst-agent/`), mode 0600 |
-| Last provider, models, effort and approval mode | `$XDG_CONFIG_HOME/cst-agent/settings.json` |
+| API keys (one per provider, entered in the TUI or with `--ask-key`) | `$XDG_CONFIG_HOME/hermit/credentials` (default `~/.config/hermit/`), mode 0600; a legacy `cst-agent/` is read while `hermit/` is absent |
+| Last provider, models, effort and approval mode | `$XDG_CONFIG_HOME/hermit/settings.json` |
 | Sessions, undo snapshots, exports | `<workspace>/.agent/` (git-ignored automatically) |
 | Saved permission rules | `<workspace>/.agent/permissions.json` |
 | Project notes injected into the prompt | `<workspace>/AGENTS.md` (or `CST.md`) |
@@ -116,7 +116,7 @@ Build and tests:
 - [ ] `make` has no warnings; `make check` passes
 - [ ] `make asan` passes (Linux; macOS: `make CFLAGS="-fsanitize=address,undefined -g" check`)
 - [ ] `cmake -B build && cmake --build build && ctest --test-dir build` passes
-- [ ] `make install PREFIX=/tmp/cst && /tmp/cst/bin/cst-agent --help`
+- [ ] `make install PREFIX=/tmp/cst && /tmp/cst/bin/hermit --help`
 
 CLI:
 
@@ -157,8 +157,8 @@ WSL specifics:
 Windows specifics (`scripts/win_test.sh` runs the tests on English and
 Chinese VMs as Administrator, a standard user and a Chinese user name):
 
-- [ ] `install_windows.ps1 -Zip dist\cst-agent-*.zip` installs, adds the user
-      PATH; `cst-agent-update -Zip ...` works while `cst-agent.exe` runs
+- [ ] `install_windows.ps1 -Zip dist\hermit-*.zip` installs, adds the user
+      PATH; `hermit-update -Zip ...` works while `hermit.exe` runs
 - [ ] conhost with a raster font: Chinese renders (font switched), and the
       old font is back after exit; Windows Terminal renders the same
 - [ ] Chinese input via IME, paste, mouse click / drag-copy / wheel

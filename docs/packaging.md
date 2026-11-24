@@ -4,7 +4,7 @@
 
 | 产物 | 命令 | 大小 | 目标 |
 |---|---|---|---|
-| `dist/Hermit-<ver>-x86_64.AppImage` | `scripts/build_appimage.sh` | 2.9 MB | Linux x86_64 桌面 |
+| `dist/Hermit-<ver>-x86_64.AppImage` | `scripts/build_appimage.sh` | 2.4 MB | Linux x86_64 桌面 |
 | `dist/hermit-<ver>-arm64-v8a.apk` | `scripts/build_apk.sh` | 1.4 MB | Android arm64-v8a |
 
 两者都是**单文件**：AppImage 自带运行时，APK 自带引擎与前端。没有安装器、

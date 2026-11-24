@@ -1064,7 +1064,7 @@ static int lw_prepare(const char *ws, cst_sandbox_plan_t *p) {
   }
   char tmp[OS_PATH_MAX];
   if (os_temp_dir(tmp, sizeof(tmp)) != 0 ||
-      snprintf(buf, sizeof(buf), "%s/cst-agent-sandbox", tmp) >=
+      snprintf(buf, sizeof(buf), "%s/hermit-sandbox", tmp) >=
           (int)sizeof(tmp))
     return -1;
   memcpy(tmp, buf, strlen(buf) + 1);

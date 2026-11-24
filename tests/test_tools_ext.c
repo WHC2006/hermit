@@ -311,7 +311,7 @@ static void test_device_info(cst_tool_ctx_t *ctx) {
   cst_tool_result_t r;
   ctl_tool_call_t c = mk("device_info", NULL);
   EXPECT(run(ctx, c, &r) == 0, "device_info answers");
-  EXPECT(r.out && strstr(r.out, "cst-agent") != NULL, "with the version");
+  EXPECT(r.out && strstr(r.out, "Hermit") != NULL, "with the version");
   EXPECT(r.out && strstr(r.out, "system: ") != NULL, "the system it runs on");
   EXPECT(r.out && strstr(r.out, g_ws) != NULL, "the workspace in use");
   cst_tool_result_free(&r);

@@ -494,6 +494,42 @@ int os_exe_dir(char *out, size_t out_sz) {
 #endif
 }
 
+/* Full path of the running executable. os_exe_dir() already asks the OS for
+ * this and throws the last component away; the re-exec in tui_cmd.c needs
+ * that component, and it must be whatever name the process was started as
+ * (hermit, or the legacy cst-agent symlink), not a compiled-in string. */
+int os_exe_path(char *out, size_t out_sz) {
+  if (!out || out_sz < 2)
+    return -1;
+#ifdef _WIN32
+  char buf[OS_PATH_MAX];
+  DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)sizeof(buf));
+  if (n == 0 || n >= sizeof(buf))
+    return -1;
+  os_path_norm_slashes(buf);
+  if (strlen(buf) + 1 > out_sz)
+    return -1;
+  memcpy(out, buf, strlen(buf) + 1);
+  return 0;
+#else
+  char buf[OS_PATH_MAX];
+#ifdef __APPLE__
+  uint32_t asz = (uint32_t)sizeof(buf);
+  ssize_t n = _NSGetExecutablePath(buf, &asz) == 0 ? (ssize_t)strlen(buf) : -1;
+#else
+  ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+#endif
+  if (n >= 0) {
+    buf[n] = 0;
+    if (strlen(buf) + 1 <= out_sz) {
+      memcpy(out, buf, strlen(buf) + 1);
+      return 0;
+    }
+  }
+  return -1;
+#endif
+}
+
 static int file_exists(const char *p) {
 #ifdef _WIN32
   DWORD a = GetFileAttributesA(p);

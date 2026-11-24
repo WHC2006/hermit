@@ -2,7 +2,7 @@
 # CI helper: Windows x86_64 release with Debian's mingw-w64 UCRT gcc.
 #   apt-get install gcc-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64 nsis   (trixie+)
 # Checks the toolchain, then runs bootstrap_windows.sh, which builds the
-# third-party libs, cst-agent.exe, the zip and the NSIS installer.
+# third-party libs, hermit.exe, the zip and the NSIS installer.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

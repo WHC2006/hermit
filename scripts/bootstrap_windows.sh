@@ -4,7 +4,7 @@
 # With Nix the toolchain comes from shell-win.nix; otherwise $MINGW_HOST-gcc
 # (default x86_64-w64-mingw32; UCRT flavour, with winpthreads), cmake, ninja,
 # git and perl must be installed. CST_WIN_CFLAGS adds C flags (CI: -Werror).
-# Output: dist/windows-x86_64/ and dist/cst-agent-VERSION-windows-x86_64.zip
+# Output: dist/windows-x86_64/ and dist/hermit-VERSION-windows-x86_64.zip
 set -euo pipefail
 
 REPO_URL="${CST_AGENT_REPO:-https://git.whcself.xyz/WHC/CST-agent.git}"

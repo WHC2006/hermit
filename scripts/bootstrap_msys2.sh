@@ -3,7 +3,7 @@
 #   scripts/bootstrap_msys2.sh [repo-dir]
 # Installs the UCRT64 toolchain with pacman, builds the same pinned static
 # deps as the Linux cross build (curl with Schannel, ncurses with the Windows
-# console patches, busybox-w32 Unicode), then a static cst-agent.exe with the
+# console patches, busybox-w32 Unicode), then a static hermit.exe with the
 # UTF-8 manifest, runs the tests and packages dist/windows-x86_64/.
 # CST_SKIP_TESTS=1 skips ctest.
 set -euo pipefail

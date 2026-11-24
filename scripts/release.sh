@@ -64,11 +64,11 @@ json() { # CODE [ARGS...]: d = the JSON on stdin, ARGS in sys.argv[1:]
 
 BODY="Hermit $ver
 
-Linux (static, musl): hermit-$ver-linux-{x86_64,x86,aarch64}.tar.gz — extract and run ./hermit (cst-agent symlink included). Legacy cst-agent-*.tar.gz aliases ship for one cycle.
+Linux (static, musl): hermit-$ver-linux-{x86_64,x86,aarch64}.tar.gz — extract and run ./hermit (cst-agent symlink included for scripts that still call it).
 
 Linux desktop: Hermit-$ver-x86_64.AppImage — chmod +x and run; no install or root.
 
-Windows x86_64: cst-agent-$ver-windows-x86_64.zip — extract, run cst-agent.exe, or use install_windows.ps1. The -setup.exe is the same tree as a per-user NSIS installer.
+Windows x86_64: hermit-$ver-windows-x86_64.zip — extract, run hermit.exe, or use install_windows.ps1. hermit-$ver-windows-x86_64-setup.exe is the same tree as a per-user NSIS installer.
 
 Android (arm64-v8a, API 24+): hermit-$ver-arm64-v8a.apk.
 

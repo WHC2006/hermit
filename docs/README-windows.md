@@ -1,36 +1,37 @@
-# CST-Agent on Windows
+# Hermit on Windows
 
-原生 Windows 版：一个静态链接的 `cst-agent.exe`（UCRT，内嵌 UTF-8 清单）加一个
+原生 Windows 版：一个静态链接的 `hermit.exe`（UCRT，内嵌 UTF-8 清单）加一个
 `busybox.exe`（busybox-w32 Unicode 版）作为 shell，不依赖其他 DLL，也不需要管理员权限。
 
 ## 安装
 
 ### 安装包
 
-从 [Release](https://git.whcself.xyz/WHC/CST-agent/releases) 下载
-`cst-agent-VERSION-windows-x86_64-setup.exe` 运行即可：按当前用户安装到
-`%LOCALAPPDATA%\Programs\cst-agent`（不需要管理员），把这个目录加进**用户** PATH，
-开始菜单里放一个“CST-Agent WebUI”（在用户目录启动 `cst-agent --web --web-open`）。
+从 [Release](https://git.whcself.xyz/WHC/Hermit/releases) 下载
+`hermit-VERSION-windows-x86_64-setup.exe` 运行即可：按当前用户安装到
+`%LOCALAPPDATA%\Programs\hermit`（不需要管理员），把这个目录加进**用户** PATH，
+开始菜单里放一个“Hermit WebUI”（在用户目录启动 `hermit --web --web-open`）。
 系统低于 Windows 10 1903 时安装包会直接拒绝。
 
-卸载：设置 → 应用 → CST-Agent，或运行安装目录里的 `uninstall.exe`；会去掉 PATH 里的这一项。
-API key 和设置在 `%APPDATA%\cst-agent`，卸载时保留。
-安装包装的文件和 zip 一样，所以之后也能用 `cst-agent-update` 升级，或者重新运行新版安装包覆盖。
+卸载：设置 → 应用 → Hermit，或运行安装目录里的 `uninstall.exe`；会去掉 PATH 里的这一项。
+API key 和设置在 `%APPDATA%\hermit`（无此目录时回退到旧的 `%APPDATA%\cst-agent`），卸载时保留。
+安装包装的文件和 zip 一样，所以之后也能用 `hermit-update` 升级，或者重新运行新版安装包覆盖。
+从旧版安装升级时，安装脚本会删掉遗留的 `cst-agent.exe` 与 `cst-agent-update.cmd`。
 
 ### PowerShell 脚本
 
 在 PowerShell 里（Windows PowerShell 5.1 或 PowerShell 7 都行）：
 
 ```powershell
-irm https://git.whcself.xyz/WHC/CST-agent/raw/branch/main/scripts/install_windows.ps1 | iex
+irm https://git.whcself.xyz/WHC/Hermit/raw/branch/main/scripts/install_windows.ps1 | iex
 ```
 
-脚本从 Gitea Release 下载 `cst-agent-VERSION-windows-x86_64.zip`，校验 `.sha256`，
-装到 `%LOCALAPPDATA%\Programs\cst-agent`，并把这个目录加进**用户** PATH。装完新开一个终端：
+脚本从 Gitea Release 下载 `hermit-VERSION-windows-x86_64.zip`，校验 `.sha256`，
+装到 `%LOCALAPPDATA%\Programs\hermit`，并把这个目录加进**用户** PATH。装完新开一个终端：
 
 ```bat
 cd C:\code\my-project
-cst-agent
+hermit
 ```
 
 首次启动会让你选 provider 并输入 API key（遮罩输入，按 provider 保存）。
@@ -38,23 +39,23 @@ cst-agent
 以后升级：
 
 ```bat
-cst-agent-update                 :: 最新版
-cst-agent-update -Version 0.6.0  :: 指定版本
+hermit-update                 :: 最新版
+hermit-update -Version 1.2.6  :: 指定版本
 ```
 
-正在运行的 `cst-agent.exe` 不会挡住升级：旧文件会先改名为 `.old`，下次升级时删掉。
+正在运行的 `hermit.exe` 不会挡住升级：旧文件会先改名为 `.old`，下次升级时删掉。
 
 安装脚本的参数（下载后用 `powershell -ExecutionPolicy Bypass -File install_windows.ps1 ...` 运行）：
 
 | 参数 | 环境变量 | 作用 |
 |---|---|---|
-| `-Version 0.6.0` | `CST_VERSION` | 指定版本，默认最新 |
-| `-Prefix D:\tools\cst` | `CST_PREFIX` | 安装目录 |
+| `-Version 1.2.6` | `HERMIT_VERSION` / `CST_VERSION` | 指定版本，默认最新 |
+| `-Prefix D:\tools\hermit` | `HERMIT_PREFIX` / `CST_PREFIX` | 安装目录 |
 | `-Zip FILE` | | 用本地 zip，不联网 |
 | `-NoPath` | | 不改用户 PATH |
-| | `CST_GITEA` / `CST_REPO` | 换 Gitea 服务器或仓库（默认 `WHC/CST-agent`） |
+| | `CST_GITEA` / `CST_REPO` | 换 Gitea 服务器或仓库（默认 `WHC/Hermit`） |
 
-不想用脚本的话，把 zip 解压到任意目录直接运行 `cst-agent.exe` 也可以。
+不想用脚本的话，把 zip 解压到任意目录直接运行 `hermit.exe` 也可以。
 
 ## 系统要求
 
@@ -67,12 +68,12 @@ cst-agent-update -Version 0.6.0  :: 指定版本
 
 ```
 windows-x86_64/
-  cst-agent.exe          # 静态链接：curl（Schannel）、ncurses 6.6、winpthreads
+  hermit.exe             # 静态链接：curl（Schannel）、ncurses 6.6、winpthreads
   busybox.exe            # busybox-w32 Unicode 版，run_shell 用它的 sh
   LICENSE.busybox
   README.md              # 本文件
   VERSION
-  cst-agent-update.cmd   # 调用旁边的 install_windows.ps1 升级本目录
+  hermit-update.cmd      # 调用旁边的 install_windows.ps1 升级本目录
   install_windows.ps1
 ```
 
@@ -80,12 +81,13 @@ windows-x86_64/
 
 | 内容 | 位置 |
 |---|---|
-| API key（每个 provider 一个） | `%APPDATA%\cst-agent\credentials`，只有当前用户可读，并带“禁止向上读”标签（沙箱内读不到） |
-| 上次的 provider、模型、推理强度、确认模式 | `%APPDATA%\cst-agent\settings.json` |
-| 沙箱打过标签的目录 | `%APPDATA%\cst-agent\sandbox-labels` |
+| API key（每个 provider 一个） | `%APPDATA%\hermit\credentials`，只有当前用户可读，并带“禁止向上读”标签（沙箱内读不到） |
+| 上次的 provider、模型、推理强度、确认模式 | `%APPDATA%\hermit\settings.json` |
+| 沙箱打过标签的目录 | `%APPDATA%\hermit\sandbox-labels` |
 | 会话、撤销快照、导出 | `<工作区>\.agent\` |
 
-设置了绝对路径的 `XDG_CONFIG_HOME` 时用 `%XDG_CONFIG_HOME%\cst-agent`。
+设置了绝对路径的 `XDG_CONFIG_HOME` 时用 `%XDG_CONFIG_HOME%\hermit`。
+旧版留在 `%APPDATA%\cst-agent` 的密钥和设置，在 `hermit` 目录尚不存在时会被继续读取。
 
 ## 编码：全部 UTF-8
 
@@ -117,9 +119,9 @@ windows-x86_64/
 
 - 子进程的令牌去掉了管理员组和特权，完整性级别为 Low（S-1-16-4096），放进 Job Object，
   超时或按 Esc 时整个进程树一起结束。
-- Low 进程只能写标为 Low 的位置。第一次在某个工作区跑沙箱命令时，CST-Agent 给工作区
+- Low 进程只能写标为 Low 的位置。第一次在某个工作区跑沙箱命令时，Hermit 给工作区
   加上可继承的 Low 标签（`S:(ML;OICI;NW;;;LW)`），并在输出里提示一次；
-  记录写进 `sandbox-labels`。沙箱的临时目录是 `%TEMP%\cst-agent-sandbox`（同样标为 Low），
+  记录写进 `sandbox-labels`。沙箱的临时目录是 `%TEMP%\hermit-sandbox`（同样标为 Low），
   子进程的 `TEMP` / `TMP` 指向这里。
 - 不会给盘符根目录、用户目录本身、`%APPDATA%`、`%LOCALAPPDATA%`、`%TEMP%` 本身，
   以及 Windows、Program Files、ProgramData 下面的目录打标签：在这些地方启动时，命令不会运行，
@@ -137,16 +139,16 @@ windows-x86_64/
 
 ## 从源码构建
 
-两种方式产物一样：`dist/windows-x86_64/` 和 `dist/cst-agent-VERSION-windows-x86_64.zip`；
-装了 `makensis`（NSIS）时还有安装包 `dist/cst-agent-VERSION-windows-x86_64-setup.exe`
-（脚本在 `scripts/windows/cst-agent.nsi`）。
+两种方式产物一样：`dist/windows-x86_64/` 和 `dist/hermit-VERSION-windows-x86_64.zip`；
+装了 `makensis`（NSIS）时还有安装包 `dist/hermit-VERSION-windows-x86_64-setup.exe`
+（脚本在 `scripts/windows/hermit.nsi`）。
 第三方依赖（curl、ncurses、busybox-w32）都按固定版本从源码编译、静态链接。
 
 ### 在 Linux 上交叉编译
 
 ```bash
-git clone https://git.whcself.xyz/WHC/CST-agent.git
-cd CST-agent
+git clone https://git.whcself.xyz/WHC/Hermit.git
+cd Hermit
 scripts/bootstrap_windows.sh
 ```
 
@@ -159,7 +161,7 @@ sudo apt install gcc-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64 nsis cmake ninja
 MINGW_HOST=x86_64-w64-mingw32ucrt scripts/bootstrap_windows.sh
 ```
 
-`CST_WIN_CFLAGS` 给 `cst-agent.exe` 追加编译选项（CI 用 `-Wall -Wextra -Werror`）。
+`CST_WIN_CFLAGS` 给 `hermit.exe` 追加编译选项（CI 用 `-Wall -Wextra -Werror`）。
 
 ### 在 Windows 上用 MSYS2 原生编译
 
@@ -168,12 +170,12 @@ MINGW64 链接 msvcrt，UTF-8 清单不起作用）：
 
 ```bash
 pacman -S --needed git
-git clone https://git.whcself.xyz/WHC/CST-agent.git
-cd CST-agent
+git clone https://git.whcself.xyz/WHC/Hermit.git
+cd Hermit
 scripts/bootstrap_msys2.sh
 ```
 
-脚本会用 pacman 装 UCRT64 的 gcc / cmake / ninja，编译依赖和 `cst-agent.exe`，跑 ctest
+脚本会用 pacman 装 UCRT64 的 gcc / cmake / ninja，编译依赖和 `hermit.exe`，跑 ctest
 （`CST_SKIP_TESTS=1` 跳过），再打包。
 
 ### 测试
@@ -191,7 +193,7 @@ Gitea Release `vVERSION`（版本来自 `include/cst_version.h`；同名资源�
 
 ```bash
 scripts/bootstrap_windows.sh
-GITEA_TOKEN=... scripts/release.sh dist/cst-agent-*-windows-x86_64.zip dist/cst-agent-*-windows-x86_64-setup.exe
+GITEA_TOKEN=... scripts/release.sh dist/hermit-*-windows-x86_64.zip dist/hermit-*-windows-x86_64-setup.exe
 ```
 
 创建（或复用）`vVERSION` Release，上传给出的文件和旁边的 `.sha256`。token 只从环境变量读取，经 stdin

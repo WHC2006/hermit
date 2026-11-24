@@ -69,6 +69,11 @@ int os_mkstemp(char *out, size_t out_sz, const char *prefix);
  * Call os_set_prog_path(argv[0]) early on Unix/Termux as fallback. */
 void os_set_prog_path(const char *argv0);
 int os_exe_dir(char *out, size_t out_sz);
+/* Full path of the running executable, as the OS reports it. The name comes
+ * from the process image, not from a compiled-in guess, so the same code
+ * re-execs itself correctly under any of the installed names (hermit).
+ * Returns -1 when the OS will not say; callers then fall back to a name. */
+int os_exe_path(char *out, size_t out_sz);
 
 /* Resolve shell interpreter path into out.
  * Order: CST_SHELL → <exe_dir>/busybox[.exe] → /bin/sh (Unix). */

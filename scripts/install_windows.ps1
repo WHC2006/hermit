@@ -1,18 +1,19 @@
-# Install or update CST-Agent on Windows from a Gitea release.
+# Install or update Hermit on Windows from a Gitea release.
 #
-#   irm https://git.whcself.xyz/WHC/CST-agent/raw/branch/main/scripts/install_windows.ps1 | iex
-#   powershell -ExecutionPolicy Bypass -File install_windows.ps1 [-Version 0.6.0] [-Prefix DIR] [-Zip FILE] [-NoPath]
+#   irm https://git.whcself.xyz/WHC/Hermit/raw/branch/main/scripts/install_windows.ps1 | iex
+#   powershell -ExecutionPolicy Bypass -File install_windows.ps1 [-Version 1.2.6] [-Prefix DIR] [-Zip FILE] [-NoPath]
 #
-# Installs into %LOCALAPPDATA%\Programs\cst-agent (no admin rights needed),
-# adds it to the user PATH and leaves cst-agent-update.cmd beside the exe,
+# Installs into %LOCALAPPDATA%\Programs\hermit (no admin rights needed),
+# adds it to the user PATH and leaves hermit-update.cmd beside the exe,
 # which reruns this script for that folder. Environment overrides:
-# CST_VERSION, CST_PREFIX, CST_GITEA (server URL), CST_REPO (owner/name).
+# HERMIT_VERSION / CST_VERSION, HERMIT_PREFIX / CST_PREFIX, CST_GITEA
+# (server URL), CST_REPO (owner/name).
 # Needs Windows 10 1903+ / Server 2022+ (UTF-8 process code page).
 # Keep this file ASCII: Windows PowerShell 5.1 reads BOM-less scripts in the
 # ANSI code page.
 param(
-  [string]$Version = $env:CST_VERSION,
-  [string]$Prefix = $env:CST_PREFIX,
+  [string]$Version = $(if ($env:HERMIT_VERSION) { $env:HERMIT_VERSION } else { $env:CST_VERSION }),
+  [string]$Prefix = $(if ($env:HERMIT_PREFIX) { $env:HERMIT_PREFIX } else { $env:CST_PREFIX }),
   [string]$Zip = "",
   [switch]$NoPath
 )
@@ -21,16 +22,16 @@ $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Server = if ($env:CST_GITEA) { $env:CST_GITEA.TrimEnd("/") } else { "https://git.whcself.xyz" }
-$Repo = if ($env:CST_REPO) { $env:CST_REPO } else { "WHC/CST-agent" }
-if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA "Programs\cst-agent" }
+$Repo = if ($env:CST_REPO) { $env:CST_REPO } else { "WHC/Hermit" }
+if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA "Programs\hermit" }
 $Prefix = [IO.Path]::GetFullPath($Prefix)
 
 $build = [Environment]::OSVersion.Version.Build
 if ($build -lt 18362) {
-  throw "CST-Agent needs Windows 10 1903 (build 18362) or newer; this is build $build."
+  throw "Hermit needs Windows 10 1903 (build 18362) or newer; this is build $build."
 }
 
-$work = Join-Path ([IO.Path]::GetTempPath()) ("cst-agent-install-" + [Guid]::NewGuid().ToString("N"))
+$work = Join-Path ([IO.Path]::GetTempPath()) ("hermit-install-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force $work | Out-Null
 try {
   if (-not $Zip) {
@@ -42,7 +43,12 @@ try {
     } catch {
       throw "no release found at $url ($($_.Exception.Message))"
     }
-    $asset = $rel.assets | Where-Object { $_.name -like "*-windows-x86_64.zip" } | Select-Object -First 1
+    # hermit-*.zip is what this release ships; cst-agent-*.zip is the
+    # one-cycle legacy name, still needed for older tags.
+    $asset = $rel.assets | Where-Object { $_.name -like "hermit-*-windows-x86_64.zip" } | Select-Object -First 1
+    if (-not $asset) {
+      $asset = $rel.assets | Where-Object { $_.name -like "cst-agent-*-windows-x86_64.zip" } | Select-Object -First 1
+    }
     if (-not $asset) { throw "release $($rel.tag_name) has no *-windows-x86_64.zip" }
     $Zip = Join-Path $work $asset.name
     Write-Host "==> download $($asset.name) ($($rel.tag_name))"
@@ -60,11 +66,11 @@ try {
 
   Expand-Archive -Path $Zip -DestinationPath $work -Force
   $src = Join-Path $work "windows-x86_64"
-  if (-not (Test-Path (Join-Path $src "cst-agent.exe"))) { throw "$Zip has no windows-x86_64\cst-agent.exe" }
+  if (-not (Test-Path (Join-Path $src "hermit.exe"))) { throw "$Zip has no windows-x86_64\hermit.exe" }
 
   New-Item -ItemType Directory -Force $Prefix | Out-Null
   # A running exe cannot be overwritten but can be renamed out of the way.
-  foreach ($name in @("cst-agent.exe", "busybox.exe")) {
+  foreach ($name in @("hermit.exe", "busybox.exe")) {
     $dst = Join-Path $Prefix $name
     $old = "$dst.old"
     if (Test-Path $old) { Remove-Item -Force $old -ErrorAction SilentlyContinue }
@@ -74,11 +80,18 @@ try {
   }
   Copy-Item -Force -Recurse (Join-Path $src "*") $Prefix
 
-  $update = Join-Path $Prefix "cst-agent-update.cmd"
+  # The legacy cst-agent.exe / cst-agent-update.cmd from an older install
+  # would otherwise stay on PATH pointing at a stale binary.
+  foreach ($stale in @("cst-agent.exe", "cst-agent.exe.old", "cst-agent-update.cmd")) {
+    $p = Join-Path $Prefix $stale
+    if (Test-Path $p) { Remove-Item -Force $p -ErrorAction SilentlyContinue }
+  }
+
+  $update = Join-Path $Prefix "hermit-update.cmd"
   if (-not (Test-Path $update)) {
     Set-Content -Encoding Ascii -Path $update -Value @(
       "@echo off",
-      "rem Update CST-Agent in this folder from the latest release.",
+      "rem Update Hermit in this folder from the latest release.",
       "powershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0install_windows.ps1`" -Prefix `"%~dp0.`" %*"
     )
   }
@@ -98,9 +111,9 @@ try {
     }
   }
 
-  $ver = (& (Join-Path $Prefix "cst-agent.exe") --version) 2>&1 | Select-Object -First 1
+  $ver = (& (Join-Path $Prefix "hermit.exe") --version) 2>&1 | Select-Object -First 1
   Write-Host "==> installed $ver in $Prefix"
-  Write-Host "Run 'cst-agent' inside a project folder; update later with 'cst-agent-update'."
+  Write-Host "Run 'hermit' inside a project folder; update later with 'hermit-update'."
 } finally {
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }

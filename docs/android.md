@@ -19,7 +19,7 @@ Two scripts cover the engine side:
 | script | what it does |
 | --- | --- |
 | `scripts/build_third_party_android.sh ABI [all\|mbedtls\|curl]` | static mbedTLS + libcurl into `third_party/prefix-android-ABI` |
-| `scripts/build_android.sh [ABI] [--push] [--run] [--run-tests]` | `libcstcore.a`, `cst-agent`, the test binaries; optional push and on-device run |
+| `scripts/build_android.sh [ABI] [--push] [--run] [--run-tests]` | `libcstcore.a`, `hermit`, the test binaries; optional push and on-device run |
 | `scripts/build_apk.sh [--debug] [--install] [--abi ABI]` | the installable APK (engine + WebView shell) |
 
 ## Toolchain
@@ -42,7 +42,7 @@ nix-shell -p cmake ninja curl android-tools --run '
   JOBS=16 ./scripts/build_android.sh arm64-v8a --push --run'
 ```
 
-`--run` finishes with the two smoke checks on the device (`cst-agent
+`--run` finishes with the two smoke checks on the device (`hermit
 --version` and `tests/test_embed`, the in-process embedding contract);
 `--run-tests` builds the whole `tests/` suite, pushes it and runs every binary
 on the phone, printing a pass/fail line per test.
@@ -76,7 +76,7 @@ on the phone, printing a pass/fail line per test.
 
 ## Status
 
-* arm64-v8a, Android 16 (NX789J): `cst-agent` runs, `tests/test_embed` passes.
+* arm64-v8a, Android 16 (NX789J): `hermit` runs, `tests/test_embed` passes.
 * The whole suite runs on the device (`scripts/build_android.sh arm64-v8a
   --run-tests`): 36/36 after the diff test learned to tell toybox's `diff` from
   GNU diffutils.

@@ -6,7 +6,7 @@ agent 契约与 `--tools minimal` 基线，不能当用户插件卸掉。
 
 所有扩展只在默认工具档（`--tools default`）下加载；`--tools minimal` 时
 `cst_extensions_load` 直接跳过。下文的“配置目录”优先 `~/.config/hermit/`，
-若无则回退 `~/.config/cst-agent/`（`$XDG_CONFIG_HOME/…`；Windows 为 `%APPDATA%\…`）。
+若无则回退旧的 `~/.config/cst-agent/`（`$XDG_CONFIG_HOME/…`；Windows 为 `%APPDATA%\…`）。
 
 | 放在哪 | 什么 | 何时加载 |
 |---|---|---|
@@ -52,7 +52,7 @@ description: Fill PDF forms with the bundled script; use when the user asks to f
 ## 插件（plugin.json）
 
 ```
-~/.config/cst-agent/plugins/jira/
+~/.config/hermit/plugins/jira/
 ├── plugin.json
 ├── issue.py
 └── skills/            # 可选：插件自带的 skills

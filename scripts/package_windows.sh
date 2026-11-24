@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assemble dist/windows-x86_64/ and dist/cst-agent-VERSION-windows-x86_64.zip
+# Assemble dist/windows-x86_64/ and dist/hermit-VERSION-windows-x86_64.zip
 # from the cross build (build-win-tui, else build-win; CST_WIN_BUILD=DIR
 # picks another, e.g. build-msys2) and busybox-w32.
 set -euo pipefail
@@ -27,15 +27,15 @@ command -v "$strip" >/dev/null || strip=strip # MSYS2: unprefixed
 
 rm -rf "$REL"
 mkdir -p "$REL"
-cp -f "$EXE" "$REL/cst-agent.exe"
-"$strip" "$REL/cst-agent.exe"
+cp -f "$EXE" "$REL/hermit.exe"
+"$strip" "$REL/hermit.exe"
 cp -f "$BB" "$REL/busybox.exe"
 cp -f "$ROOT/third_party/busybox/LICENSE.busybox" "$REL/"
 cp -f "$ROOT/docs/README-windows.md" "$REL/README.md"
-cp -f "$ROOT/scripts/windows/cst-agent-update.cmd" "$ROOT/scripts/install_windows.ps1" "$REL/"
+cp -f "$ROOT/scripts/windows/hermit-update.cmd" "$ROOT/scripts/install_windows.ps1" "$REL/"
 echo "$ver" >"$REL/VERSION"
 
-zip="$ROOT/dist/cst-agent-$ver-windows-x86_64.zip"
+zip="$ROOT/dist/hermit-$ver-windows-x86_64.zip"
 rm -f "$zip"
 (cd "$ROOT/dist" && zip -qr "$zip" windows-x86_64)
 cst_sha256_write "$zip"
@@ -43,11 +43,11 @@ ls -la "$REL"
 echo "$zip"
 
 # NSIS installer from the same folder (CST_REQUIRE_NSIS=1: fail without makensis).
-setup="$ROOT/dist/cst-agent-$ver-windows-x86_64-setup.exe"
+setup="$ROOT/dist/hermit-$ver-windows-x86_64-setup.exe"
 if command -v makensis >/dev/null; then
   rm -f "$setup"
   makensis -V2 -WX -INPUTCHARSET UTF8 -DVERSION="$ver" -DSRCDIR="$REL" \
-    -DOUTFILE="$setup" "$ROOT/scripts/windows/cst-agent.nsi"
+    -DOUTFILE="$setup" "$ROOT/scripts/windows/hermit.nsi"
   cst_sha256_write "$setup"
   echo "$setup"
 elif [[ "${CST_REQUIRE_NSIS:-0}" == 1 ]]; then
