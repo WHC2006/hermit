@@ -67,6 +67,27 @@ int cst_llm_effort_needs_downgrade(long http, const char *api_base,
   return !cst_llm_tokenhub_effort_low();
 }
 
+/* Gemini's thinking levels are per model: the newest take xhigh, the rest
+ * stop at high and refuse the request with
+ *   400 "Thinking level XHIGH is not supported for this model.
+ *        Please retry with other thinking level."
+ * Retrying at high keeps the deepest level this model does accept; dropping
+ * the field entirely would fall back to whatever the model thinks by
+ * default, which is not what an explicit xhigh asked for. */
+int cst_llm_effort_needs_clamp_high(long http, const char *error,
+                                    const char *effort) {
+  if (http != 400 || !error || !error[0])
+    return 0;
+  if (!effort || strcmp(effort, "xhigh") != 0)
+    return 0;
+  char low[600];
+  size_t i = 0;
+  for (; error[i] && i + 1 < sizeof(low); i++)
+    low[i] = (char)tolower((unsigned char)error[i]);
+  low[i] = 0;
+  return strstr(low, "thinking level") && strstr(low, "not supported");
+}
+
 /* The 400 OpenAI sends when a reasoning model is asked for function tools on
  * /chat/completions with an effort level:
  *   "Function tools with reasoning_effort are not supported for gpt-6-luna in
@@ -2098,8 +2119,9 @@ static void model_meta(const cJSON *it, cst_model_meta_t *m) {
   }
 }
 
-/* Skip vectors / speech / rerankers: the agent picker is for chat models.
- * TokenHub and similar gateways mix them into GET /models. */
+/* Skip vectors / speech / rerankers / image generators: the agent picker is
+ * for chat models. TokenHub and similar gateways mix them into GET /models,
+ * and Gemini's own list is half TTS, transcription, music and image. */
 static int model_id_is_chat(const char *id) {
   char low[160];
   size_t i = 0;
@@ -2111,7 +2133,9 @@ static int model_id_is_chat(const char *id) {
   if (strstr(low, "embed") || strstr(low, "tts") || strstr(low, "asr") ||
       strstr(low, "whisper") || strstr(low, "rerank") ||
       strstr(low, "speech-to") || strstr(low, "text-to-speech") ||
-      strstr(low, "tenlai"))
+      strstr(low, "tenlai") || strstr(low, "transcribe") ||
+      strstr(low, "lyria") || strstr(low, "-image") ||
+      strstr(low, "nano-banana") || strstr(low, "computer-use"))
     return 0;
   return 1;
 }
@@ -2129,6 +2153,11 @@ static int add_model(cst_model_meta_t *out, int n, int max_out,
                      const char *id, const cJSON *it) {
   if (!id || !id[0] || n >= max_out || strlen(id) >= sizeof(out->id))
     return n;
+  /* Gemini lists "models/gemini-3.6-flash"; the chat endpoint takes either
+   * spelling, but the picker, settings.json and the registry rules all read
+   * better without the prefix. Drop it once, here. */
+  if (strncmp(id, "models/", 7) == 0 && id[7])
+    id += 7;
   if (!model_id_is_chat(id))
     return n;
   if (cJSON_IsObject(it) && !model_status_active(it))

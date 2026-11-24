@@ -70,6 +70,29 @@ static void test_builtin(void) {
   cst_model_info(NULL, "gpt-4.1", &mi);
   cst_model_info_label(&mi, tag, sizeof(tag));
   EXPECT(strcmp(tag, "1M · vision") == 0, "label");
+
+  /* Gemini preset: OpenAI-compatible endpoint, reasoning per model. */
+  const cst_provider_t *gm = cst_provider_find("gemini");
+  EXPECT(gm && strcmp(gm->api_base,
+                      "https://generativelanguage.googleapis.com/v1beta/"
+                      "openai") == 0 &&
+             strcmp(gm->key_env, "GEMINI_API_KEY") == 0 &&
+             strcmp(gm->model, "gemini-3.6-flash") == 0,
+         "gemini preset");
+  /* the names people type resolve to it */
+  EXPECT(cst_provider_find("google") == gm, "google alias");
+  EXPECT(cst_provider_find("google-ai") == gm, "google-ai alias");
+  EXPECT(cst_provider_find("generativelanguage") == gm, "host alias");
+  EXPECT(cst_provider_find("nonesuch") == NULL, "unknown stays unknown");
+  cst_model_info("gemini", "gemini-3.6-flash", &mi);
+  EXPECT(mi.context == 1048576 && mi.vision == 1 && mi.reasoning,
+         "gemini chat model");
+  /* an image generator is not a chat model: smaller window, no effort knob */
+  cst_model_info("gemini", "gemini-3.1-flash-image-preview", &mi);
+  EXPECT(mi.context == 65536 && !mi.reasoning, "gemini image model");
+  char gem_tag[48];
+  cst_model_info_label(&mi, gem_tag, sizeof(gem_tag));
+  EXPECT(strcmp(gem_tag, "66K · vision") == 0, "image model label");
 }
 
 static const char *USER_JSON =

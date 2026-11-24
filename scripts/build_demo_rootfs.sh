@@ -305,6 +305,7 @@ configure() {
         kimi)         API_BASE=http://api.moonshot.ai/v1 ; MODEL=kimi-k3 ;;
         kimi-code)    API_BASE=http://api.kimi.ai/coding/v1 ; MODEL=k3 ;;
         openai)       API_BASE=http://api.openai.com/v1 ; MODEL=gpt-4.1-mini ;;
+        gemini)       API_BASE=http://generativelanguage.googleapis.com/v1beta/openai ; MODEL=gemini-3.6-flash ;;
         teamorouter)  API_BASE=http://api.teamorouter.com/v1 ; MODEL= ;;
         tokenhub)     API_BASE=http://tokenhub.tencentmaas.com/v1 ; MODEL=hy3 ;;
         *)            API_BASE=http://api.deepseek.com/v1 ; MODEL=deepseek-flash ;;
@@ -319,6 +320,7 @@ configure() {
         deepseek)     KEY_ENV=HERMIT_DEEPSEEK_API_KEY ;;
         kimi|kimi-code) KEY_ENV=HERMIT_MOONSHOT_API_KEY ;;
         openai)       KEY_ENV=HERMIT_OPENAI_API_KEY ;;
+        gemini)       KEY_ENV=HERMIT_GEMINI_API_KEY ;;
         teamorouter)  KEY_ENV=HERMIT_TEAMOROUTER_API_KEY ;;
         tokenhub)     KEY_ENV=HERMIT_TOKENHUB_API_KEY ;;
         *)            KEY_ENV=HERMIT_DEEPSEEK_API_KEY ;;

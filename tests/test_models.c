@@ -151,7 +151,16 @@ int main(void) {
       "{\"id\":\"gone\",\"status\":\"offline\"},"
       "{\"id\":\"text-embedding-v1\",\"status\":\"online\"},"
       "{\"id\":\"deepseek-v4-pro\",\"status\":\"pre-offline\"}]}");
-  g_nresp = 7;
+  /* Gemini-style: "models/" prefix + half the list is not a chat model */
+  g_responses[7] = RESP(
+      "200 OK",
+      "{\"object\":\"list\",\"data\":["
+      "{\"id\":\"models/gemini-3.6-flash\"},"
+      "{\"id\":\"models/gemini-3.8-flash-tts\"},"
+      "{\"id\":\"models/gemini-3.1-flash-image-preview\"},"
+      "{\"id\":\"models/lyria-3-clip-preview\"},"
+      "{\"id\":\"models/gemini-flash-lite-latest\"}]}");
+  g_nresp = 8;
   int port = start_server();
   pthread_t th;
   CHECK(pthread_create(&th, NULL, serve, NULL) == 0);
@@ -197,6 +206,13 @@ int main(void) {
   CHECK(n == 2);
   CHECK(strcmp(ids[0], "hy3") == 0);
   CHECK(strcmp(ids[1], "deepseek-v4-pro") == 0);
+
+  /* Gemini: the "models/" prefix is dropped and TTS / image / music are
+   * skipped, so the picker shows ids the chat endpoint actually answers. */
+  n = cst_llm_list_models(base, "sk-test", ids, 8, err, sizeof(err));
+  CHECK(n == 2);
+  CHECK(strcmp(ids[0], "gemini-3.6-flash") == 0);
+  CHECK(strcmp(ids[1], "gemini-flash-lite-latest") == 0);
 
   pthread_join(th, NULL);
   test_sock_close(g_listen);

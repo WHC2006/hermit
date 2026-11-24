@@ -90,6 +90,24 @@ static void test_creds(void) {
   CHECK(cst_creds_resolve("minimax", key, sizeof(key), &from) == 0);
   CHECK(strcmp(key, "sk-env") == 0 && strcmp(from, "MINIMAX_API_KEY") == 0);
   unsetenv("MINIMAX_API_KEY");
+
+  /* Gemini: GEMINI_API_KEY is the documented variable, GOOGLE_API_KEY the
+   * one a Google Cloud shell already exports. Both reach the same provider,
+   * and the documented one wins when both are set. */
+  setenv("GOOGLE_API_KEY", "sk-google", 1);
+  unsetenv("GEMINI_API_KEY");
+  CHECK(cst_creds_resolve("gemini", key, sizeof(key), &from) == 0);
+  CHECK(strcmp(key, "sk-google") == 0 && strcmp(from, "GOOGLE_API_KEY") == 0);
+  /* the alias follows the canonical provider name, not the typed one */
+  CHECK(cst_creds_resolve("google", key, sizeof(key), NULL) == 0);
+  CHECK(strcmp(key, "sk-google") == 0);
+  setenv("GEMINI_API_KEY", "sk-gemini", 1);
+  CHECK(cst_creds_resolve("gemini", key, sizeof(key), &from) == 0);
+  CHECK(strcmp(key, "sk-gemini") == 0 && strcmp(from, "GEMINI_API_KEY") == 0);
+  /* other providers are not affected by the Google variable */
+  CHECK(cst_creds_resolve("deepseek", key, sizeof(key), NULL) != 0);
+  unsetenv("GOOGLE_API_KEY");
+  unsetenv("GEMINI_API_KEY");
 }
 
 static void test_settings(void) {
@@ -190,6 +208,34 @@ static void test_effort(void) {
   CHECK(cst_llm_needs_responses(400, "http 400: model not found") == 0);
   CHECK(cst_llm_needs_responses(429, "use /v1/responses") == 0);
   CHECK(cst_llm_needs_responses(400, NULL) == 0);
+
+  /* Gemini's levels: none/low/medium/high on every chat model, xhigh on the
+   * newest, and no "max" anywhere (the endpoint answers 400 "Invalid
+   * reasoning_effort: max"), so max is clamped to high on the wire. */
+  CHECK(strcmp(cst_effort_wire("gemini", "gemini-3.6-flash", "max"), "high") ==
+        0);
+  CHECK(strcmp(cst_effort_wire("gemini", "gemini-3.6-flash", "high"), "high") ==
+        0);
+  CHECK(strcmp(cst_effort_wire("gemini", "gemini-3.6-flash", "xhigh"),
+               "xhigh") == 0);
+  CHECK(strcmp(cst_effort_wire("gemini", "gemini-3.6-flash", "none"),
+               "none") == 0);
+  /* the models that stop at high refuse xhigh with this 400 */
+  CHECK(cst_llm_effort_needs_clamp_high(
+            400, "Thinking level XHIGH is not supported for this model. "
+                 "Please retry with other thinking level.",
+            "xhigh") == 1);
+  /* only xhigh: any lower level is not the case this handles */
+  CHECK(cst_llm_effort_needs_clamp_high(
+            400, "Thinking level XHIGH is not supported for this model.",
+            "high") == 0);
+  /* another 400 on the same model keeps its own path */
+  CHECK(cst_llm_effort_needs_clamp_high(400, "model not found", "xhigh") == 0);
+  CHECK(cst_llm_effort_needs_clamp_high(429,
+                                        "Thinking level XHIGH is not "
+                                        "supported for this model.",
+                                        "xhigh") == 0);
+  CHECK(cst_llm_effort_needs_clamp_high(400, NULL, "xhigh") == 0);
 }
 
 static void test_mode(void) {

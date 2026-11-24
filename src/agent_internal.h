@@ -85,6 +85,11 @@ struct cst_agent {
    * is forgotten when the session switches to another one. */
   int api_style_off;
   char api_style_model[128];
+  /* This model refused "xhigh" as a thinking level (Gemini: "Thinking level
+   * XHIGH is not supported for this model"). Learned per model, so switching
+   * to a newer one tries the level the user asked for again. */
+  int effort_high_only;
+  char effort_high_model[128];
   /* Completion cap this turn actually sends. Starts at cfg.max_tokens, or at
    * CST_DEFAULT_MAX_TOKENS when the gateway cannot answer without one; grows
    * while the provider proves it was the cap, not the model, that stopped the

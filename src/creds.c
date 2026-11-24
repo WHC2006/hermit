@@ -139,6 +139,15 @@ int cst_creds_save(const char *provider, const char *key) {
   return 0;
 }
 
+/* A provider is sometimes known by a second, older key variable. Gemini keys
+ * are handed out by AI Studio as GEMINI_API_KEY, but GOOGLE_API_KEY is what a
+ * Google Cloud shell already exports, so accept it as the same secret. */
+static const char *key_env_alias(const char *provider) {
+  if (provider && strcmp(provider, "gemini") == 0)
+    return "GOOGLE_API_KEY";
+  return NULL;
+}
+
 int cst_creds_resolve(const char *provider, char *out, size_t out_sz,
                       const char **from) {
   if (from)
@@ -164,6 +173,16 @@ int cst_creds_resolve(const char *provider, char *out, size_t out_sz,
       snprintf(out, out_sz, "%s", env);
       if (from)
         *from = p->key_env;
+      return 0;
+    }
+  }
+  {
+    const char *alias = key_env_alias(p ? p->name : provider);
+    const char *env = alias ? getenv(alias) : NULL;
+    if (env && env[0]) {
+      snprintf(out, out_sz, "%s", env);
+      if (from)
+        *from = alias;
       return 0;
     }
   }

@@ -178,6 +178,10 @@ static int compact_blob(cst_agent_t *a, cst_buf_t *acc, char *lerr,
   req.model = a->cfg.model;
   req.reasoning_effort =
       cst_effort_wire(a->cfg.provider, a->cfg.model, a->cfg.effort);
+  if (a->effort_high_only && req.reasoning_effort &&
+      strcmp(req.reasoning_effort, "xhigh") == 0 &&
+      strcmp(a->effort_high_model, a->cfg.model) == 0)
+    req.reasoning_effort = "high";
   {
     cst_model_caps_t caps;
     cst_model_caps(a->cfg.provider, a->cfg.api_base, a->cfg.model, &caps);

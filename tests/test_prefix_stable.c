@@ -269,6 +269,68 @@ static void test_vision(const char *root) {
     cJSON_Delete(r[i]);
 }
 
+/* Gemini refuses "xhigh" on the models that stop at high with a 400 naming
+ * the level. The agent must retry once at high and then stop asking for
+ * xhigh on that model: the second turn may not spend another 400. */
+static void test_effort_clamp(const char *root) {
+  char dir[1100], sse[1200], rec[1200];
+  snprintf(dir, sizeof(dir), "%s/effort", root);
+  snprintf(sse, sizeof(sse), "%s/sse", dir);
+  snprintf(rec, sizeof(rec), "%s/rec", dir);
+  os_mkdir_p(sse, 0755);
+  write_file(sse, "0000.sse",
+             "{\"error\":{\"code\":400,\"message\":\"Thinking level XHIGH is "
+             "not supported for this model. Please retry with other thinking "
+             "level.\",\"status\":\"INVALID_ARGUMENT\"}}");
+  write_file(sse, "0000.status", "400\n");
+  write_file(sse, "0001.sse", TEXT("clamped reply", "stop"));
+  write_file(sse, "0002.sse", TEXT("second reply", "stop"));
+  setenv("CST_REPLAY_SSE", sse, 1);
+  setenv("CST_RECORD_SSE", rec, 1);
+  cst_llm_trace_reset();
+
+  cst_agent_config_t cfg;
+  memset(&cfg, 0, sizeof(cfg));
+  snprintf(cfg.workspace_root, sizeof(cfg.workspace_root), "%s", root);
+  snprintf(cfg.session_path, sizeof(cfg.session_path), "%s/g.jsonl", dir);
+  snprintf(cfg.api_base, sizeof(cfg.api_base), "https://generativelanguage."
+                                               "googleapis.com/v1beta/openai");
+  snprintf(cfg.model, sizeof(cfg.model), "gemini-3.6-flash");
+  snprintf(cfg.provider, sizeof(cfg.provider), "gemini");
+  snprintf(cfg.effort, sizeof(cfg.effort), "xhigh");
+  cfg.protocol = CST_PROTO_NATIVE_EOS;
+  cfg.max_steps = 4;
+  cfg.headless = 1;
+  cfg.approval = CST_APPROVAL_AUTO;
+  cst_agent_t *a = cst_agent_create(&cfg);
+  EXPECT(a != NULL, "gemini agent");
+  if (!a)
+    return;
+  EXPECT(run(a, "first question") == 0, "xhigh refused, retried at high");
+  EXPECT(run(a, "second question") == 0, "later turn");
+
+  cJSON *r[3];
+  for (int i = 0; i < 3; i++)
+    r[i] = load_req(rec, i);
+  EXPECT(r[0] && r[1] && r[2], "three requests recorded");
+  if (r[0] && r[1] && r[2]) {
+    char *e0 = print(cJSON_GetObjectItemCaseSensitive(r[0], "reasoning_effort"));
+    char *e1 = print(cJSON_GetObjectItemCaseSensitive(r[1], "reasoning_effort"));
+    char *e2 = print(cJSON_GetObjectItemCaseSensitive(r[2], "reasoning_effort"));
+    /* first try keeps what the user asked for, the retry drops to high */
+    EXPECT(e0 && strcmp(e0, "\"xhigh\"") == 0, "first request keeps xhigh");
+    EXPECT(e1 && strcmp(e1, "\"high\"") == 0, "retry at high");
+    /* learned for this model: the next turn does not ask again */
+    EXPECT(e2 && strcmp(e2, "\"high\"") == 0, "later turn stays at high");
+    free(e0);
+    free(e1);
+    free(e2);
+  }
+  for (int i = 0; i < 3; i++)
+    cJSON_Delete(r[i]);
+  cst_agent_destroy(a);
+}
+
 int main(void) {
   char root[1024], sse[1100], rec[1100];
   if (test_tmpdir(root, sizeof(root), "cst-prefix") != 0) {
@@ -382,6 +444,7 @@ int main(void) {
 
   cst_agent_destroy(a);
   test_vision(root);
+  test_effort_clamp(root);
   test_rmrf(root);
   if (nfail) {
     fprintf(stderr, "test_prefix_stable: %d failed\n", nfail);

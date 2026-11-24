@@ -430,6 +430,12 @@ void agent_fill_request(cst_agent_t *a, cst_llm_request_t *req,
   req->request_gate_ud = a->cfg.request_gate_ud;
   req->reasoning_effort =
       cst_effort_wire(a->cfg.provider, a->cfg.model, a->cfg.effort);
+  /* A level this model already refused: ask for the deepest one it does
+   * take instead of spending a 400 on every step of the turn. */
+  if (a->effort_high_only && req->reasoning_effort &&
+      strcmp(req->reasoning_effort, "xhigh") == 0 &&
+      strcmp(a->effort_high_model, a->cfg.model) == 0)
+    req->reasoning_effort = "high";
   /* Chat Completions unless the model asks for the Responses wire (the
    * registry says so, or a 400 taught this agent). */
   int learned = a->api_style_off == CST_API_RESPONSES &&

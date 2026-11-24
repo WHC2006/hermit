@@ -681,6 +681,12 @@ void cst_llm_set_tokenhub_effort_low(int on);
 int cst_llm_effort_needs_downgrade(long http, const char *api_base,
                                    const char *effort);
 
+/* 1 when the 400 is Gemini refusing a thinking level this model lacks
+ * ("Thinking level XHIGH is not supported for this model"). The caller
+ * retries once at "high" instead of dropping the parameter. */
+int cst_llm_effort_needs_clamp_high(long http, const char *error,
+                                    const char *effort);
+
 /* 1 when the HTTP rejection says this model wants the Responses wire:
  * "Function tools with reasoning_effort are not supported ... use
  * /v1/responses". The caller switches api_style and retries once. */

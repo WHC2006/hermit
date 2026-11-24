@@ -15,10 +15,40 @@ CST-Agent 使用 **OpenAI Chat Completions** 协议（`POST {base}/chat/completi
 | `kimi` | `https://api.moonshot.ai/v1` | `kimi-k3`（另有 `kimi-k2.6`、`kimi-k2.7-code`） | `MOONSHOT_API_KEY` |
 | `kimi-code` | `https://api.kimi.ai/coding/v1` | `k3`（另有 `k3-256k`、`kimi-for-coding`、`kimi-for-coding-highspeed`） | `KIMI_API_KEY` |
 | `openai` | `https://api.openai.com/v1` | `gpt-4.1-mini` | `OPENAI_API_KEY` |
+| `gemini`（别名 `google` / `google-ai` / `谷歌`） | `https://generativelanguage.googleapis.com/v1beta/openai`（Google 官方的 **OpenAI 兼容**端点） | `gemini-3.6-flash`（另有 `gemini-flash-lite-latest`、`gemini-3.8-flash`、`gemini-3.1-pro-preview`） | `GEMINI_API_KEY`（亦认 `GOOGLE_API_KEY`，见下） |
 | `teamorouter` | `https://api.teamorouter.com/v1` | 登录后自动取 `/models` 第一个（`/model` 可换） | `TEAMOROUTER_API_KEY` |
 | `tokenhub`（别名 `tencent` / `tencentcloud`） | `https://tokenhub.tencentmaas.com/v1`（广州；新加坡可 `--api-base https://tokenhub-intl.tencentmaas.com/v1`） | `hy3`（保存 key / 切换 provider 时自动 `GET /v1/models`，只激活 `online`/`pre-offline` 对话模型；当前模型不在列表则回落到可用默认） | `TOKENHUB_API_KEY`（亦认 `HERMIT_TOKENHUB_API_KEY`） |
 
 显式给出的 `--api-base` / `--model` / 下表中的环境变量优先于预设。
+
+### Gemini
+
+Google 的 OpenAI 兼容端点可以直接用，不需要另写协议：
+
+```bash
+export GEMINI_API_KEY=...            # AI Studio 的 key
+hermit --provider gemini             # → gemini-3.6-flash
+hermit --provider google --model gemini-flash-lite-latest
+```
+
+几处与 Gemini 相关的行为：
+
+- **模型列表**：`GET /v1beta/openai/models` 里的 id 自带 `models/` 前缀，读入时统一去掉；
+  TTS、转写、`lyria`、`*-image`、`nano-banana`、`computer-use` 这些非对话模型会被过滤，
+  只留能接 `chat/completions` 的。
+- **推理强度**：`--effort` 的 `none` / `low` / `medium` / `high` / `xhigh` 原样下发；
+  `max` 不是 Gemini 认的档位（端点会回 `400 Invalid reasoning_effort: max`），
+  发之前夹到 `high`。较老的模型连 `xhigh` 也不收（`400 Thinking level XHIGH is not
+  supported for this model`），agent 会自动降到 `high` 重发一次，并在本次会话里记住这个
+  模型的上限，后续步骤不再白吃一次 400。
+- **工具调用**：Gemini 给每个 function call 签一个 `extra_content.google.thought_signature`。
+  Hermit 把它原样留在 `tool_calls[]` 里回放——少了它，下一轮会被
+  `400 Function call is missing a thought_signature` 拒绝。
+- **图片**：走 `image_url` 的 data URL，1M 上下文的 flash 模型都支持。
+- **缓存**：走隐式缓存，`usage.prompt_tokens_details.cached_tokens` 有值时会算进费用统计。
+- Key 变量按 §解析顺序 兜底：`HERMIT_GEMINI_API_KEY` → `GEMINI_API_KEY` →
+  `CST_GEMINI_API_KEY`；都没设时还会读 `GOOGLE_API_KEY`（Google Cloud shell 常见），
+  最后才是 `HERMIT_API_KEY` / `CST_API_KEY`。
 
 ## 解析顺序
 

@@ -44,6 +44,20 @@
       "key_env": "TEAMOROUTER_API_KEY",
       "default_model": ""
     },
+    "gemini": {
+      "api_base": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "key_env": "GEMINI_API_KEY",
+      "default_model": "gemini-3.6-flash",
+      "effort": "gemini",
+      "models": [
+        "gemini-3.6-flash",
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest",
+        "gemini-3.8-flash",
+        "gemini-3.1-pro-preview",
+        "gemini-3.5-flash"
+      ]
+    },
     "tokenhub": {
       "api_base": "https://tokenhub.tencentmaas.com/v1",
       "key_env": "TOKENHUB_API_KEY",
@@ -93,7 +107,9 @@
     {"match": "claude-sonnet",
      "price": {"currency": "$", "miss": 3, "hit": 0.3, "write": 3.75, "out": 15}},
 
-    {"match": "gemini", "context": 1048576, "vision": true},
+    {"match": "gemini", "context": 1048576, "vision": true,
+     "reasoning": true},
+    {"match": "gemini-*image*", "context": 65536, "reasoning": false},
     {"match": "grok", "context": 256000},
     {"match": "grok-4", "vision": true},
     {"match": "qwen", "context": 131072},

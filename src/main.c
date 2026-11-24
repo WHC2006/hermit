@@ -43,7 +43,8 @@ static void usage(const char *argv0) {
   fprintf(stderr,
           "Usage: %s [options]        (works in the current directory)\n"
           "  -P, --provider NAME   minimax | deepseek | kimi | kimi-code |\n"
-          "                        openai | teamorouter | tokenhub (tencent)\n"
+          "                        openai | gemini | teamorouter |\n"
+          "                        tokenhub (tencent)\n"
           "                        (last used; tokenhub auto-fetches /models)\n"
           "  -m, --model NAME      model (last used for the provider)\n"
           "  -e, --effort LEVEL    none | low | medium | high | xhigh | max\n"
@@ -170,9 +171,12 @@ static int list_models(const char *only) {
     printf("warning: %s\n", cst_models_load_error());
   int shown = 0;
   static cst_model_meta_t cached[1024];
+  /* `only` may be an alias ("google", "tencent"): compare the canonical name
+   * the registry resolves it to, not the string the user typed. */
+  const cst_provider_t *want = only && only[0] ? cst_provider_find(only) : NULL;
   for (int i = 0; i < cst_provider_count(); i++) {
     const cst_provider_t *p = cst_provider_at(i);
-    if (only && only[0] && strcmp(p->name, only) != 0)
+    if (only && only[0] && (!want || p != want))
       continue;
     shown++;
     printf("\n%s  %s  (%s; key %s)\n", p->name, p->api_base,

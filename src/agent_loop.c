@@ -2243,6 +2243,20 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
                       "low (it accepts nothing higher)");
       lrc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
     }
+    /* Gemini answers 400 "Thinking level XHIGH is not supported for this
+     * model" for the models that stop at high. Losing one level beats losing
+     * the whole turn, and it keeps some thinking rather than none. */
+    if (lrc != 0 && cst_llm_effort_needs_clamp_high(st.http_status, lerr,
+                                                    req.reasoning_effort) &&
+        !t.raw.len && !t.ncalls && !a->cancel) {
+      a->effort_high_only = 1;
+      snprintf(a->effort_high_model, sizeof(a->effort_high_model), "%s",
+               a->cfg.model);
+      req.reasoning_effort = "high";
+      hook_status(&t, "this model tops out at high effort — retrying "
+                      "there...");
+      lrc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
+    }
     if (lrc != 0 && st.http_status == 400 &&
         req.cache_style != CST_CACHE_AUTO && !t.raw.len && !t.ncalls &&
         !a->cancel) {
@@ -2663,6 +2677,8 @@ static int agent_reopen_session(cst_agent_t *a, const char *path) {
   a->prefix_off = a->hints_off = a->images_off = 0;
   a->api_style_off = CST_API_CHAT;
   a->api_style_model[0] = 0;
+  a->effort_high_only = 0;
+  a->effort_high_model[0] = 0;
   memset(&a->usage, 0, sizeof(a->usage));
   memset(&a->turn_usage, 0, sizeof(a->turn_usage));
   ensure_system(a);

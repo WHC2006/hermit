@@ -566,6 +566,12 @@ const cst_provider_t *cst_provider_find(const char *name) {
       strcmp(name, "token-hub") == 0 || strcmp(name, "腾讯") == 0 ||
       strcmp(name, "腾讯云") == 0)
     name = "tokenhub";
+  /* Google's endpoint is generativelanguage.googleapis.com; the name people
+   * type is the model family or the key variable. */
+  if (strcmp(name, "google") == 0 || strcmp(name, "google-ai") == 0 ||
+      strcmp(name, "googleai") == 0 || strcmp(name, "generativelanguage") == 0 ||
+      strcmp(name, "谷歌") == 0)
+    name = "gemini";
   pthread_mutex_lock(&g_mu);
   ensure_locked();
   prov_t *p = prov_by_name(name);
@@ -949,6 +955,14 @@ const char *cst_effort_wire(const char *provider, const char *model,
     if (strcmp(effort, "medium") == 0)
       return "low";
     return strcmp(effort, "xhigh") == 0 ? "high" : effort;
+  }
+  if (strcmp(mode, "gemini") == 0) {
+    /* Gemini's OpenAI-compatible endpoint takes none/low/medium/high (and
+     * xhigh on the newest, with a 400 "Thinking level XHIGH is not supported
+     * for this model" when it does not). "max" is not a level it knows at
+     * all: the endpoint answers 400 "Invalid reasoning_effort: max". Clamp
+     * max to high, the deepest level every Gemini chat model accepts. */
+    return strcmp(effort, "max") == 0 ? "high" : effort;
   }
   if (strcmp(mode, "openai") == 0) {
     cst_model_info_t mi;
