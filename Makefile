@@ -84,6 +84,17 @@ RPATH_LIBS := $(patsubst -L%,-Wl$(comma)-rpath$(comma)%,$(filter -L%,$(PKG_LIBS)
 endif
 endif
 
+# The Lua runtime the forge shell ships. Built from the vendored sources the
+# same way CMakeLists.txt does it, as its own test target: the bridge is C,
+# so it is tested on the host rather than only on a device.
+LUA_DIR := third_party/lua/src
+LUA_SRC = $(addprefix $(LUA_DIR)/, \
+	lapi.c lcode.c lctype.c ldebug.c ldo.c ldump.c lfunc.c lgc.c llex.c \
+	lmem.c lobject.c lopcodes.c lparser.c lstate.c lstring.c ltable.c \
+	ltm.c lundump.c lvm.c lzio.c \
+	lauxlib.c lbaselib.c lcorolib.c ldblib.c liolib.c lmathlib.c \
+	loadlib.c loslib.c lstrlib.c ltablib.c lutf8lib.c linit.c)
+
 # Keep POSIX declarations visible for shared test helpers (notably symlink()).
 CPPFLAGS += -Iinclude -I.gen -I$(SD_DIR)/include -I$(CJSON_DIR) -I$(MONO_DIR) \
 	-D_POSIX_C_SOURCE=200809L -D_XOPEN_SOURCE_EXTENDED $(PKG_CFLAGS)
@@ -92,7 +103,8 @@ LDLIBS += -lsashidown -lm $(PKG_LIBS) $(PTHREAD_LIBS) $(RPATH_LIBS)
 
 WEB_DIR := web
 WEB_ASSETS := $(wildcard $(WEB_DIR)/*.html) $(wildcard $(WEB_DIR)/*.js) \
-	$(wildcard $(WEB_DIR)/*.css) $(wildcard $(WEB_DIR)/*.svg)
+	$(wildcard $(WEB_DIR)/*.css) $(wildcard $(WEB_DIR)/*.svg) \
+	$(wildcard $(WEB_DIR)/*.json) $(wildcard $(WEB_DIR)/*.woff2)
 ifeq ($(CST_WEBUI),0)
 WEB_SRC := src/net.c src/http_srv.c src/web_md.c src/webui_stub.c
 # The stub body is guarded by this, so the switch has to define it too.
@@ -113,6 +125,7 @@ CORE_SRC = \
 	src/sandbox_exec.c \
 	src/keymap.c \
 	src/skills.c \
+	src/skill_builtin.c \
 	src/extensions.c src/plugins.c src/mcp.c src/subagent.c src/attach.c src/clipboard.c \
 	src/pdf_text.c \
 	src/session.c src/runtime.c src/worktree.c src/realm.c src/discover.c \
@@ -126,6 +139,7 @@ CORE_SRC = \
 	src/tools/session_tools.c \
 	src/tools/refactor.c \
 	src/tools/math_tools.c \
+	src/tools/forge_tool.c \
 	src/tools/diff.c \
 	src/undo.c \
 	src/permissions.c \
@@ -133,18 +147,24 @@ CORE_SRC = \
 	src/llm_openai.c \
 	src/llm_retry.c \
 	src/agent_loop.c \
+	src/compact.c \
+	src/prompt_build.c \
+	src/request_build.c \
 	src/agent_store.c \
 	src/json_baseline.c \
 	src/creds.c src/provider_switch.c \
+	src/update.c \
 	src/mm_tool.c \
 	src/models.c src/model_registry.c \
 	src/metrics.c \
 	src/math_kernel.c \
 	src/cst_i128.c \
 	src/hermit_glyph.c \
+	src/forge/zip.c src/forge/rsa.c src/forge/axml.c src/forge/png.c \
+	src/forge/store.c src/forge/forge.c src/forge/cli.c \
 	$(WEB_SRC)
 
-SRC = $(CORE_SRC) src/textsel.c src/tui.c src/main.c
+SRC = $(CORE_SRC) src/textsel.c src/tui.c src/tui_cmd.c src/tui_draw.c src/main.c
 OBJ = $(SRC:.c=.o)
 # The core as a static library: what the Qt app embeds in-process (app/), so
 # the GUI links the same engine the CLI/TUI/WebUI run. No TUI, no main.
@@ -186,6 +206,7 @@ TESTS = \
 	tests/test_ctx_budget \
 	tests/test_models \
 	tests/test_model_registry \
+	tests/test_provider_switch \
 	tests/test_sandbox \
 	tests/test_keymap \
 	tests/test_textsel \
@@ -193,6 +214,7 @@ TESTS = \
 	tests/test_shell_compact \
 	tests/test_skills \
 	tests/test_plugins \
+	tests/test_plugin_hooks \
 	tests/test_mcp \
 	tests/test_subagent \
 	tests/test_runtime \
@@ -203,11 +225,16 @@ TESTS = \
 	tests/test_parliament \
 	tests/test_lowil \
 	tests/test_win_utf8 \
+	tests/test_forge \
+	tests/test_forge_lua \
+	tests/test_update \
 	tests/test_os_dir \
 	tests/test_tmpdir
 # test_webui drives the real server; there is nothing to test with the stub.
 ifneq ($(CST_WEBUI),0)
 TESTS += tests/test_webui
+# The same routes served in-process: no socket, no port, no threads.
+TESTS += tests/test_webui_embed
 endif
 
 TEST_SYS_LIBS = -lm $(PTHREAD_LIBS) $(LINK_STATIC)
@@ -316,6 +343,17 @@ tests/test_pdf_text: tests/test_pdf_text.c src/pdf_text.c include/cst_pdf.h $(TE
 
 tests/test_markdown: tests/test_markdown.c $(SD_DIR)/libsashidown.a
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_markdown.c $(LDFLAGS) -lsashidown -lm
+
+# The Lua runtime a forged app runs on: app/shell/jni/forge_lua.c plus the
+# vendored sources, exactly what libforge_lua.so packages — the JNI edge
+# (forge_lua_jni.c) is the only part left out, and it holds no logic. An
+# explicit rule because the generic one links cstcore, which this does not
+# need or want: it must stay linkable into the shell's own .so.
+tests/test_forge_lua: tests/test_forge_lua.c app/shell/jni/forge_lua.c \
+		app/shell/jni/forge_lua.h $(LUA_SRC)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -Iapp/shell/jni -I$(LUA_DIR) -DLUA_USE_POSIX \
+		-o $@ tests/test_forge_lua.c app/shell/jni/forge_lua.c $(LUA_SRC) \
+		-lm $(LINK_STATIC)
 
 # The kernel CLI behind tests/math_eval: same code path the calc tool uses.
 tools/calc_cli: tools/calc_cli.c $(CST_CORE_LIB)

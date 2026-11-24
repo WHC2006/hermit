@@ -187,10 +187,15 @@ void cst_ps_apply_provider(cst_agent_config_t *cfg, const cst_provider_t *p,
    * be wrong: each provider has its own host and path, so a switch must keep
    * those and let only the scheme follow the configured base. Pinning the URL
    * instead sent every provider to whichever host happened to be pinned. */
-  if (cfg->api_base_explicit && strncmp(cfg->api_base, "http://", 7) == 0 &&
-      strncmp(p->api_base, "https://", 8) == 0)
+  int want_http = cfg->api_base_explicit &&
+                  strncmp(cfg->api_base, "http://", 7) == 0;
+  if (want_http && strncmp(p->api_base, "https://", 8) == 0)
     snprintf(cfg->api_base, sizeof(cfg->api_base), "http://%s", p->api_base + 8);
-  else if (!cfg->api_base_explicit)
+  else if (!cfg->api_base_explicit ||
+           /* An http target needs no proxy, so a switch to it must move the
+            * base too; before this, a pinned http base sent the request to
+            * whichever server was pinned, whatever provider was selected. */
+           (want_http && strncmp(p->api_base, "http://", 7) == 0))
     snprintf(cfg->api_base, sizeof(cfg->api_base), "%s", p->api_base);
   snprintf(cfg->model, sizeof(cfg->model), "%s", model ? model : p->model);
   snprintf(cfg->api_key, sizeof(cfg->api_key), "%s", key);

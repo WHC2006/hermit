@@ -50,6 +50,20 @@ const char *cst_init_prompt(void);
 /* Register the `skill` tool (idempotent). */
 int cst_skills_register_tool(void);
 
+/* --- built-ins shipped with the binary --------------------------------
+ *
+ * A skill is normally a directory of files, found by scanning the workspace
+ * or the config dir. The forge's is compiled in instead: a fresh workspace
+ * has no `.agent/skills/`, the Android build has no checkout at all, and an
+ * app forged on a phone must still find the spec vocabulary. Scanning is
+ * tried first, so a workspace that writes its own skill of the same name
+ * shadows the built-in. */
+int cst_builtin_skill_count(void);
+/** name / desc / body of built-in i (NULL for another key). */
+const char *cst_builtin_skill(int i, const char *what);
+/** Index of the built-in called `name`, or -1. */
+int cst_builtin_skill_find(const char *name);
+
 /* --- YAML-ish frontmatter (also used for agent role files) --- */
 /* Value of key: plain, quoted, folded (`>`/`|`), `[a, b]` or `- a` lists
  * (lists come back comma-separated). Returns 1 when found. */

@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The forge shell: the template every forged app is grafted onto.
+
+  Two things here are deliberate and must not change:
+
+   * The package name and the label are *slots*. The C forge overwrites those
+     two strings inside the compiled string pool without moving a byte, which
+     is only safe while the new text is no longer than the placeholder. Both
+     are sized to the widest value the forge can produce (43-byte package
+     names, 31-byte labels) plus a little slack, and written out in full here
+     because the placeholder text *is* the slot.
+
+   * There is exactly one activity, and it is the DSL renderer. A forged app
+     is not a web sandbox: it is this Activity drawing whatever tree the
+     injected spec asset describes.
+
+  The icon is a plain PNG at res/mipmap/ic_launcher.png so the forge can
+  replace the file's bytes without touching the resource table.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="xyz.whcself.hermit.a0000000000000000000000">
+
+  <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
+
+  <!-- What a forged app is allowed to reach on the device.
+       Every permission here is a *normal* one (granted at install, no
+       runtime dialog), which is why they can be declared once for every
+       app instead of being patched into each manifest: the forge patches
+       strings in place, and adding an element would mean rebuilding the
+       compiled manifest. A spec that uses none of them simply never calls
+       the code, and the platform never shows a prompt for a permission the
+       app does not exercise. Dangerous permissions (camera, location,
+       contacts) are deliberately absent — an app that needs one needs a
+       real runtime permission flow, which is not a DSL. -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.VIBRATE" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+  <application
+      android:label="..............................."
+      android:icon="@mipmap/ic_launcher"
+      android:allowBackup="false"
+      android:supportsRtl="true"
+      android:usesCleartextTraffic="true"
+      android:extractNativeLibs="true"
+      android:theme="@android:style/Theme.Material.NoActionBar">
+
+    <!--
+      The class name is absolute, not relative to the package attribute: the
+      forge rewrites the package, so a relative name would resolve to a class
+      that does not exist under the forged namespace. The Java class keeps its
+      own fixed package (xyz.whcself.hermit.shell) for the same reason.
+    -->
+    <activity
+        android:name="xyz.whcself.hermit.shell.ForgeActivity"
+        android:exported="true"
+        android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+        android:windowSoftInputMode="adjustResize">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

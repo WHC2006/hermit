@@ -59,9 +59,10 @@ int cst_agent_store_ensure(const char *workspace) {
     return -1;
   if (os_path_join(base, sizeof(base), workspace, ".agent") != 0)
     return -1;
-  if (os_mkdir(base, 0755) != 0)
-    return -1;
-  if (os_mkdir(sess, 0755) != 0)
+  /* mkdir -p, not mkdir: a host that hands us a fresh workspace (the Android
+   * shell passes <filesDir>/workspace) has no directory to create .agent in
+   * yet, and failing here would leave the session on a relative path. */
+  if (os_mkdir_p(sess, 0755) != 0)
     return -1;
   /* keep sessions, undo snapshots and exports out of git */
   char gi[OS_PATH_MAX];

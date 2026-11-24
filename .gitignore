@@ -48,7 +48,12 @@ libcstcore.a
 
 # nix-build
 result
-hermit
+# The nix build's `result` symlink and the `hermit` binary it points at. The
+# leading slash anchors this to the repo root: without it, git also ignores
+# every directory named `hermit` at any depth — including the Android shell's
+# `app/shell/src/xyz/whcself/hermit/`, which silently kept the Java sources
+# out of the repo.
+/hermit
 .peer_probe.out
 reports/
 
@@ -57,3 +62,6 @@ kernel/build/
 
 # python bytecode from the rewrite helper
 __pycache__/
+.cxprofile/
+hermit_ros/
+sim_circuits/

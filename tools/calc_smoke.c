@@ -34,6 +34,8 @@ static void run(const char *op, const char *expr, const char *b,
   printf("calc op=%-8s expr=%-22s -> %s (exit %d)\n", op, expr,
          r.out ? r.out : "(none)", r.exit_code);
   cst_tool_result_free(&r);
+  /* the call owns its argument values (ctl_tool_call_t.c) */
+  cst_tool_call_clear(&c);
 }
 
 int main(void) {

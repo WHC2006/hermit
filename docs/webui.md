@@ -7,13 +7,13 @@
 字段级摘要见 [webui-schema.md](webui-schema.md)。设备间 peer 套接字见
 [parliament.md](parliament.md)（与本 API 无关）。
 
-默认只嵌入**健康页**。完整的浏览器 SPA 不在本仓交付物中；面向 `cst-webui/1`
-契约自行实现即可，`--web-dev DIR` 用来在读磁盘的静态目录里调试它。
+内置一个**完整 SPA**（`web/`，编译时嵌进二进制，无 CDN 依赖、无构建步骤）。
+`--web-dev DIR` 用来在读磁盘的静态目录里调试同一份前端。
 
 ## 快速开始
 
 ```bash
-# 默认只监听 127.0.0.1:8787（健康页 + /api/*）
+# 默认只监听 127.0.0.1:8787（Web 前端 + /api/*）
 hermit --web
 
 # 指定端口；0 = 让系统分配（启动日志里会打印实际 URL）
@@ -22,7 +22,7 @@ hermit --web --web-port 8787
 # 让手机/另一台机器访问（必须给 token，否则拒绝启动在非 loopback 上）
 hermit --web --web-host 0.0.0.0 --web-token 我自己定的口令
 
-# 开发：读磁盘上的静态目录（健康页或你自己的 SPA）
+# 开发：读磁盘上的静态目录（改 web/ 后不用重编）
 hermit --web --web-dev ./web
 
 # 启动后自动打开浏览器
@@ -31,6 +31,11 @@ hermit --web --web-open
 # 启动即跑一轮（不点页面也能用）
 hermit --web -p "看看这个仓库有什么问题"
 ```
+
+`--web` **没有 API key 也会启动**：页面是唯一能输入 key 的地方（Android 壳、
+手机浏览器都没有控制台），所以缺 key 只打印一行提示，然后由页面右上角的
+「提供商与 API key」弹窗填。此时 `/api/turn` 回 400 `{need_key:true}`，
+前端据此打开该弹窗；`--headless` 仍然直接失败退出（没人能回答它）。
 
 启动日志：
 
@@ -114,6 +119,11 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 `show_thinking`（思考过程默认展开，存在 `settings.json`，和 TUI 的 `/thinking` 是同一个开关）。
 `cached_tokens` / `cache_miss_tokens` 来自上游的 prompt cache 统计，前端用它算命中率。
 
+另外两个字段给"关于"面板用：`version` 是**编译进引擎的** `CST_VERSION`
+（`include/cst_version.h`，不是前端写死的），`platform` 是
+`linux` / `win` / `macos` / `android` / `termux` 之一。前端拿它们显示版本，
+也拿 `version` 和 `/api/update` 的 `current` 对账。
+
 `think_delta` / `assistant_delta` 的 `text` 总是完整的 UTF-8：上游在多字节字符中间
 断开时，残缺的尾巴留到下一块再发。
 
@@ -137,11 +147,18 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 | DELETE | `/api/permissions` | 清空这些规则 |
 | POST | `/api/init` | `{}` → 202 `{ok,text}`：开一轮，让 agent 分析仓库写 `AGENTS.md`（与 TUI `/init` 同一段提示词） |
 | POST | `/api/skill` | `{"name":"…","task":"…"?}` → 202 `{ok,text}`：把 skill 正文内联进这条消息再开一轮（同 TUI `/skill`）；没有这个 skill → 404；缺 `name` / 超过 63 字节 / `task` 不是字符串 → 400 |
-| GET | `/api/extensions` | `{enabled,trusted,report,task_tool,mcp:[{name,source,command,state,tools,error}],plugins:[{name,source,desc,tools,mcp,skills,error}],skills:[{name,source,desc}],roles:[{name,source,desc,model,read_only}],runs:[{file,role,desc,status,steps,tools,ms}]}`；`state` = `starting/ready/failed/exited/off`，`runs` 是当前会话的子代理运行 |
+| GET | `/api/extensions` | `{enabled,trusted,report,task_tool,mcp:[{name,source,command,state,tools,error}],plugins:[{name,version,source,desc,tools,hooks,mcp,skills,errors:[],hook_error}],skills:[{name,source,desc}],roles:[{name,source,desc,model,read_only}],runs:[{file,role,desc,status,steps,tools,ms}]}`；`state` = `starting/ready/failed/exited/off`，`runs` 是当前会话的子代理运行 |
 | POST | `/api/extensions/reload` | 停掉 MCP 服务器和插件，重新读取它们和 skills → `{ok,trusted,report}` |
 | POST | `/api/extensions/trust` | `{"on":true\|false}`：信任（或取消）当前工作区——决定它的 `.agent/plugins`、`.agent/mcp.json` 是否加载；写进 `settings.json` 后重新加载，回复同上 |
 | POST | `/api/workspace` | `{"path":"/abs/dir"}` —— 换工作目录（权限规则/埋点/AGENTS.md 跟着换，扩展按新目录重新加载），并**在新目录里开一个新会话**（会话是按目录存的）；返回 `{id}`，坏路径 → 400 |
-| POST | `/api/turn` | `{"text":"…"}` → 202 `{ok:true}`；已有轮次在跑时 **409** |
+| GET | `/api/task` | 运行快照（与 `task_state` 工具同一份 JSON）：`{revision,sequence,goal,status,cancel_source,summary,read_only,delegation,paused,evidence_count,failed_tools,jobs:[{job_id,kind,status,resource,output,summary,duration_ms}],completions[],events[]}` |
+| POST | `/api/task` | 运行控制：`{read_only?,paused?,delegation?}` 立即生效并作废过期动作；带 `message` 时忙 = 插话（`cst_agent_steer`）、闲 = 开一轮；全无 → 400 |
+| POST | `/api/jobs/cancel` | `{"job_id":"…","force"?}` → 202；`force` 缺省为 0，受保护的外部作业只会被标成 `running_protected`；没有这个作业 → 404 |
+| POST | `/api/worktree` | `{"worktree":"…","integrate"?:true}`：隔离编辑 worker 的增量——不带 `integrate` 是预览（diff 文本），带上是三方合并进工作区（不动用户的 git index）；只读模式 / 有作业在跑 / 不属于本工作区 → 409 |
+| GET | `/api/workers/config` | `<workspace>/.agent/workers.json` 的内容（没有则给默认值）：`{orchestrate,max_steps,max_tasks,max_requests,profiles,roles}` |
+| POST | `/api/workers/config` | 整份 JSON 写回；校验失败 → 400 带原因（预算必须是 1..10000 的整数、profile 必须指向已注册的 provider 等），成功后立刻对下次委派生效 |
+| POST | `/api/workers/cancel` | `{"worker_id":"sub-3"}` → 202 请求取消；这个运行不存在 → 404 |
+| POST | `/api/turn` | `{"text":"…"}` → 202 `{ok:true}`；已有轮次在跑时 **409**；缺 key / 模型时 **400** `{error,need_key\|need_model}` |
 | POST | `/api/cancel` | `{}` —— 取消当前轮（不会杀进程）；挂起的权限问题按拒绝、提问按忽略处理 |
 | POST | `/api/permission` | `{"id":N,"answer":0\|1\|2\|3}` → deny / once / always-tool / always-prefix |
 | POST | `/api/ask_user` | `{"id":N,"text":"…"}` 或 `{"id":N,"dismiss":true}` |
@@ -156,14 +173,30 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 | DELETE | `/api/attach` | 清空待发送图片 |
 | GET | `/api/attach/<rel>` | 读回已存进会话的图片（`rel` 由消息的 `attach[].rel` 给出） |
 | POST | `/api/quit` | 关闭进程 |
+| GET | `/api/forge` | 锻造面板的列表：`{shell,ready,root,apps:[{sha256,id,label,versionCode,bytes}]}`。`shell` 是外壳模板路径，`ready:false` 时页面提示先构建模板 |
+| POST | `/api/forge` | 请求体就是 spec 本身（与 `hermit --forge --spec` 读的同一份 JSON，不套 wrapper）→ `{ok,apk,package,label,versionCode,bytes,sha256,cached}` |
+| GET | `/api/forge/apk?sha256=<64hex>[&install=1]` | 不给 `install` 就是 APK 字节本身；给了则安装：`{ok,installer:"system"\|"adb",error?}`。`system` 表示只把文件交给了系统安装器、还等用户确认，`adb` 表示已经装完 |
+| DELETE | `/api/forge?sha256=<64hex>` | 从 store 删掉一个锻造产物（`out/<sha>` 与其 drv 记录）。被 gc root 钉住 → 404 `{error:"this app is pinned by a gc root"}`；hex 不合法 → 400；不存在 → 404 |
+| GET | `/api/update[?refresh=1]` | 有没有更新的发布：`{current,latest,page,url,newer,cached,platform,error?}`。`current` 是编译进引擎的版本，`latest` 是发布 API 的 `tag_name`（`v1.2.1` 这种），`newer` 是两者的点分整数比较结果。**不下载、不替换二进制**——见下。结果缓存 1 分钟（`cached:true`），`refresh=1` 强制重查；检查失败时 `error` 有原因且 `latest` 为空，**不会**报成"已是最新" |
+
+`/api/update` 只回答"有没有新版"，不负责安装。换掉正在运行的二进制是唯一
+能把一次安装搞坏的操作，"引擎说 1.3.0 出来了、给你发布页"和"谁来换文件"必须
+分开：桌面上是 `hermit-update`（或包管理器），手机上是新的 APK 安装包。这也是
+`src/update.c` 里没有下载代码的原因——写了一半、验证了一半的下载比直接告诉
+用户去哪儿拿更糟。
+
+发布 API 默认是 `https://git.whcself.xyz/api/v1/repos/WHC/Hermit/releases/latest`
+（Gitea 的 GitHub 兼容接口）。自建实例不用改源码：`HERMIT_GITEA` 换主机、
+`HERMIT_REPO` 换 `owner/name`（`CST_` 前缀同样认）。
 
 未命中路由 → `404 {"error":"not found"}`；需要 token 而没给 → `401`。
 轮次运行中（或另一个修改正在进行）时，`sessions/new`、`sessions/switch`、`sessions/delete`、
 `workspace`、`undo`、`compact`、`attach`（上传/清空）、`provider`、`key`、`retry`、`diff`、
 `POST /api/settings`、`DELETE /api/permissions`、`init`、`skill`、`extensions/reload`、
-`extensions/trust` 以及改 `model/effort` 的 `config` 一律 **409**；
-`approval`/`plan_mode`/`show_thinking` 可以中途改，`sessions/rename`、`export` 与
-`GET /api/extensions` 在轮次进行中也能用。
+`extensions/trust`、`workers/config`、`worktree` 以及改 `model/effort` 的 `config` 一律 **409**；
+`approval`/`plan_mode`/`show_thinking` 可以中途改，`sessions/rename`、`export`、
+`GET /api/extensions`、`GET /api/task`、`POST /api/task`（插话 / 三只开关）与
+`POST /api/workers/cancel` 在轮次进行中也能用。
 
 `/api/session` 的每条消息在会话文件的字段之外还带：
 
@@ -203,9 +236,56 @@ api("/api/turn", {"text": "hello"})           # 之后读 /api/events 收流
 
 ## 前端实现（web/）
 
-没有构建步骤：`web/index.html` + `web/app.js` + `web/style.css` 是纯 ES module，
-编译时被 `scripts/embed_web.sh` 塞进二进制（`.gen/web_assets.inc`，跟内置模型数据同一招），
-所以 Windows 发布包依旧是单个 exe。`--web-dev DIR` 可以绕过内嵌版本直接读目录。
+没有构建步骤：`web/` 下是纯 ES module，编译时被 `scripts/embed_web.sh` 塞进二进制
+（`.gen/web_assets.inc`，跟内置模型数据同一招），所以 Windows 发布包依旧是单个 exe。
+`--web-dev DIR` 可以绕过内嵌版本直接读目录。
+
+| 文件 | 职责 |
+|---|---|
+| `index.html` | 外壳：三栏骨架、composer、审批 sheet、图片灯箱 |
+| `style.css` | 布局与响应式断点（全部视觉值来自 `miuix-tokens.css`） |
+| `miuix-tokens.css` | 设计令牌，值逐字节抄自 [compose-miuix-ui/miuix](https://github.com/compose-miuix-ui/miuix)（Apache-2.0）：`Colors.kt` 的浅/暗两套色板、`TextStyles.kt` 的字号、16dp 圆角、`superellipse(1.5)` 曲率 |
+| `api.js` | `cst-webui/1` 客户端：`fetch` + 手写 SSE 解析（不走 `EventSource`，因为它拿不到 HTTP 状态码、也设不了 `Authorization`） |
+| `model.js` | 转录模型。历史重建（`/api/session`）和实时事件流写同一份结构，所以刷新前后一致 |
+| `render.js` | DOM 渲染。**整个客户端唯一的 `innerHTML`** 在 `bot` 分支，输入是引擎已消毒的 HTML |
+| `commands.js` | `/` 命令表。纯数据（名字、参数、帮助、`run`），`/` 菜单、命令面板和提交时的解析读同一份，所以命令不会只存在于一处 |
+| `app.js` | 装配：状态、事件分发、composer、审批、抽屉、主题、提供商/API key、运行设置/权限/扩展/工作区四个面板、命令执行、附件、消息操作、会话行菜单 |
+
+提供商与 API key 弹窗（右上角齿轮，或首次启动自动弹出）是页面里唯一能配置
+凭据的地方：列出所有提供商与是否已有 key（`GET /api/providers`，**从不含 key 本身**），
+保存时走 `POST /api/provider`（校验并写进 `credentials`，0600）与 `POST /api/config`
+（模型）。Android 上就是这么首次配置的——引擎以无 key 状态启动，页面负责询问。
+
+图片：composer 左下的回形针（手机）、粘贴或拖放（桌面）都走 `POST /api/attach`。
+原生桥上这条路是 base64（`web/api.js` 把 Blob 转成 `{b64}`，C 侧解码），浏览器上是
+原始字节——同一个 `api.attach()`，两个宿主。待发图片的缩略图从 `/api/state` 的
+`pending_images` 重建（每项 `{label, rel}`），所以刷新页面不会丢掉刚加的图片。
+`pending_images` 仍兼容纯字符串（旧引擎/TUI 只打印描述行）。
+
+最后一条回答的末尾是「⧉ 复制 · ↻ 重新生成 · ✎ 编辑提问」——它是回答的一部分，
+排在正文下方，不会盖住文字；三个按钮各带图标和文字，不用猜。编辑把最后一问放回
+composer，重新生成走 `POST /api/retry`（都作用于最后一轮，不是鼠标悬停的那条）。
+
+引擎写的 note（`[cst] Background jobs finished: …`、每轮开头的 task-controls JSON）
+在对话里压成一行浅灰小字（「后台任务完成」等），点开才看原文；task-controls 是
+纯簿记，默认整条不显示，`/details on` 才出现。
+
+`scripts/embed_web.sh` 扫描目录而不是维护白名单，新增模块自动进二进制；
+图片（`*.png` 等）跳过，避免把 `app/design/` 的截图塞进去。
+
+响应式四个断点，都可被 URL 覆盖并记进 `localStorage`：
+
+| 宽度 | 布局 | 收/开 | 覆盖参数 |
+|---|---|---|---|
+| ≥ 1181px | 三栏（会话 · 对话 · 面板） | 会话栏的 `‹`、顶栏面板图标（或 `Ctrl+B` / `Ctrl+J`）把它们折进网格 | `?side=0` `?panel=0` |
+| 901–1180px | 会话栏变抽屉，面板常驻 | ☰ 开抽屉、`‹` 关；面板照用顶栏图标 | `?side=0` |
+| 641–900px | 两栏都变浮层 | ☰ 与面板图标各自开合，点遮罩关闭 | `?panel=0` |
+| ≤ 640px | 单栏 + 40px 触控目标 + 16px 输入字号（防 iOS 缩放） | 同上 | — |
+
+两侧的收/开状态都写进 `localStorage`（`hermit-rail` / `hermit-panel`），刷新后保持；
+按钮带 `aria-expanded`，tooltip 写的是"这次点下去会发生什么"。
+
+主题：`?theme=dark\|light`，否则跟随 `prefers-color-scheme`，切换按钮写回 `localStorage`。
 
 Markdown 在**服务端**渲染（复用 TUI 用的 sashidown 流式 API），客户端只贴 HTML；
 因此不需要引入任何 JS 依赖，也顺带保证了"只发送已确认的 HTML"。
@@ -253,13 +333,92 @@ Enter 执行），`/model`、`/effort`、`/approval`、`/provider`、`/skill`、
 | `/export` `/copy` `/diff [文件]` | 导出 Markdown / 复制最后一条回答 / 工作区 diff |
 | `/model [id]` `/effort [级别]` `/provider [名字]` `/key` | 模型、推理强度、提供商、API key |
 | `/approval [ask\|auto\|yolo]` `/plan` `/build` | 审批权限、计划/构建模式 |
-| `/settings`（`/protocol` `/tools` `/max-steps` `/permissions`） | 运行设置 |
-| `/init` `/skill 名字 [任务]` `/skills` `/extensions`（`/mcp` `/plugins` `/agents`） | 写 AGENTS.md、用 skill、扩展状态 |
+| `/settings` `/permissions` `/extensions` `/workspace` `/task` `/init` | 运行设置 / 权限规则 / 扩展 / 换工作区 / 后台任务 / 写 AGENTS.md |
 | `/thinking [on\|off]` `/details [on\|off]` | 思考过程默认展开（存 `settings.json`）、工具输出全部展开（存浏览器） |
 | `/theme` `/palette` `/help` | 主题、命令面板、帮助 |
 
+后四类各自对应一个弹窗（也叫 sheet），入口有三条，都指向同一组函数：
+
+| 入口 | 位置 |
+|---|---|
+| 顶栏 `⋯` 菜单 | 运行设置 · 权限规则 · 扩展 · 工作区 · 提供商 · 主题 · 写 AGENTS.md · 命令面板 |
+| `/` 命令 | 同名命令，见上表 |
+| 跨面板的按钮 | 运行设置里「权限规则…」直接进权限页；权限页「返回设置」回去 |
+
+`⋯` 菜单是页面里唯一一处**固定 HTML**（`web/index.html`）而不是现建的弹窗：它的条目
+不会随数据变化。会话行的 `⋯` 相反，是按行生成的（`openRowMenu()`），并且会按需要向上
+或向下展开，不会掉出屏幕。
+
+### 五个运行面板
+
+| 面板 | 读 | 写 |
+|---|---|---|
+| 运行设置 | `GET /api/settings` | `POST /api/settings`：工具协议、工作模式、工具集、单轮步数上限、`confirm{shell,write,net}`、逐个工具的开关 |
+| 权限规则 | `GET /api/permissions` | `DELETE /api/permissions`（清空） |
+| 扩展 | `GET /api/extensions` | `POST /api/extensions/reload`、`POST /api/extensions/trust`、`GET/POST /api/workers/config`、`POST /api/workers/cancel` |
+| 工作区 | `/api/state` 的 `workspace` | `POST /api/workspace`：换目录、重载该目录的扩展、在那里开新会话 |
+| 任务 | `GET /api/task` | `POST /api/task`（`read_only` / `paused` / `delegation`，或 `message` 插话）、`POST /api/jobs/cancel`、`POST /api/worktree`（隔离 worker 的预览 / 集成） |
+
+运行设置的每一项都是**选中即生效**（不等「保存」），成功后用状态行回一句；工具集变了会
+重新读一遍，因为可用工具列表跟着变。沙箱探针（`cst_sandbox_probe()`）的结果显示在标题
+旁边，所以「为什么命令被拒」在点按钮之前就能看到。
+
+扩展面板除了 MCP 服务器、插件、技能，还列出了**子代理角色**（`.agent/roles/*.md`）和
+**本次会话跑过的子代理**（步数、工具次数、耗时）；信任状态写在第一行——没信任时
+`.agent/plugins` 与 `.agent/mcp.json` 根本不加载，只给一个「信任本工作区」按钮而不说这件事
+会让人以为扩展配错了。空工作区也会说明扩展该放在哪里，而不是一片空白。
+
+技能行点一下就**带着技能提问**：`runSkill()` 把选择放进 composer 上方的一条 chip（可 × 取消），
+下一条消息提交时走 `POST /api/skill`（引擎把技能正文内联进提问）而不是 `POST /api/turn`。
+技能正文通常上千字，所以用户气泡超过 700 字会折叠成四行＋「展开全文」，刷新前后一致
+（`render.js` 的 `LONG_PROMPT`，历史重建和实时流走同一个分支）。
+
+工作区面板保存的是绝对路径；切过去之后页面会重拉 state / 会话列表 / 历史 / 右栏文件改动，
+因为会话是按目录存的，旧会话在新目录里不存在。
+
+任务面板是 TUI `/task` 的页面版：运行状态与证据计数、三只开关（**只读** = 不写文件不跑命令、
+**暂停** = 排队中的动作不再开始、**允许委派** = 能否派给子代理），以及每个后台任务一行
+（kind、状态、job id、输出尾巴）和一个「停止」按钮（走 `POST /api/jobs/cancel`，不是
+`force`，所以不可中断的命令会先被标记成 `running_protected` 而不是被杀掉）。三只开关都
+走 `cst_runtime_controls()`，它会顺带作废已经过期的动作——所以「它要干我不想让它干的事」时
+先勾只读，比按停止更轻。
+
+任务卡上若是**隔离编辑 worker**（输出里带 `[isolated worktree=…]`），卡片多两个按钮：
+「预览改动」和「集成到工作区」，分别走 `POST /api/worktree` 的预览与三方合并。合并用的是
+私有 index，用户的 `git status` / 暂存区不会被改动；冲突时原文件与 index 不动，worktree
+和 patch 都留着，页面把引擎那句 `integration conflict; …` 原样显示在同一张卡的输出框里。
+
+扩展面板的「本次运行的子代理」每行是 `角色 状态 / 模型 · 请求 3/20 · 步数 · 工具次数 · 缓存命中 · 耗时`，
+运行中的那行有「停止」（`POST /api/workers/cancel {"worker_id":"sub-N"}`）；再往下是本轮共享
+预算（委派 3/4、请求 12/40、输入/输出/命中 token、费用），最后是 `.agent/workers.json` 的
+JSON 编辑器——和 TUI `/agents config <JSON>` 写同一份文件，保存时由引擎校验，400 的原因
+（比如 `budgets must be integers from 1 to 10000`）直接显示在状态行，不会把坏配置存下去。
+缓存命中率在引擎没报 `cached_tokens` 时显示「命中未知」而不是 0——未知不等于零命中。
+
+**轮次进行中也能输入**：页面里的 `send()` 先试命令（`/stop`、`/approval` 这些正是运行中
+才会用到的），再判断 `state.busy`——忙的时候新消息走 `POST /api/task {"message"}`，
+交给 `cst_agent_steer()`，引擎停掉冲突的排队动作并按新指令继续（TUI 的行为完全一样）。
+
 快捷键：Ctrl+P 命令面板，Ctrl+K 会话列表，Shift+Tab 循环审批（每次询问 → 自动 → 完全放行），
 F1 或 `?` 帮助，Esc 关闭弹窗 / 取消编辑 / 停止当前一轮，Ctrl+B / Ctrl+J 收起左栏 / 右栏。
+Esc 的关闭顺序是「行菜单 → `⋯` 菜单 → 命令面板 → 图片灯箱 → `/` 菜单 → 弹窗 → 抽屉 → 取消本轮」，
+越靠上越先走，所以按一次只会关掉最上面那一层。
+
+实现位置（`web/app.js` 的 keydown 处理）：Ctrl+P 和 F1 都打开命令面板；
+Ctrl+K 在窄屏（≤1180px，左右栏已是抽屉）打开会话抽屉，否则切换左栏；
+Ctrl+B / Ctrl+J 切换左右栏并写进 `localStorage`（`hermit-rail` / `hermit-panel`），
+刷新后保持。Shift+Tab 和输入框里的审批 chip 走同一个 `setApproval()`，
+所以标签、`POST /api/config` 和提示语不会各说各话。
+
+**审批 chip 在输入框里，不在顶栏。** 它决定的是"从这一行发出去的话，模型要
+动磁盘时会发生什么"，问题总是在这条消息之后到达，所以控件就放在这里：编辑器
+最后一行的右边、发送键旁边（`align-self:flex-end`，输入框换成三行也不上移）。
+点一下循环 `ask → auto → yolo`，`Shift+Tab` 从任何地方做同一件事。宽度按最长的
+`auto` 固定（`min-width:5.2em` + `tabular-nums`），切换时不会把发送键推来推去。
+
+`/` 菜单：打 `/` 立刻弹出全部命令（不只是已知前缀），↑↓ 选择、Tab 补全、Enter 执行、
+Esc 收起。`/usr/bin 是什么` 这种第一个词不是纯字母的照常当消息发送；单个 `/` 加
+Enter 打开命令面板而不是发出去。
 
 引擎的英文状态、错误和会话里的 `[cst]` 提示在页面上换成中文；一轮失败时（`turn_end.rc≠0`）
 显示可读的原因（比如"API key 无效或已过期（HTTP 401）"、"用满了 30 步上限"），不再是 `rc=-1`。
@@ -278,8 +437,8 @@ make check                        # 含 tests/test_webui（HTTP/SSE/鉴权/消�
 sh scripts/e2e_webui.sh          # 用录制流跑完整轮次 + 权限往返，不需要 API key
                                   # （含 e2e_webui_settings.py：假 /v1/models、换提供商/key、中文思考流；
                                   #  e2e_webui_sessions.py：重新生成/编辑重发/导出/重命名/删除/历史字段；
-                                  #  e2e_webui_workspace.py：diff、运行设置、权限规则；
-                                  #  e2e_webui_ext.py：/init、/skill、扩展、信任、思考开关）
+                                  #  e2e_webui_workspace.py：diff、运行设置、权限规则、worktree 预览/集成；
+                                  #  e2e_webui_ext.py：/init、/skill、扩展、信任、思考开关、worker 配置）
 sh scripts/e2e_webui.sh tests/fixtures/sse/deepseek-ctl-heredoc ctl-heredoc
                                   # （deepseek-ctl 录的是一次契约错误连发的失败运行，不能拿来跑这个）
 ```
@@ -292,9 +451,19 @@ sh scripts/e2e_webui.sh tests/fixtures/sse/deepseek-ctl-heredoc ctl-heredoc
 4. `会话` 按钮：新建/切换后历史正确重建（刷新页面也一样）：连续的思考和工具调用折叠成一行
    过程块，展开是时间线，工具行点开能看到参数和输出；搜索、重命名、删除可用。
    `/thinking off` 时流式输出的思考也保持收起。
-4a. 最后一句提问上有"编辑重发"，最后一个回答上有"重新生成"；右栏文件行点开是真实 diff。
+4a. 最后一个回答下方有「复制 / 重新生成 / 编辑提问」；note 只占一行，点开是原文；右栏文件行点开是真实 diff。
 5. 拖入一张图片 → 输入框上方出现缩略图，发送后图片立刻出现在提问气泡上方，点开是大图预览。
 6. 关掉标签页再打开 → 事件流自动续传，不丢已完成的消息。
+7. 顶栏 `⋯` → 运行设置：协议 / 工作模式 / 工具集 / 步数上限各改一次都立刻生效（状态行回一句），
+   工具集换成 minimal 后工具列表变短、扩展面板顶部提示扩展未加载；沙箱名字显示在标题旁。
+8. `⋯` → 权限规则：已有的总是允许规则逐条列出，「全部清除」先弹页面内的确认（不是原生对话框）。
+9. `⋯` → 扩展：信任本工作区后第一行的提示消失，`.agent/skills` 里的技能出现在列表里，
+   点一个技能 → composer 上方出现 chip，可 × 取消；「本次运行的子代理」运行中那行有「停止」；
+   最下面的 workers.json 编辑框存一个 `max_steps: 0` 会在状态行报引擎的原因，文件不被改坏。
+10. `⋯` → 工作区：填一个别的目录 → 顶部路径变化，会话列表与右栏文件改动都换掉。
+11. `⋯` → 任务：三只开关勾上立刻回一句；后台任务卡显示 kind/状态/输出，运行中有「停止」；
+    隔离编辑 worker 的卡片有「预览改动」「集成到工作区」，冲突时在同一张卡的输出框里显示原因。
+12. 一轮还在跑时在输入框里再发一句 → 走插话（引擎按新指令继续），页面不报错、输入框清空。
 
 ## 限制与已知问题
 

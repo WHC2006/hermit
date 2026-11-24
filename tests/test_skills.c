@@ -103,17 +103,22 @@ int main(void) {
 
   cst_skill_t v[CST_SKILLS_MAX];
   int n = cst_skills_list(ws, v, CST_SKILLS_MAX);
-  CHECK(n == 4, "four distinct skills");
-  CHECK(n == 4 && strcmp(v[0].name, "pdf-forms") == 0 &&
-            strcmp(v[1].name, "plain") == 0 &&
-            strcmp(v[2].name, "user-skill") == 0 &&
-            strcmp(v[3].name, "zeta") == 0,
-        "sorted by name");
-  CHECK(n == 4 && strcmp(v[0].source, "workspace") == 0 &&
-            strstr(v[0].desc, "bundled script"),
+  /* The four on disk plus the built-in `forge`, which is compiled in so a
+   * phone with no checkout still has it. It sorts first by name. */
+  CHECK(n == 5, "four skills on disk plus the built-in one");
+  CHECK(n == 5 && strcmp(v[0].name, "forge") == 0 &&
+            strcmp(v[1].name, "pdf-forms") == 0 &&
+            strcmp(v[2].name, "plain") == 0 &&
+            strcmp(v[3].name, "user-skill") == 0 &&
+            strcmp(v[4].name, "zeta") == 0,
+        "sorted by name, built-in included");
+  CHECK(n == 5 && strcmp(v[0].source, "builtin") == 0,
+        "the built-in says where it came from");
+  CHECK(n == 5 && strcmp(v[1].source, "workspace") == 0 &&
+            strstr(v[1].desc, "bundled script"),
         "workspace wins over the config dir");
-  CHECK(n == 4 && strcmp(v[1].source, "claude") == 0 &&
-            strcmp(v[1].desc, "A skill without frontmatter.") == 0,
+  CHECK(n == 5 && strcmp(v[2].source, "claude") == 0 &&
+            strcmp(v[2].desc, "A skill without frontmatter.") == 0,
         ".claude skill, description from the body");
 
   char *ix = cst_skills_index(ws);
@@ -141,7 +146,7 @@ int main(void) {
   CHECK(code == 1 && out && !strstr(out, "top secret"), "no symlink escape");
   free(out);
   out = cst_skill_read(ws, "missing", NULL, &code);
-  CHECK(code == 1 && out && strstr(out, "available: pdf-forms, plain"),
+  CHECK(code == 1 && out && strstr(out, "pdf-forms, plain"),
         "unknown skill lists names");
   free(out);
 

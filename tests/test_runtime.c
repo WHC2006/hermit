@@ -26,6 +26,22 @@ static int locked_work(void *p, volatile int *cancel, cst_tool_result_t *out) {
 static int instant(void *p, volatile int *cancel, cst_tool_result_t *out) {
   (void)p; (void)cancel; out->out = strdup("archived output"); out->out_len = strlen(out->out); return 0;
 }
+/* A job that behaves like a real uninterruptible shell command: it polls
+ * its cancel flag (os_run_shell_c does exactly this and kills the process
+ * group) and returns 130 when the flag arrives. It times out after 5s so a
+ * regression fails the test instead of hanging it. */
+static int hung_work(void *p, volatile int *cancel, cst_tool_result_t *out) {
+  (void)p;
+  for (int i = 0; i < 1000 && !*cancel; i++) {
+    struct timespec nap = {0, 5 * 1000 * 1000};
+    nanosleep(&nap, NULL);
+  }
+  int stopped = *cancel;
+  out->out = strdup(stopped ? "cancelled" : "timed out");
+  out->out_len = strlen(out->out);
+  out->exit_code = stopped ? 130 : 124;
+  return 0;
+}
 /* Runs to a failed exit even if cancel raced after the side effect. */
 static int fail_then_note_cancel(void *p, volatile int *cancel, cst_tool_result_t *out) {
   (void)p;
@@ -123,6 +139,68 @@ int main(void) {
     s = cst_job_read(r, id, 2000); assert(s && strstr(s, "completed")); free(s);
   }
   s = cst_job_read(r, first, 0); assert(s && strstr(s, "archived output")); free(s);
+  /* A still-queued job must be cancellable even when it declared itself
+   * uninterruptible: it has not had its side effect yet. Before the fix the
+   * cancel only flipped a flag for interruptible jobs, so a queued protected
+   * job stayed asleep in job_main's wait loop forever -- its workspace stayed
+   * busy and every later command queued behind it. */
+  {
+    char blocker[64], parked[64];
+    /* Occupy the resource so `parked` cannot start. */
+    assert(!cst_job_start(r, "shell", "wedge-test", 1, locked_work, NULL, NULL, blocker, sizeof(blocker)));
+    assert(!cst_job_start(r, "external", "wedge-test", 0, work, NULL, NULL, parked, sizeof(parked)));
+    s = cst_job_read(r, blocker, 1); free(s);
+    /* `parked` is still waiting for the resource: cancel it. */
+    assert(!cst_job_cancel(r, parked, 0, "user"));
+    assert(!cst_job_cancel(r, blocker, 0, "user"));
+    s = cst_job_read(r, parked, 5000);
+    assert(s && (strstr(s, "\"status\":\"cancelled\"") || strstr(s, "\"status\":\"completed\"")));
+    free(s);
+    s = cst_job_read(r, blocker, 5000); free(s);
+    /* The workspace must be free again. */
+    for (int i = 0; i < 100 && cst_runtime_jobs_pending(r); i++) {
+      struct timespec nap = {0, 50 * 1000 * 1000};
+      nanosleep(&nap, NULL);
+    }
+    assert(!cst_runtime_jobs_pending(r));
+    assert(!cst_runtime_resource_busy(r, "wedge-test"));
+  }
+  /* A hung non-interruptible job must not wedge the workspace forever.
+   *
+   * `hung_work` polls its cancel flag like a real shell command does. The
+   * first cancel is refused (running_protected) -- that is the documented
+   * protection for "rm -rf". But a job that is *still* running after a
+   * refused cancel is hung, and nothing can use the workspace while it holds
+   * the resource, so a second cancel has to release it. Before the fix there
+   * was no second chance: the job stayed "running_protected" with
+   * j->cancel == 0 forever, every later write was refused with "a job owns
+   * this workspace", and the session was dead. */
+  {
+    char hung[64];
+    assert(!cst_job_start(r, "external", "hung-resource", 0, hung_work,
+                          NULL, NULL, hung, sizeof(hung)));
+    /* Wait until it is actually running (not merely queued). */
+    for (int i = 0; i < 200; i++) {
+      s = cst_job_read(r, hung, 1);
+      int running = s && strstr(s, "\"status\":\"running\"");
+      free(s);
+      if (running) break;
+      struct timespec nap = {0, 5 * 1000 * 1000};
+      nanosleep(&nap, NULL);
+    }
+    /* First cancel: refused, the job keeps its protection and its resource. */
+    assert(!cst_job_cancel(r, hung, 0, "user"));
+    s = cst_job_read(r, hung, 0);
+    assert(s && strstr(s, "running_protected"));
+    free(s);
+    assert(cst_runtime_resource_busy(r, "hung-resource"));
+    /* Second cancel: the job did not stop, so it is hung -- release it. */
+    assert(!cst_job_cancel(r, hung, 0, "user"));
+    s = cst_job_read(r, hung, 5000);
+    assert(s && strstr(s, "\"status\":\"cancelled\""));
+    free(s);
+    assert(!cst_runtime_resource_busy(r, "hung-resource"));
+  }
   cst_runtime_close(r);
   assert(cst_worktree_path_allowed("[\"src\"]", "src/core.c"));
   assert(!cst_worktree_path_allowed("[\"src\"]", "other.c"));

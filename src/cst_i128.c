@@ -145,16 +145,6 @@ static int mag_cmp(cst_i128 a, cst_i128 b) {
   return 0;
 }
 
-static cst_i128 mag_add(cst_i128 a, cst_i128 b, int *carry) {
-  cst_i128 r;
-  r.lo = a.lo + b.lo;
-  const uint64_t c = r.lo < a.lo; /* unsigned add wrapped */
-  r.hi = a.hi + b.hi + c;
-  if (carry)
-    *carry = r.hi < a.hi || (c && r.hi == a.hi);
-  return r;
-}
-
 static cst_i128 mag_sub(cst_i128 a, cst_i128 b) {
   /* Requires a >= b. */
   cst_i128 r;
@@ -297,13 +287,20 @@ int cst_i128_mul(cst_i128 a, cst_i128 b, cst_i128 *out) {
   r.hi = hi_sum;
 
   /* The result is a signed 128-bit value, so its magnitude must stay within
-   * 2^127-1. A magnitude of exactly 2^127 has no positive representation --
-   * the same limit the __int128 version enforced with `lim = (1<<127)-1`
-   * before multiplying. Checking only for bits above 127 let 2^127 through and
-   * silently produced INT128_MIN for a product the caller had to be told did
-   * not fit; the equivalence test caught it. */
-  if (r.hi >> 63)
-    return -1;
+   * 2^127-1 -- except for the one magnitude that only exists as a negative
+   * number: -2^127 is INT128_MIN, so 1 * INT128_MIN must succeed and return
+   * INT128_MIN rather than be reported as overflow. Checking only for bits
+   * above 127 let 2^127 through and silently produced INT128_MIN for a
+   * product the caller had to be told did not fit; rejecting every 2^127
+   * magnitude then made the native and software paths disagree the other way.
+   * The equivalence test caught both. */
+  if (r.hi >> 63) {
+    const int neg_min = neg && r.hi == ((uint64_t)1 << 63) && r.lo == 0;
+    if (!neg_min)
+      return -1;
+    *out = r; /* already the INT128_MIN bit pattern */
+    return 0;
+  }
 
   if (neg)
     r = cst_i128_neg(r);

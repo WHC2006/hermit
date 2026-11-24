@@ -412,7 +412,7 @@ x²  x⁻¹  x²³  x**2         上标整段读作一个指数，不止一位
 make hermit                  # 通过，仅两个预存在的 draw_todo_f / draw_topbar_f 警告
 make check                   # 全绿：test_math_kernel 272 checks 0 failures，
                              #        math_eval 260/260 (100%)，其余全部 OK
-./hermit --version           # 1.1.1
+./hermit --version           # 1.2.0
 ```
 
 **未能验证**：`make asan` / UBSan 构建在本机跑不起来——`libasan.so.8.0.0` 与 UBSan

@@ -12,6 +12,7 @@
 | [webui.md](webui.md) | 引擎 HTTP + SSE API（`cst-webui/1`） |
 | [webui-schema.md](webui-schema.md) | SSE / state 字段摘要 |
 | [plugins.md](plugins.md) | Skills、插件、MCP（可替换扩展；非 core 工具） |
+| [forge.md](forge.md) | 端侧微应用锻造：spec → 真实签名 APK |
 | [desktop.md](desktop.md) | 归档桌面 GUI 指针 |
 | [compat.md](compat.md) | 平台兼容 |
 | [README-windows.md](README-windows.md) | Windows |

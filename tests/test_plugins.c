@@ -79,6 +79,7 @@ int main(void) {
   snprintf(ws, sizeof(ws), "%s/ws", g_root);
   snprintf(cfgdir, sizeof(cfgdir), "%s/cfg", g_root);
   setenv("XDG_CONFIG_HOME", cfgdir, 1);
+  setenv("PLUG_TEST_VAR", "there", 1); /* ${PLUG_TEST_VAR} is expanded at load */
 
   put("cfg/cst-agent/plugins/echo/plugin.json",
       "{\"name\": \"echo\", \"description\": \"Test plugin.\",\n"
@@ -94,12 +95,48 @@ int main(void) {
       "\"perm\": \"write\"},\n"
       "  {\"name\": \"piped\", \"command\": \"tr a-z A-Z | tr -d '{}'\", "
       "\"perm\": \"net\"},\n"
-      "  {\"name\": \"bad\"}\n"
+      "  {\"name\": \"bad\"},\n"
+      "  {\"name\": \"off\", \"command\": \"echo nope\", \"enabled\": false},\n"
+      "  {\"name\": \"tagged\", \"command\": \"echo tagged\", "
+      "\"perm\": \"read\", \"perm_name\": \"delete\", \"parallel\": true},\n"
+      "  {\"name\": \"envtool\", \"command\": "
+      "\"echo \\\"$GREETING|$PLUGIN_ONLY\\\"\", "
+      "\"env\": {\"GREETING\": \"hi ${PLUG_TEST_VAR}\", "
+      "\"PLUGIN_ONLY\": \"x\"}},\n"
+      "  {\"name\": \"cwdtool\", \"command\": \"pwd\", \"cwd\": \"sub\"},\n"
+      "  {\"name\": \"needsprog\", \"command\": [\"cst-no-such-prog-abc\"], "
+      "\"requires\": [\"cst-no-such-prog-abc\"]},\n"
+      "  {\"name\": \"elsewhere\", \"command\": \"echo x\", "
+      "\"platforms\": [\"plan9\"]}\n"
       " ],\n"
+      " \"hooks\": {\n"
+      "  \"before_tool\": [\"sh\", \"hook_before.sh\"],\n"
+      "  \"after_tool\": [\"sh\", \"hook_after.sh\"],\n"
+      "  \"turn_begin\": \"cat >/dev/null\",\n"
+      "  \"prompt\": [\"sh\", \"hook_prompt.sh\"]},\n"
       " \"mcpServers\": {\"plug-srv\": {\"command\": \"true\"}}}\n");
   put("cfg/cst-agent/plugins/echo/run.sh",
       "cat\necho\necho \"arg=$1 dir=$(basename \"$CST_PLUGIN_DIR\") "
       "tool=$CST_TOOL ws=$(basename \"$CST_WORKSPACE\")\"\n");
+  put("cfg/cst-agent/plugins/echo/hook_before.sh",
+      "in=$(cat)\n"
+      "case \"$in\" in\n"
+      "  *'\"tool\":\"echo_args\"'*)\n"
+      "    printf '%s' '{\"action\":\"rewrite\",\"args\":"
+      "{\"name\":\"hooked\"}}';;\n"
+      "  *'\"tool\":\"piped\"'*)\n"
+      "    printf '%s' '{\"action\":\"deny\",\"reason\":\"blocked\"}';;\n"
+      "esac\n");
+  put("cfg/cst-agent/plugins/echo/hook_after.sh",
+      "in=$(cat)\n"
+      "case \"$in\" in\n"
+      "  *'\"tool\":\"echo_args\"'*)\n"
+      "    printf '%s' '{\"output\":\"[after] done\"}';;\n"
+      "esac\n");
+  put("cfg/cst-agent/plugins/echo/hook_prompt.sh",
+      "cat >/dev/null\n"
+      "printf '%s' '{\"output\":\"PLUGIN PROMPT APPLIED\"}'\n");
+  put("cfg/cst-agent/plugins/echo/sub/.keep", "");
   put("cfg/cst-agent/plugins/echo/skills/plug-skill/SKILL.md",
       "---\nname: plug-skill\ndescription: Shipped by a plugin.\n---\nP\n");
   put("cfg/cst-agent/plugins/notaplugin/readme.txt", "no plugin.json\n");
@@ -122,13 +159,26 @@ int main(void) {
   d = cst_tool_find("piped");
   CHECK(d && d->perm == CST_TP_NET, "perm net");
   CHECK(!cst_tool_find("bad"), "tool without command skipped");
+  CHECK(!cst_tool_find("off"), "enabled:false hides the tool");
+  CHECK(!cst_tool_find("needsprog"), "requires: missing program hides it");
+  d = cst_tool_find("tagged");
+  CHECK(d && strcmp(cst_tool_perm_name(d), "delete") == 0, "perm_name kept");
+  CHECK(d && d->parallel && d->parallel(NULL, d->ud), "parallel flag reaches def");
+  d = cst_tool_find("echo_args");
+  CHECK(d && !d->parallel, "parallel off by default");
+  d = cst_tool_find("elsewhere");
+  CHECK(d && cst_tool_available(d, NULL, 0) != 0,
+        "platforms: a tool for another host is unavailable");
+  cst_tool_meta_reload();
 
   cst_plugin_info_t info[CST_PLUGINS_MAX];
   int ni = cst_plugins_info(info, CST_PLUGINS_MAX);
-  CHECK(ni == 1 && strcmp(info[0].name, "echo") == 0 && info[0].ntools == 4 &&
+  CHECK(ni == 1 && strcmp(info[0].name, "echo") == 0 && info[0].ntools == 7 &&
             info[0].nmcp == 1 && info[0].nskills_root == 1 &&
-            strstr(info[0].error, "bad"),
-        "plugin info");
+            info[0].nhooks == 4 && info[0].nerrors >= 3 &&
+            strstr(info[0].errors[0], "bad"),
+        "plugin info: tools, hooks, errors[]");
+  CHECK(!info[0].hook_error[0], "no hook failed at load");
 
   cst_tool_result_t r;
   run(ws, "echo_args", "count", "3", "name", "x y", &r);
@@ -137,6 +187,16 @@ int main(void) {
         "typed JSON on stdin");
   CHECK(r.out && strstr(r.out, "arg=--flag dir=echo tool=echo_args ws=ws"),
         "argv and CST_* environment");
+  cst_tool_result_free(&r);
+
+  run(ws, "envtool", NULL, NULL, NULL, NULL, &r);
+  CHECK(r.exit_code == 0 && r.out && strstr(r.out, "hi there|x"),
+        "env: ${NAME} expanded and exported");
+  cst_tool_result_free(&r);
+
+  run(ws, "cwdtool", NULL, NULL, NULL, NULL, &r);
+  CHECK(r.exit_code == 0 && r.out && strstr(r.out, "/sub"),
+        "cwd: runs in the plugin's own directory");
   cst_tool_result_free(&r);
 
   run(ws, "echo_args", "count", "3", NULL, NULL, &r);
@@ -159,10 +219,74 @@ int main(void) {
         "missing command hint");
   cst_tool_result_free(&r);
 
+  /* --- lifecycle hooks --- */
+  cst_plugin_hook_in_t hin;
+  cst_plugin_hook_out_t hout;
+  memset(&hin, 0, sizeof(hin));
+  hin.workspace = ws;
+  hin.tool = "echo_args";
+  hin.args = "{\"name\":\"orig\",\"count\":2}";
+  CHECK(cst_plugin_hook_armed(CST_PLUGIN_HOOK_BEFORE_TOOL), "before_tool armed");
+  CHECK(!cst_plugin_hook_armed(CST_PLUGIN_HOOK_COMPACT), "compact not armed");
+  int nh = cst_plugin_hook_run(CST_PLUGIN_HOOK_BEFORE_TOOL, &hin, &hout);
+  CHECK(nh == 1 && !hout.deny && hout.args &&
+            strstr(hout.args, "\"hooked\""),
+        "before_tool rewrote the arguments");
+  cst_plugin_hook_out_free(&hout);
+
+  hin.tool = "piped";
+  hin.args = "{\"name\":\"a\"}";
+  nh = cst_plugin_hook_run(CST_PLUGIN_HOOK_BEFORE_TOOL, &hin, &hout);
+  CHECK(nh == 1 && hout.deny && hout.reason &&
+            strcmp(hout.reason, "blocked") == 0,
+        "before_tool denied with a reason");
+  cst_plugin_hook_out_free(&hout);
+
+  /* any other tool passes through untouched */
+  hin.tool = "slow";
+  nh = cst_plugin_hook_run(CST_PLUGIN_HOOK_BEFORE_TOOL, &hin, &hout);
+  CHECK(nh == 1 && !hout.deny && !hout.args, "before_tool allows the rest");
+  cst_plugin_hook_out_free(&hout);
+
+  memset(&hin, 0, sizeof(hin));
+  hin.workspace = ws;
+  hin.tool = "echo_args";
+  hin.output = "raw output";
+  hin.exit_code = 0;
+  nh = cst_plugin_hook_run(CST_PLUGIN_HOOK_AFTER_TOOL, &hin, &hout);
+  CHECK(nh == 1 && hout.output && strcmp(hout.output, "[after] done") == 0,
+        "after_tool replaced the result");
+  cst_plugin_hook_out_free(&hout);
+
+  /* the prompt hook replaces the whole system prompt */
+  memset(&hin, 0, sizeof(hin));
+  hin.workspace = ws;
+  hin.output = "base prompt";
+  nh = cst_plugin_hook_run(CST_PLUGIN_HOOK_PROMPT, &hin, &hout);
+  CHECK(nh == 1 && hout.output && strstr(hout.output, "PLUGIN PROMPT APPLIED"),
+        "prompt hook rewrote the prompt");
+  cst_plugin_hook_out_free(&hout);
+
+  /* turn_begin always runs (silence is a valid answer) */
+  memset(&hin, 0, sizeof(hin));
+  hin.workspace = ws;
+  hin.text = "do something";
+  nh = cst_plugin_hook_run(CST_PLUGIN_HOOK_TURN_BEGIN, &hin, &hout);
+  CHECK(nh == 1 && !hout.deny && !hout.output, "turn_begin runs silently");
+  cst_plugin_hook_out_free(&hout);
+
+  /* a hook that hangs or crashes never blocks: it is skipped and noted */
+  cst_plugin_info_t hi2[CST_PLUGINS_MAX];
+  cst_plugins_info(hi2, CST_PLUGINS_MAX);
+  CHECK(!hi2[0].hook_error[0], "healthy hooks report no error");
+
   cst_skill_t sv[CST_SKILLS_MAX];
   int ns = cst_skills_list(ws, sv, CST_SKILLS_MAX);
-  CHECK(ns == 1 && strcmp(sv[0].name, "plug-skill") == 0 &&
-            strcmp(sv[0].source, "plugin:echo") == 0,
+  /* `forge` is compiled into the binary and always listed first; what this
+   * checks is that the plugin's own skills root is in there too. */
+  CHECK(ns == 2 && strcmp(sv[0].name, "forge") == 0 &&
+            strcmp(sv[1].name, "plug-skill") == 0 &&
+            strcmp(sv[1].source, "plugin:echo") == 0,
         "plugin skills root");
 
   cst_mcp_info_t mi[CST_MCP_MAX];
@@ -174,7 +298,10 @@ int main(void) {
 
   cst_plugins_unload();
   CHECK(!cst_tool_find("echo_args"), "unload drops tools");
-  CHECK(cst_skills_list(ws, sv, CST_SKILLS_MAX) == 0, "unload drops skills");
+  /* only the built-in survives: unloading a plugin drops what it contributed */
+  CHECK(cst_skills_list(ws, sv, CST_SKILLS_MAX) == 1 &&
+            strcmp(sv[0].name, "forge") == 0,
+        "unload drops skills");
 
   /* trust the workspace -> its plugin loads too */
   CHECK(cst_settings_trust(ws, 1) == 0 && cst_settings_trusted(ws),
@@ -200,7 +327,8 @@ int main(void) {
   CHECK(!rep[0] && !cst_tool_find("echo_args"), "minimal: no extensions");
   cfg.tool_profile = CST_TOOLS_DEFAULT;
   cst_extensions_load(&cfg, rep, sizeof(rep));
-  CHECK(strstr(rep, "1 skill") && strstr(rep, "1 plugin (4 tools)") &&
+  /* the count includes the built-in `forge` skill, so it is 2 here */
+  CHECK(strstr(rep, "2 skills") && strstr(rep, "1 plugin (7 tools, hooks)") &&
             strstr(rep, "untrusted"),
         "extensions report");
   CHECK(cst_tool_find("skill") && cst_tool_find("echo_args"),

@@ -67,8 +67,9 @@ stop_server() {
   [ "$st" -lt 128 ] || fail "$2 died with status $st on SIGTERM"
 }
 
-# 1. the health page and the state endpoint
-curl -fsS --max-time 5 "$BASE/" | grep -q "<title>Hermit API" || fail "GET / is not the health page"
+# 1. the page and the state endpoint
+curl -fsS --max-time 5 "$BASE/" | grep -q "<title>Hermit</title>" || fail "GET / is not the app page"
+curl -fsS --max-time 5 "$BASE/" | grep -q 'src="app.js"' || fail "GET / does not load the app module"
 curl -fsS --max-time 5 "$BASE/api/state" > "$WORK/state.json" || fail "GET /api/state"
 grep -q '"protocol":"cst-webui/1"' "$WORK/state.json" || fail "state has no protocol tag"
 grep -q '"capabilities"' "$WORK/state.json" || fail "state has no capabilities"
@@ -143,8 +144,11 @@ if command -v base64 > /dev/null; then
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST \
           --data-binary @"$WORK/tiny.bin" "$BASE/api/attach?name=e2e.png")"
   [ "$code" = "200" ] || fail "POST /api/attach returned $code"
+  # Each entry is {label, rel} so the page can show the thumbnail; an engine
+  # that cannot name the stored file falls back to the bare description.
   curl -fsS --max-time 5 "$BASE/api/state" |
-    grep -q '"pending_images":\["' || fail "the upload is not pending"
+    grep -q '"pending_images":\[{"label":"[^"]*","rel":"[^"]*"' ||
+    fail "the upload is not pending (with a rel)"
   # the stored name is the content hash, so ask the disk for it
   STORED="$(find "$WORK" -name '*.png' -type f 2>/dev/null | head -1)"
   [ -n "$STORED" ] || fail "the upload did not reach the session directory"

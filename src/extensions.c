@@ -12,6 +12,11 @@
 #include "cst_tools.h"
 #include "cst_util.h"
 
+/* Declared in src/tools/tools_internal.h, which this TU cannot include: that
+ * header pulls in the whole tool-arg ABI, and extensions.c only needs the one
+ * registration entry point. Declared here instead of adding a dependency. */
+int cst_tool_forge_register(void);
+
 static char g_report[256];
 
 const char *cst_extensions_report(void) { return g_report; }
@@ -58,6 +63,10 @@ void cst_extensions_load(const cst_agent_config_t *cfg, char *report,
   free(v);
   if (ns > 0)
     cst_skills_register_tool();
+  /* The forge is not conditional on a skill existing: a shell template is
+   * the only thing it needs, and a workspace that never wrote a spec can
+   * still ask "what is in the store". */
+  cst_tool_forge_register();
   if (cfg->depth == 0)
     cst_subagent_register_tool(ws);
   cst_mcp_start_all(ws);
@@ -67,11 +76,14 @@ void cst_extensions_load(const cst_agent_config_t *cfg, char *report,
     cst_buf_printf(&b, "%d skill%s", ns, ns == 1 ? "" : "s");
   if (np > 0) {
     cst_plugin_info_t info[CST_PLUGINS_MAX];
-    int n = cst_plugins_info(info, CST_PLUGINS_MAX), nt = 0;
-    for (int i = 0; i < n; i++)
+    int n = cst_plugins_info(info, CST_PLUGINS_MAX), nt = 0, nh = 0;
+    for (int i = 0; i < n; i++) {
       nt += info[i].ntools;
-    cst_buf_printf(&b, "%s%d plugin%s (%d tool%s)", b.len ? " · " : "", np,
-                   np == 1 ? "" : "s", nt, nt == 1 ? "" : "s");
+      nh += info[i].nhooks;
+    }
+    cst_buf_printf(&b, "%s%d plugin%s (%d tool%s%s)", b.len ? " · " : "", np,
+                   np == 1 ? "" : "s", nt, nt == 1 ? "" : "s",
+                   nh ? ", hooks" : "");
   }
   int ready = 0, total = 0;
   cst_mcp_counts(&ready, &total);
@@ -92,4 +104,5 @@ void cst_extensions_unload(void) {
   cst_plugins_unload();
   cst_tool_unregister_owner("builtin:skills");
   cst_tool_unregister_owner("builtin:task");
+  cst_tool_unregister_owner("builtin:forge");
 }

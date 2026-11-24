@@ -1,0 +1,202 @@
+{
+  "id": "device-panel",
+  "label": "设备面板",
+  "versionCode": 1,
+  "state": {
+    "battery": "—",
+    "network": "—",
+    "model": "—",
+    "accel": "—",
+    "light": "—",
+    "http": "—",
+    "taps": 0
+  },
+  "screen": {
+    "type": "column",
+    "bg": "#0b0b0b",
+    "pad": 18,
+    "gap": 12,
+    "children": [
+      {
+        "type": "text",
+        "text": "设备面板",
+        "size": 13,
+        "color": "#6f6f6f"
+      },
+      {
+        "type": "row",
+        "gap": 10,
+        "children": [
+          {
+            "type": "button",
+            "text": "读电量",
+            "weight": 1,
+            "minHeight": 64,
+            "bg": "#13261c",
+            "color": "#7ee2a8",
+            "action": {
+              "do": "read",
+              "key": "battery",
+              "from": "battery"
+            }
+          },
+          {
+            "type": "button",
+            "text": "网络",
+            "weight": 1,
+            "minHeight": 64,
+            "bg": "#13261c",
+            "color": "#7ee2a8",
+            "action": {
+              "do": "read",
+              "key": "network",
+              "from": "network"
+            }
+          },
+          {
+            "type": "button",
+            "text": "型号",
+            "weight": 1,
+            "minHeight": 64,
+            "bg": "#13261c",
+            "color": "#7ee2a8",
+            "action": {
+              "do": "read",
+              "key": "model",
+              "from": "model"
+            }
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "text": "电量 {battery}%  ·  网络 {network}  ·  {model}",
+        "size": 19,
+        "color": "#e8e8e8",
+        "padTop": 4,
+        "padBottom": 4
+      },
+      {
+        "type": "divider"
+      },
+      {
+        "type": "row",
+        "gap": 10,
+        "children": [
+          {
+            "type": "button",
+            "text": "加速度计",
+            "weight": 1,
+            "minHeight": 64,
+            "bg": "#12203a",
+            "color": "#8ab4ff",
+            "action": {
+              "do": "sensor",
+              "sensor": "accelerometer",
+              "key": "accel"
+            }
+          },
+          {
+            "type": "button",
+            "text": "光感",
+            "weight": 1,
+            "minHeight": 64,
+            "bg": "#12203a",
+            "color": "#8ab4ff",
+            "action": {
+              "do": "sensor",
+              "sensor": "light",
+              "key": "light"
+            }
+          },
+          {
+            "type": "button",
+            "text": "振动",
+            "weight": 1,
+            "minHeight": 64,
+            "bg": "#12203a",
+            "color": "#8ab4ff",
+            "action": {
+              "do": "vibrate",
+              "ms": 90
+            }
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "text": "加速 {accel}\n光感 {light}",
+        "size": 18,
+        "mono": true,
+        "color": "#9ab4ff",
+        "padTop": 4,
+        "padBottom": 4
+      },
+      {
+        "type": "divider"
+      },
+      {
+        "type": "text",
+        "text": "网络",
+        "size": 13,
+        "color": "#6f6f6f"
+      },
+      {
+        "type": "row",
+        "gap": 10,
+        "children": [
+          {
+            "type": "button",
+            "text": "GET 时间",
+            "weight": 1,
+            "minHeight": 60,
+            "bg": "#2a2412",
+            "color": "#ffd479",
+            "action": {
+              "do": "fetch",
+              "url": "https://example.com",
+              "key": "http"
+            }
+          },
+          {
+            "type": "button",
+            "text": "百度",
+            "weight": 1,
+            "minHeight": 60,
+            "bg": "#2a2412",
+            "color": "#ffd479",
+            "action": {
+              "do": "open",
+              "url": "https://www.baidu.com"
+            }
+          },
+          {
+            "type": "button",
+            "text": "分享",
+            "weight": 1,
+            "minHeight": 60,
+            "bg": "#2a2412",
+            "color": "#ffd479",
+            "action": {
+              "do": "share",
+              "text": "来自锻造应用的问候"
+            }
+          }
+        ]
+      },
+      {
+        "type": "scroll",
+        "weight": 1,
+        "children": [
+          {
+            "type": "text",
+            "text": "{http}",
+            "size": 13,
+            "mono": true,
+            "color": "#8a8a8a"
+          }
+        ]
+      }
+    ]
+  }
+}

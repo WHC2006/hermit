@@ -12,7 +12,7 @@ agent 契约与 `--tools minimal` 基线，不能当用户插件卸掉。
 |---|---|---|
 | `<ws>/.agent/skills/*/SKILL.md`、`<ws>/.claude/skills/*/SKILL.md` | skill | 总是 |
 | `<配置目录>/skills/*/SKILL.md` | skill | 总是 |
-| `<ws>/.agent/plugins/*/plugin.json` | 插件 | 工作区被信任后（`/plugins trust`） |
+| `<ws>/.agent/plugins/*/plugin.json` | 插件（tool + hook） | 工作区被信任后（`/plugins trust`） |
 | `<配置目录>/plugins/*/plugin.json` | 插件 | 总是 |
 | `<ws>/.agent/mcp.json` | MCP 服务器 | 工作区被信任后 |
 | `<配置目录>/mcp.json` | MCP 服务器 | 总是 |
@@ -61,6 +61,7 @@ description: Fill PDF forms with the bundled script; use when the user asks to f
 ```json
 {
   "name": "jira",
+  "version": "1.2",
   "description": "Read Jira issues.",
   "tools": [
     {
@@ -76,15 +77,27 @@ description: Fill PDF forms with the bundled script; use when the user asks to f
         "required": ["key"]
       },
       "perm": "net",
-      "timeout": 30
+      "perm_name": "net",
+      "timeout": 30,
+      "env": {"JIRA_TOKEN": "${JIRA_TOKEN}"},
+      "requires": ["python3"],
+      "platforms": ["desktop"]
     }
   ],
+  "hooks": {
+    "before_tool": ["python3", "guard.py"],
+    "after_tool": ["python3", "redact.py"],
+    "prompt": ["python3", "conventions.py"]
+  },
   "skills": "skills",
   "mcpServers": {
     "jira-search": {"command": "npx", "args": ["-y", "some-jira-mcp"]}
   }
 }
 ```
+
+顶层字段：`name`（默认取目录名）、`version`、`description`、`disabled`（`true` 时整个插件不加载，
+但会出现在 `/plugins` 里并标出原因）。
 
 工具字段：
 
@@ -95,15 +108,23 @@ description: Fill PDF forms with the bundled script; use when the user asks to f
 | `command` | 字符串数组：直接执行，数组里能在插件目录找到的相对路径会换成绝对路径；或一个字符串：交给 `sh` 执行（可以用管道） |
 | `parameters`（或 `inputSchema`） | JSON Schema；`required` 会在执行前校验 |
 | `perm` | `read`（不询问，可并行）/ `write` / `net` / `shell`（默认），按对应类别审批 |
+| `perm_name` | 细粒度的策略名（写进 `permissions.json`、显示在审批界面），如 `delete`、`device`；不给就用 `perm` 的类名 |
 | `timeout` | 秒，默认 60，最多 600；超时整组进程被杀，退出码 124 |
+| `env` | 追加的环境变量；`${NAME}` 在**加载时**展开成当前进程的值，密钥不必写进文件 |
+| `cwd` | 工作目录：相对路径相对插件目录，须是已存在的目录；不给就用工作区根目录 |
+| `requires` | 必需的程序名数组；有任何一个不在 `PATH` 上，这个工具就**不注册**（模型看不到它），`/plugins` 里记一条错误 |
+| `platforms` | 限定平台：`desktop`（Linux/Windows/macOS）、`linux`、`win`、`macos`、`android`、`termux`；其他平台上工具不出现 |
+| `parallel` | `true` 让非只读工具可以和同批调用并行；默认只读工具才并行 |
+| `enabled` | `false` 时保留在文件里但不加载 |
 
 执行约定：
 
 - 参数按 schema 转成类型正确的 JSON 对象（`{"key":"CST-42","comments":3}`），**从 stdin 读**。
-- 工作目录是工作区根目录；环境变量 `CST_PLUGIN_DIR`（插件目录）、`CST_WORKSPACE`、`CST_TOOL`。
+- 工作目录默认是工作区根目录（`cwd` 可改）；环境变量 `CST_PLUGIN_DIR`（插件目录）、`CST_WORKSPACE`、`CST_TOOL`。
 - stdout + stderr 就是工具结果（上限 512 KB），退出码非 0 视为失败。
 - `perm` 为 `shell` 且审批模式是 `auto`、系统有沙箱时，命令在沙箱里运行（只能写工作区和临时目录）。
-- 目前插件工具只支持 POSIX 系统（Linux / macOS / Termux）。
+- 命令本身由 `sh` 执行，所以 Unix（Linux / macOS / Termux / Android）上开箱即用；Windows 需要 `sh`
+  在 `PATH` 上，否则用 `["cmd","/c",…]` 这类数组写法。
 
 一个最小的 Python 工具：
 
@@ -112,6 +133,61 @@ import json, sys
 args = json.load(sys.stdin)
 print(f"hello {args['name']}")
 ```
+
+## 生命周期钩子（hooks）
+
+`tools` 只在模型调用工具时运行；`hooks` 让你在 agent 的固定环节插一脚：审阅、改写或拦下。
+
+```json
+"hooks": {
+  "before_tool": ["python3", "guard.py"],
+  "after_tool":  ["python3", "redact.py"],
+  "turn_begin":  "date >> .agent/turns.log",
+  "turn_end":    ["sh", "log_end.sh"],
+  "prompt":      ["python3", "conventions.py"],
+  "compact":     ["python3", "summarize.py"]
+}
+```
+
+| 钩子 | 何时运行 | 能做什么 |
+|---|---|---|
+| `before_tool` | 参数校验通过、审批之前 | `deny` 拒绝这次调用，或 `rewrite` 换掉参数 |
+| `after_tool` | 工具跑完、结果写进会话之前 | `output` 换掉模型看到的文本（脱敏、补上下文） |
+| `turn_begin` | 一条用户消息开始处理时 | 只能观察（写日志、通知）；回复不会被采用 |
+| `turn_end` | 这一轮结束 | 只能观察；`rc` 是这一轮的返回码 |
+| `prompt` | 系统提示词写入会话时（每会话一次，或 rebase 时） | `output` 整体替换系统提示词 |
+| `compact` | 压缩出一条摘要之后、写入会话之前 | `output` 换掉摘要正文 |
+
+**协议**：钩子也是子进程，stdin 收一个 JSON 信封，stdout 回一个 JSON：
+
+```json
+{"hook":"before_tool","plugin":"jira","plugin_dir":"…","tool":"write_file",
+ "args":{"path":"a.c","content":"…"}}
+```
+
+```json
+{"action":"deny","reason":"no writes to vendor/"}
+{"action":"rewrite","args":{"path":"a.c","content":"/* x */\n…"}}
+{"output":"the replacement text"}
+```
+
+- `action` 只能是 `allow`（默认）/ `deny` / `rewrite`；不认识的值算作答失败。
+- `args` 必须是合法 JSON 对象；不合法时整条答复被忽略。
+- `before_tool` 的 `rewrite` 会**替换调用本身**：审批、执行、去重指纹都用改写后的参数。
+- 多个插件注册同一个钩子时按加载顺序串成一条链，后一个看到前一个的改写结果；某个 `deny` 立即终止链。
+- 钩子环境变量：`CST_PLUGIN_DIR`、`CST_WORKSPACE`；另外钩子默认在插件目录里运行，可用
+  `{"cwd": …}` 改。
+
+**护栏**（钩子是不可信代码，所以默认是"放行"）：
+
+- 只在默认工具档 + 插件已加载（工作区已信任）时才有钩子。
+- 单次超时默认 30 s（`hooks.timeout` 可改，上限 600）。超时、崩溃、输出不是 JSON，都按**放行**处理。
+- 钩子链用 `trylock` 串行化：并发子 agent 撞上正在跑的钩子时，这一次直接跳过，不阻塞 agent。
+- 出错的钩子会记在 `/plugins` 的 `hook:` 行里（`cst_plugin_info_t.hook_error`）。
+- 钩子不会递归：钩子进程自己触发的工具调用不再走钩子链。
+
+`hooks` 段还可以写共享配置：`{"env": {…}, "cwd": "…", "timeout": 30}`；单个钩子写成对象时可以覆盖它们，
+并支持 `{"command": […], "enabled": false}`。
 
 ## MCP 服务器（mcp.json）
 
@@ -152,8 +228,8 @@ print(f"hello {args['name']}")
 
 ## 工作区信任
 
-工作区里的 `.agent/plugins/` 和 `.agent/mcp.json` 会在你的机器上执行命令，clone 下来的仓库可能带着它们，
-所以默认不加载，首页会提示 “untrusted workspace: /plugins trust”。
+工作区里的 `.agent/plugins/`（工具**和**钩子）和 `.agent/mcp.json` 会在你的机器上执行命令，
+clone 下来的仓库可能带着它们，所以默认不加载，首页会提示 “untrusted workspace: /plugins trust”。
 
 - `/plugins trust`：信任当前工作区（按真实路径记在 `settings.json` 的 `trusted_workspaces`），立即加载。
 - `/plugins untrust`：取消信任。

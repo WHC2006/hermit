@@ -413,6 +413,13 @@ typedef struct {
 
 /* --- agent loop --- */
 cst_agent_t *cst_agent_create(const cst_agent_config_t *cfg);
+/* Fill in what a caller without a command line cannot: provider, api_base,
+ * model and effort from settings.json + the provider presets, and the saved
+ * API key from credentials. Only empty fields are touched, so an explicit
+ * choice always wins. This is the subset of main.c's option handling that a
+ * native host (the Android JNI shell) needs; the CLI keeps its own richer
+ * version because it also parses flags and environment. */
+void cst_agent_config_defaults(cst_agent_config_t *cfg);
 void cst_agent_destroy(cst_agent_t *a);
 int cst_agent_run_turn(cst_agent_t *a, const char *user_text, char *err,
                        size_t err_sz);

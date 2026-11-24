@@ -259,7 +259,8 @@ static void test_window_trim(const char *root) {
       break;
     memset(big, 'x', chunk);
     big[chunk] = 0;
-    append_msg(s, CST_ROLE_USER, big, NULL, NULL);
+    append_msg(s, CST_ROLE_USER, big, NULL, NULL); /* copies */
+    free(big);
   }
 
   int ws2 = cst_agent_window_start(a);

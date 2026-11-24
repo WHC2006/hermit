@@ -58,6 +58,12 @@ typedef struct {
   i128 n, d; /* d > 0, gcd(|n|,d) == 1, and n == 0 implies d == 1 */
 } rat_t;
 
+/** A rational from two parts. Named rather than braced because i128 is a
+ *  struct on 32-bit targets: a two-element brace list is a brace-elision
+ *  warning there and a compile error under -Werror. Declared here because
+ *  the constructors below use it before the definition. */
+static rat_t rat_make(i128 n, i128 d);
+
 static i128 i128_abs(i128 a) { return cst_i128_abs(a); }
 
 static i128 i128_gcd(i128 a, i128 b) {
@@ -256,7 +262,7 @@ static int rat_exact_pow(rat_t base, rat_t e, rat_t *out) {
   rat_t root;
   if (!rat_exact_root(base, e.d, &root))
     return 0;
-  rat_t val = {cst_i128_from_int(1), cst_i128_from_int(1)};
+  rat_t val = rat_make(cst_i128_from_int(1), cst_i128_from_int(1));
   for (int64_t i = 0; i < p; i++)
     if (rat_mul(val, root, &val) != 0)
       return 0;
@@ -281,8 +287,20 @@ static void rat_norm(rat_t *r, i128 n, i128 d) {
   r->d = cst_i128_div(d, g);
 }
 
+static rat_t rat_make(i128 n, i128 d) {
+  rat_t r;
+  r.n = n;
+  r.d = d;
+  return r;
+}
+
 static rat_t rat_i(i128 v) {
-  rat_t r = {v, cst_i128_from_int(1)};
+  /* Field by field, not `{v, one}`: i128 is a struct on targets without
+   * __int128 (i686, and anything else 32-bit), so a brace list that works
+   * for a native scalar trips -Wmissing-braces there. */
+  rat_t r;
+  r.n = v;
+  r.d = cst_i128_from_int(1);
   return r;
 }
 
@@ -296,7 +314,7 @@ static int rat_add(rat_t a, rat_t b, rat_t *out) {
 }
 
 static int rat_sub(rat_t a, rat_t b, rat_t *out) {
-  rat_t nb = {cst_i128_neg(b.n), b.d};
+  rat_t nb = rat_make(cst_i128_neg(b.n), b.d);
   return rat_add(a, nb, out);
 }
 
@@ -838,14 +856,16 @@ static void print_node_latex(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
   cst_buf_puts(b, "?");
 }
 
-/* Canonical text of a node, cached on the node. */
+/* Canonical text of a node, cached on the node. The cache lives in the same
+ * arena as the node: the arena is released as a block, so a malloc'd key
+ * would outlive it. */
 static const char *node_key(cst_math_t *m, node *n) {
   if (n->key)
     return n->key;
   cst_buf_t b = {0};
   print_node(m, n, 0, &b);
-  char *s = cst_buf_steal(&b);
-  n->key = s ? s : m_text(m, "?");
+  n->key = b.buf ? m_text(m, b.buf) : m_text(m, "?");
+  cst_buf_free(&b);
   return n->key;
 }
 
@@ -2115,7 +2135,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
         poly_push(out, t);
         return 0;
       }
-      rat_t r = {cst_i128_from_i64(0), cst_i128_from_i64(1)};
+      rat_t r = rat_make(cst_i128_from_i64(0), cst_i128_from_i64(1));
       int have = arg->kind == N_NUM;
       if (have) {
         r = arg->num;
@@ -2622,7 +2642,7 @@ static node *poly_to_node(cst_math_t *m, poly *p) {
     if (t->mono && !body)
       return NULL;
     int neg = rat_neg(t->coef);
-    rat_t mag = {i128_abs(t->coef.n), t->coef.d};
+    rat_t mag = rat_make(i128_abs(t->coef.n), t->coef.d);
     node *tn;
     if (!body) {
       tn = num_node(m, mag);
@@ -3833,7 +3853,8 @@ static void cond_excluded(cst_math_t *m, const upoly_t *g, int var,
       goto name_the_factor;
     rat_t nb = g->c[1];
     nb.n = cst_i128_neg(nb.n);
-    rat_t s1 = {sq, 1}, s2 = {cst_i128_neg(sq), cst_i128_from_i64(1)}, p1, p2;
+    rat_t s1 = rat_make(sq, cst_i128_from_int(1));
+    rat_t s2 = rat_make(cst_i128_neg(sq), cst_i128_from_i64(1)), p1, p2;
     if (rat_add(nb, s1, &p1) != 0 || rat_add(nb, s2, &p2) != 0 ||
         rat_div(p1, n2a, &r1) != 0 || rat_div(p2, n2a, &r2) != 0)
       goto name_the_factor;
@@ -4128,7 +4149,9 @@ static char *solve_biquadratic(cst_math_t *m, node *f, int var,
              "roots would need nested radicals";
       return NULL;
     }
-    rat_t two_a, nb = bq, p1, p2, s1 = {sq, 1}, s2 = {cst_i128_neg(sq), cst_i128_from_i64(1)};
+    rat_t two_a, nb = bq, p1, p2;
+    rat_t s1 = rat_make(sq, cst_i128_from_int(1));
+    rat_t s2 = rat_make(cst_i128_neg(sq), cst_i128_from_i64(1));
     nb.n = cst_i128_neg(nb.n);
     if (rat_mul(rat_i(cst_i128_from_i64(2)), a, &two_a) != 0 ||
         rat_add(nb, s1, &p1) != 0 || rat_add(nb, s2, &p2) != 0 ||

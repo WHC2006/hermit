@@ -43,6 +43,12 @@ int main(void) {
   snprintf(cfg.workspace_root, sizeof(cfg.workspace_root), "%s", dir);
 
   char *solo = cst_agent_build_prompt(&cfg, CST_PROTO_NATIVE_EOS, NULL);
+  /* The product is Hermit; the old name is a compatibility alias for the
+   * binary and the config directory, not something the model should call
+   * itself. Without this the assistant introduced itself as "CST-Agent" in
+   * the middle of a UI that says Hermit everywhere. */
+  need(solo, "You are Hermit", "the prompt names the product");
+  EXPECT(solo && !strstr(solo, "CST-Agent"), "and not the former name");
   need(solo, "run in parallel", "parallel reads");
   need(solo, "[truncated bytes=", "truncation protocol");
   need(solo, "evidence_read", "evidence follow-up");

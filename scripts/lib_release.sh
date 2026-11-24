@@ -46,7 +46,7 @@ cst_host_release_arch() {
 cst_release_asset_urls() {
   local ver="$1" name="$2"
   local server="${CST_GITEA:-${GITHUB_SERVER_URL:-https://git.whcself.xyz}}"
-  local repo="${CST_REPO:-${GITHUB_REPOSITORY:-WHC/CST-agent}}"
+  local repo="${CST_REPO:-${GITHUB_REPOSITORY:-WHC/Hermit}}"
   printf '%s\n' \
     "$server/$repo/releases/download/v$ver/$name" \
     "https://ghfast.top/$server/$repo/releases/download/v$ver/$name"

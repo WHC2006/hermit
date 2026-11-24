@@ -359,7 +359,7 @@ int main(void) {
   CHECK_HAS(cst_math_integrate_text(k, "1/(x^2-1)", "x"), "ln(abs(x - 1))");
   /* The poles travel as a domain restriction: the answer no longer shows the
    * denominator, so dropping them would silently widen where it holds. */
-  (void)cst_math_integrate_text(k, "1/(x^2-1)", "x");
+  free(cst_math_integrate_text(k, "1/(x^2-1)", "x"));
   ok(strstr(cst_math_conditions(k), "x != 1") != NULL,
      "integral of 1/(x^2-1) reports x != 1", cst_math_conditions(k));
   ok(strstr(cst_math_conditions(k), "x != -1") != NULL,

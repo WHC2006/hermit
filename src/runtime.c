@@ -23,6 +23,9 @@ typedef struct {
   volatile int cancel;
   unsigned long revision;
   double started_ms, finished_ms;
+  /* When a cancel found this job running and non-interruptible: see
+   * protect_or_cancel_locked. 0 means "no protected cancel pending". */
+  double protected_ms;
   char id[32], kind[24], resource[4096], status[32], cause[64];
   char *output;
   cst_buf_t live;
@@ -285,13 +288,33 @@ unsigned long cst_runtime_begin(cst_runtime_t *r, const char *goal) {
   event_locked(r, "task_started", ""); save_locked(r);
   unsigned long v = r->revision; pthread_mutex_unlock(&r->mu); return v;
 }
+/* Refuse to interrupt a running job whose side effects we cannot undo. The
+ * job keeps running (and keeps its resource) until it finishes on its own.
+ *
+ * The danger this protects against is a *stuck* job: nothing else can use
+ * the workspace while a protected job holds it, so if the job never returns
+ * the whole session is wedged -- every later write is refused with "a job
+ * owns this workspace". A second cancel therefore escalates (see
+ * cancel_locked / cst_job_cancel), so a hung job can always be released. */
+static void protect_locked(job_t *j) {
+  snprintf(j->status, sizeof(j->status), "running_protected");
+  j->protected_ms = os_now_ms();
+}
 static void cancel_locked(cst_runtime_t *r, const char *source, int force) {
   snprintf(r->cause, sizeof(r->cause), "%s", source);
   for (int i = 0; i < JOBS; i++) {
     job_t *j = &r->jobs[i]; if (!j->created || j->finished) continue;
     snprintf(j->cause, sizeof(j->cause), "%s", source);
+    /* A job that has not started yet has no side effect to protect: it must
+     * always take the flag. Otherwise it stays parked in job_main's wait loop
+     * -- it is marked "queued", so conflict_locked() counts it as an occupant,
+     * and since it never runs it never finishes, so every later command queues
+     * behind it forever. (A job that is already running keeps its protection:
+     * letting "rm -rf" finish beats killing it halfway.) A hung protected job
+     * is released by an explicit second cst_job_cancel, not by this
+     * broadcast path -- steering must not kill a job it merely re-scoped. */
     if (j->interruptible || force || !strcmp(j->status, "queued")) j->cancel = 1;
-    else snprintf(j->status, sizeof(j->status), "running_protected");
+    else protect_locked(j);
   }
   event_locked(r, "cancel_requested", source);
 }
@@ -489,8 +512,14 @@ int cst_job_cancel(cst_runtime_t *r, const char *id, int force, const char *sour
   for (int i = 0; i < JOBS; i++) {
     job_t *j = &r->jobs[i]; if (!j->created || j->finished || strcmp(j->id, id)) continue;
     snprintf(j->cause, sizeof(j->cause), "%s", source);
-    if (j->interruptible || force || !strcmp(j->status, "queued")) j->cancel = 1;
-    else snprintf(j->status, sizeof(j->status), "running_protected");
+    /* Same escalation as cancel_locked: the first cancel protects a running
+     * job, a second one releases it (it did not stop, so it is hung). */
+    if (j->interruptible || force || !strcmp(j->status, "queued") ||
+        j->protected_ms > 0) {
+      j->cancel = 1;
+    } else {
+      protect_locked(j);
+    }
     event_locked(r, "job_cancel_requested", id); rc = 0;
   }
   pthread_mutex_unlock(&r->mu); return rc;
@@ -600,7 +629,8 @@ static int runtime_tool(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c, cst
     if (!strcmp(argument(c, "force"), "true")) {
       out->out = strdup("error: forced interruption requires the user's job control, not a model decision"); out->out_len = strlen(out->out); out->exit_code = 1; return 0;
     }
-    code = cst_job_cancel(r, argument(c, "job_id"), 0, "agent_request") != 0;
+    int crc = cst_job_cancel(r, argument(c, "job_id"), 0, "agent_request");
+    code = crc != 0;
     text = strdup(code ? "error: active job not found" : "cancellation requested; check job status");
   } else if (!strcmp(c->name, "evidence_read")) {
     const char *id = argument(c, "evidence_id");

@@ -79,7 +79,7 @@ int cst_worktree_create(const char *ws, const char *files, char *out, size_t n, 
   int code; char *tree = run(ws, &cmd, &code);
   char hash[65] = ""; if (!code) sscanf(tree, "%64s", hash); free(tree);
   if (strlen(hash) != 40 && strlen(hash) != 64) { snprintf(err, en, "Git checkpoint failed; non-Git workspaces use the synchronous task tool"); pthread_mutex_unlock(&git_mu); return -1; }
-  cst_buf_printf(&cmd, "printf 'CST worker checkpoint\\n' | GIT_AUTHOR_NAME=CST-Agent GIT_AUTHOR_EMAIL=cst@localhost GIT_COMMITTER_NAME=CST-Agent GIT_COMMITTER_EMAIL=cst@localhost git commit-tree %s", hash);
+  cst_buf_printf(&cmd, "printf 'Hermit worker checkpoint\\n' | GIT_AUTHOR_NAME=Hermit GIT_AUTHOR_EMAIL=hermit@localhost GIT_COMMITTER_NAME=Hermit GIT_COMMITTER_EMAIL=hermit@localhost git commit-tree %s", hash);
   char *commit = run(ws, &cmd, &code); hash[0] = 0; if (!code) sscanf(commit, "%64s", hash); free(commit);
   if (strlen(hash) != 40 && strlen(hash) != 64) { snprintf(err, en, "cannot create private checkpoint"); pthread_mutex_unlock(&git_mu); return -1; }
   cst_buf_puts(&cmd, "git worktree add --detach "); quote(&cmd, out); cst_buf_printf(&cmd, " %s", hash);
