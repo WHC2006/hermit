@@ -27,6 +27,7 @@ typedef struct {
   int vision;      /* 1 takes images, 0 text only, -1 unknown */
   int cache_style; /* cst_cache_style_t */
   int reasoning;   /* takes OpenAI-style reasoning_effort */
+  int api_style;   /* cst_api_style_t: which OpenAI wire to use */
   int has_price;
   cst_price_t price;
   /* Layers that supplied anything, highest first: "user+api+built-in",

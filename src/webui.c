@@ -1606,7 +1606,7 @@ static int h_config(cst_http_conn_t *c, void *ud) {
     bad = "模型名无效（1-127 个可见字符）";
   else if (effort && (!cJSON_IsString(effort) ||
                       !cst_effort_valid(effort->valuestring)))
-    bad = "推理强度只能是 low / medium / high / max";
+    bad = "推理强度只能是 none / low / medium / high / xhigh / max";
   int a = 0;
   if (!bad && approval && (!cJSON_IsString(approval) ||
                            cst_approval_parse(approval->valuestring, &a) != 0))

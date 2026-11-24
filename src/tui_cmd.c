@@ -355,27 +355,33 @@ static void cmd_key(tui_t *t, char *arg, int *quit) {
 static void cmd_effort(tui_t *t, char *arg, int *quit) {
   (void)quit;
   cst_agent_config_t *cfg = cst_agent_config_mut(t->agent);
-  static const char *const names[] = {"low", "medium", "high", "max"};
-  static const char *const desc[] = {"quick answers, little thinking",
-                                     "balanced (default)",
-                                     "thinks longer on hard problems",
-                                     "maximum thinking, slowest"};
+  static const char *const names[] = {"none", "low", "medium", "high", "xhigh",
+                                      "max"};
+  static const char *const desc[] = {
+      "no thinking (fastest; the only level some tools accept)",
+      "quick answers, little thinking",
+      "balanced (default)",
+      "thinks longer on hard problems",
+      "the deepest level before max",
+      "maximum thinking, slowest"};
   const char *want = NULL;
   if (arg && arg[0]) {
     if (!cst_effort_valid(arg)) {
-      push_system_line(t, "Unknown effort '%s' (low medium high max)", arg);
+      push_system_line(t,
+                       "Unknown effort '%s' (none low medium high xhigh max)",
+                       arg);
       return;
     }
     want = arg;
   } else {
-    char items[4][128];
-    int cur_idx = 1;
-    for (int i = 0; i < 4; i++) {
+    char items[6][128];
+    int cur_idx = 2;
+    for (int i = 0; i < 6; i++) {
       snprintf(items[i], 128, "%-7s %s", names[i], desc[i]);
       if (strcmp(names[i], cfg->effort) == 0)
         cur_idx = i;
     }
-    int pick = picker_run(t, "Reasoning effort", items, 4, cur_idx);
+    int pick = picker_run(t, "Reasoning effort", items, 6, cur_idx);
     if (pick < 0)
       return;
     want = names[pick];
@@ -1899,7 +1905,8 @@ static const slash_cmd_t SLASH[] = {
      cmd_provider},
     {"key", "apikey", "", "enter or replace the provider's API key", 0,
      cmd_key},
-    {"effort", "think", "[low|medium|high|max]", "reasoning effort", 0,
+    {"effort", "think", "[none|low|medium|high|xhigh|max]", "reasoning effort",
+     0,
      cmd_effort},
     {"protocol", "", "[name]", "pick or set the tool-call protocol", 0,
      cmd_protocol},

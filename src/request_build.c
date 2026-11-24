@@ -430,6 +430,11 @@ void agent_fill_request(cst_agent_t *a, cst_llm_request_t *req,
   req->request_gate_ud = a->cfg.request_gate_ud;
   req->reasoning_effort =
       cst_effort_wire(a->cfg.provider, a->cfg.model, a->cfg.effort);
+  /* Chat Completions unless the model asks for the Responses wire (the
+   * registry says so, or a 400 taught this agent). */
+  int learned = a->api_style_off == CST_API_RESPONSES &&
+                strcmp(a->api_style_model, a->cfg.model) == 0;
+  req->api_style = learned ? CST_API_RESPONSES : a->caps.api_style;
   req->msgs = rm->msgs;
   req->nmsgs = rm->n;
   req->session_path = cst_session_path(a->session);

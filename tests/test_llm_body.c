@@ -625,6 +625,115 @@ static void test_document_parts(void) {
   cst_attach_free(img);
 }
 
+/* The Responses wire: same conversation, flat item list, tools one level up,
+ * system prompt in "instructions", tool results answered by call_id. */
+static void test_responses_body(void) {
+  cst_message_t m[4];
+  m[0] = msg(CST_ROLE_SYSTEM, "be brief");
+  m[1] = msg(CST_ROLE_USER, "go");
+  m[2] = msg(CST_ROLE_ASSISTANT, "reading a.c now");
+  m[2].tool_calls_json =
+      "[{\"id\":\"call_9\",\"type\":\"function\",\"function\":{\"name\":"
+      "\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.c\\\"}\"}}]";
+  m[3] = msg(CST_ROLE_TOOL, "hello");
+  snprintf(m[3].tool_call_id, sizeof(m[3].tool_call_id), "call_9");
+  cst_llm_request_t r;
+  memset(&r, 0, sizeof(r));
+  r.model = "gpt-6-luna";
+  r.api_style = CST_API_RESPONSES;
+  r.reasoning_effort = "high";
+  r.max_tokens = 4096;
+  r.enable_tools = 1;
+  r.msgs = m;
+  r.nmsgs = 4;
+  cJSON *j = build_req(&r);
+  EXPECT(!cJSON_GetObjectItemCaseSensitive(j, "messages"),
+         "no chat messages[] on the responses wire");
+  const cJSON *ins = cJSON_GetObjectItemCaseSensitive(j, "instructions");
+  EXPECT(cJSON_IsString(ins) && strcmp(ins->valuestring, "be brief") == 0,
+         "system prompt goes to instructions");
+  const cJSON *mo = cJSON_GetObjectItemCaseSensitive(j, "max_output_tokens");
+  EXPECT(cJSON_IsNumber(mo) && mo->valueint == 4096, "max_output_tokens");
+  const cJSON *eff =
+      cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(
+                                           j, "reasoning"),
+                                       "effort");
+  EXPECT(cJSON_IsString(eff) && strcmp(eff->valuestring, "high") == 0,
+         "reasoning.effort");
+  const cJSON *input = cJSON_GetObjectItemCaseSensitive(j, "input");
+  EXPECT(cJSON_IsArray(input), "input[] present");
+  /* user message, assistant function_call, its output */
+  const cJSON *u = cJSON_GetArrayItem(input, 0);
+  const cJSON *ut = cJSON_GetObjectItemCaseSensitive(u, "type");
+  EXPECT(cJSON_IsString(ut) && strcmp(ut->valuestring, "message") == 0,
+         "user item is a message");
+  const cJSON *fc = NULL, *fco = NULL;
+  for (int i = 0; i < cJSON_GetArraySize(input); i++) {
+    const cJSON *it = cJSON_GetArrayItem(input, i);
+    const cJSON *t = cJSON_GetObjectItemCaseSensitive(it, "type");
+    if (!cJSON_IsString(t))
+      continue;
+    if (strcmp(t->valuestring, "function_call") == 0)
+      fc = it;
+    if (strcmp(t->valuestring, "function_call_output") == 0)
+      fco = it;
+  }
+  const cJSON *call_id =
+      cJSON_GetObjectItemCaseSensitive(fc, "call_id");
+  EXPECT(cJSON_IsString(call_id) && strcmp(call_id->valuestring, "call_9") == 0,
+         "assistant call becomes function_call with its call_id");
+  const cJSON *out_id = cJSON_GetObjectItemCaseSensitive(fco, "call_id");
+  EXPECT(cJSON_IsString(out_id) && strcmp(out_id->valuestring, "call_9") == 0,
+         "tool result answers that call_id");
+  /* The text part type follows the role: an assistant message is output and
+   * only takes "output_text" (the API rejects "input_text" there). */
+  int saw_asst_text = 0, saw_user_text = 0, bad_type = 0;
+  for (int i = 0; i < cJSON_GetArraySize(input); i++) {
+    const cJSON *it = cJSON_GetArrayItem(input, i);
+    const cJSON *role = cJSON_GetObjectItemCaseSensitive(it, "role");
+    const cJSON *parts = cJSON_GetObjectItemCaseSensitive(it, "content");
+    const cJSON *p = NULL;
+    cJSON_ArrayForEach(p, parts) {
+      const cJSON *pt = cJSON_GetObjectItemCaseSensitive(p, "type");
+      if (!cJSON_IsString(pt) || strcmp(pt->valuestring, "input_text") != 0)
+        continue;
+      if (cJSON_IsString(role) && strcmp(role->valuestring, "assistant") == 0)
+        bad_type = 1;
+      if (cJSON_IsString(role) && strcmp(role->valuestring, "user") == 0)
+        saw_user_text = 1;
+    }
+    if (cJSON_IsString(role) && strcmp(role->valuestring, "assistant") == 0) {
+      const cJSON *p0 = cJSON_GetArrayItem(parts, 0);
+      const cJSON *pt = cJSON_GetObjectItemCaseSensitive(p0, "type");
+      if (cJSON_IsString(pt) && strcmp(pt->valuestring, "output_text") == 0)
+        saw_asst_text = 1;
+    }
+  }
+  EXPECT(saw_user_text && !bad_type,
+         "user text parts are input_text, assistant parts never are");
+  EXPECT(saw_asst_text, "assistant text parts are output_text");
+  const cJSON *tools = cJSON_GetObjectItemCaseSensitive(j, "tools");
+  const cJSON *ft = cJSON_GetArrayItem(tools, 0);
+  EXPECT(cJSON_IsArray(tools) && ft &&
+             cJSON_GetObjectItemCaseSensitive(ft, "name") != NULL,
+         "tools are flattened (name at the top level)");
+  EXPECT(cJSON_GetObjectItemCaseSensitive(ft, "function") == NULL,
+         "no nested function object in responses tools");
+  /* "none" goes out unchanged: the Responses wire takes the same enum
+   * (none|low|medium|high|xhigh|max) and gpt-6 rejects "minimal" outright
+   * ("Unsupported value: 'minimal' ... Supported values are: 'none', ..."). */
+  cJSON_Delete(j);
+  r.reasoning_effort = "none";
+  j = build_req(&r);
+  const cJSON *eff2 =
+      cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(
+                                           j, "reasoning"),
+                                       "effort");
+  EXPECT(cJSON_IsString(eff2) && strcmp(eff2->valuestring, "none") == 0,
+         "effort none is sent as none on the responses wire");
+  cJSON_Delete(j);
+}
+
 int main(void) {
   test_images_off();
   test_images_on();
@@ -639,6 +748,7 @@ int main(void) {
   test_tool_calls_and_null_content();
   test_merge_and_orphan_tool();
   test_tool_cap_head_tail();
+  test_responses_body();
   if (nfail) {
     fprintf(stderr, "test_llm_body: %d failed\n", nfail);
     return 1;

@@ -30,6 +30,7 @@ typedef struct {
   int ncalls;
   char ids[MAX_CALLS][64];
   char names[MAX_CALLS][64];
+  char extra[MAX_CALLS][256]; /* provider signature blob, "" when none */
   char *args[MAX_CALLS]; /* NULL = invalid */
   int args_null[MAX_CALLS];
   int nopen;
@@ -46,13 +47,14 @@ static void on_delta(const char *d, size_t n, void *ud) {
 }
 
 static void on_tool(const char *id, const char *name, const char *args,
-                    void *ud) {
+                    const char *extra, void *ud) {
   capture_t *c = ud;
   if (c->ncalls >= MAX_CALLS)
     return;
   int i = c->ncalls++;
   snprintf(c->ids[i], sizeof(c->ids[i]), "%s", id ? id : "");
   snprintf(c->names[i], sizeof(c->names[i]), "%s", name ? name : "");
+  snprintf(c->extra[i], sizeof(c->extra[i]), "%s", extra ? extra : "");
   c->args[i] = args ? strdup(args) : NULL;
   c->args_null[i] = args == NULL;
   if (i == 0)
@@ -73,6 +75,62 @@ static void capture_free(capture_t *c) {
 }
 
 static char g_dir[256];
+static int g_api_style; /* CST_API_RESPONSES for the responses replay */
+static void write_fixture(const char *sse);
+static int replay(const char *dir, int seq, const char *chunk, capture_t *c,
+                  cst_llm_stats_t *st);
+#define NCHUNKS 4
+static const char *CHUNKS[] = {"1", "7", "64", "4096"};
+
+/* Responses API stream: reasoning summary, answer text, one function call
+ * whose arguments arrive in fragments, then usage. */
+static void test_responses_stream(void) {
+  g_api_style = CST_API_RESPONSES;
+  write_fixture(
+      "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n"
+      "data: {\"type\":\"response.reasoning_summary_text.delta\","
+      "\"delta\":\"look first\"}\n\n"
+      "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi \"}\n\n"
+      "data: {\"type\":\"response.output_text.delta\",\"delta\":\"there\"}\n\n"
+      "data: {\"type\":\"response.output_item.added\",\"output_index\":1,"
+      "\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\","
+      "\"call_id\":\"call_1\",\"name\":\"read_file\",\"arguments\":\"\"}}\n\n"
+      "data: {\"type\":\"response.function_call_arguments.delta\","
+      "\"item_id\":\"fc_1\",\"delta\":\"{\\\"path\\\":\"}\n\n"
+      "data: {\"type\":\"response.function_call_arguments.delta\","
+      "\"item_id\":\"fc_1\",\"delta\":\"\\\"a.c\\\"}\"}\n\n"
+      "data: {\"type\":\"response.function_call_arguments.done\","
+      "\"item_id\":\"fc_1\",\"arguments\":\"{\\\"path\\\":\\\"a.c\\\"}\"}\n\n"
+      "data: {\"type\":\"response.completed\",\"response\":{\"usage\":"
+      "{\"input_tokens\":120,\"output_tokens\":30,\"input_tokens_details\":"
+      "{\"cached_tokens\":100},\"output_tokens_details\":"
+      "{\"reasoning_tokens\":12}}}}\n\n");
+  for (int k = 0; k < NCHUNKS; k++) {
+    capture_t c;
+    cst_llm_stats_t st;
+    int rc = replay(g_dir, 0, CHUNKS[k], &c, &st);
+    EXPECT(rc == 0, "responses replay ok");
+    EXPECT(strstr(c.text, "<think>look first</think>") != NULL,
+           "reasoning summary is shown as thinking");
+    EXPECT(strstr(c.text, "Hi there") != NULL, "answer text assembled");
+    EXPECT(c.ncalls == 1 && strcmp(c.names[0], "read_file") == 0,
+           "function call decoded");
+    EXPECT(strcmp(c.ids[0], "call_1") == 0, "call id is the call_id");
+    cJSON *args = c.args[0] ? cJSON_Parse(c.args[0]) : NULL;
+    const cJSON *p = cJSON_GetObjectItemCaseSensitive(args, "path");
+    EXPECT(cJSON_IsString(p) && strcmp(p->valuestring, "a.c") == 0,
+           "fragmented arguments reassembled");
+    cJSON_Delete(args);
+    EXPECT(c.open_before_first_call == 1, "open fired before the call");
+    EXPECT(st.prompt_tokens == 120 && st.completion_tokens == 30,
+           "usage read from response.completed");
+    EXPECT(st.cached_tokens == 100 && st.reasoning_tokens == 12,
+           "cache and reasoning token details");
+    EXPECT(st.cache_miss_tokens == 20, "miss = input - cached");
+    capture_free(&c);
+  }
+  g_api_style = CST_API_CHAT;
+}
 
 static void write_fixture(const char *sse) {
   char path[512];
@@ -110,12 +168,10 @@ static int replay(const char *dir, int seq, const char *chunk, capture_t *c,
   r.on_native_open = on_open;
   r.userdata = c;
   r.stats = st;
+  r.api_style = g_api_style;
   char err[256];
   return cst_llm_chat_stream(&r, err, sizeof(err));
 }
-
-static const char *CHUNKS[] = {"1", "7", "64", "4096"};
-#define NCHUNKS 4
 
 static void test_text_reasoning_usage(void) {
   write_fixture(
@@ -283,6 +339,7 @@ int main(void) {
   if (test_tmpdir(g_dir, sizeof(g_dir), "cst-sse-test") != 0)
     return 1;
   test_text_reasoning_usage();
+  test_responses_stream();
   test_parallel_calls();
   test_same_index_new_id();
   test_invalid_args_and_error();

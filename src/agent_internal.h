@@ -80,6 +80,11 @@ struct cst_agent {
   int hints_off;   /* the provider refused cache hints (HTTP 400) */
   int images_off;  /* the provider refused a request with images (HTTP 400) */
   char images_off_model[128]; /* ...for this model */
+  /* The model turned out to need the Responses wire (it refused function
+   * tools + reasoning_effort on /chat/completions). Learned per model, so it
+   * is forgotten when the session switches to another one. */
+  int api_style_off;
+  char api_style_model[128];
   /* Completion cap this turn actually sends. Starts at cfg.max_tokens, or at
    * CST_DEFAULT_MAX_TOKENS when the gateway cannot answer without one; grows
    * while the provider proves it was the cap, not the model, that stopped the
@@ -101,6 +106,9 @@ typedef enum {
 typedef struct {
   ctl_tool_call_t call; /* owns arg values */
   char *raw_args;       /* native: arguments string as streamed */
+  /* native: provider's opaque per-call blob, echoed back on replay (Gemini's
+   * extra_content.thought_signature). NULL when the provider sent none. */
+  char *extra;
   int invalid;
   int done;
   int exit_code;

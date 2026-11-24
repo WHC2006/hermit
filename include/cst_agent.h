@@ -31,6 +31,15 @@ typedef enum {
   CST_ROLE_TOOL
 } cst_role_t;
 
+/* Which OpenAI wire the request goes on. Chat Completions is the baseline;
+ * newer models (gpt-6-*) refuse "function tools with reasoning_effort" there
+ * and name /v1/responses as the way to send both, so the dialect is a
+ * per-request choice. */
+typedef enum {
+  CST_API_CHAT = 0,
+  CST_API_RESPONSES = 1
+} cst_api_style_t;
+
 /* How tool calls travel between model and runtime.
  *   native-eos : OpenAI tools[]; execute after the stream ends (baseline).
  *   native-inc : OpenAI tools[]; execute as soon as one call's arguments are
@@ -103,7 +112,7 @@ typedef struct {
   char api_key[512];
   char model[128];
   char provider[32];
-  char effort[16];      /* low | medium | high | max */
+  char effort[16];      /* low | medium | high | max | none */
   char mode[16];        /* coding | general (CST_DEFAULT_MODE) */
   cst_protocol_t protocol;
   int max_steps;        /* model calls per user turn */
@@ -282,9 +291,14 @@ int cst_patch_apply_buffer(const char *orig, size_t olen, const char *hunks,
 
 /* --- LLM --- */
 typedef void (*cst_llm_on_delta_fn)(const char *data, size_t len, void *ud);
-/* args_json == NULL means the arguments were not valid JSON / too large. */
+/* args_json == NULL means the arguments were not valid JSON / too large.
+ * extra_json is the provider's opaque per-call blob to echo back verbatim
+ * (`extra_content` on the chat wire; "" when the provider sent none). Gemini
+ * signs each function call and answers 400 "Function call is missing a
+ * thought_signature" when the signature is not sent back with the call. */
 typedef void (*cst_llm_on_native_tool_fn)(const char *id, const char *name,
-                                          const char *args_json, void *ud);
+                                          const char *args_json,
+                                          const char *extra_json, void *ud);
 typedef void (*cst_llm_on_native_open_fn)(int index, const char *id,
                                           const char *name, void *ud);
 
@@ -312,6 +326,7 @@ typedef struct {
   const char *api_base;
   const char *api_key;
   const char *model;
+  int api_style; /* cst_api_style_t: chat/completions or responses */
   const char *reasoning_effort; /* NULL = not sent */
   int (*request_gate)(void *);
   void *request_gate_ud;
@@ -622,6 +637,9 @@ typedef struct {
    * therefore mandatory here: without one the request can end in `http_code
    * 000` after minutes with zero bytes. */
   int needs_max_tokens;
+  /* Which OpenAI wire the model wants by default (CST_API_CHAT unless a
+   * registry rule or provider entry says "responses"). */
+  int api_style;
 } cst_model_caps_t;
 /* CST_NO_CACHE_HINTS=1 forces CST_CACHE_AUTO. */
 void cst_model_caps(const char *provider, const char *api_base,
@@ -641,7 +659,11 @@ int cst_price_is_peak(time_t when);
 double cst_price_cost(const cst_price_t *p, long miss, long hit, long write,
                       long out, time_t when);
 
-/* Reasoning effort: low | medium | high | max. */
+/* Reasoning effort: none | low | medium | high | xhigh | max. "none" asks for
+ * no thinking at all, which is how Chat Completions keeps function tools on a
+ * model that refuses tools plus effort. The set is what current OpenAI
+ * models take on both wires; Kimi and the older o-series get it narrowed in
+ * cst_effort_wire(). */
 #define CST_DEFAULT_EFFORT "medium"
 int cst_effort_valid(const char *effort);
 /* Value for "reasoning_effort", or NULL when this provider/model does not
@@ -658,6 +680,11 @@ void cst_llm_set_tokenhub_effort_low(int on);
  * gateway known to take only "low"; the caller sets the flag and retries. */
 int cst_llm_effort_needs_downgrade(long http, const char *api_base,
                                    const char *effort);
+
+/* 1 when the HTTP rejection says this model wants the Responses wire:
+ * "Function tools with reasoning_effort are not supported ... use
+ * /v1/responses". The caller switches api_style and retries once. */
+int cst_llm_needs_responses(long http, const char *error);
 
 /* Built-in / CST_MODELS model picker list. Writes up to max_out names.
  * Always includes `current` if non-empty and not already listed. */

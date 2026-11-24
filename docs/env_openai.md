@@ -27,7 +27,58 @@ CST-Agent 使用 **OpenAI Chat Completions** 协议（`POST {base}/chat/completi
 | Key | `--api-key`（**只用于本次进程，不写盘**）→ 该 provider 已保存的 key → provider 的 Key 变量 → `CST_API_KEY` → TUI 弹出遮罩输入框（输入后保存） |
 | Base（含 `/v1`，不带 `/chat/completions`） | `--api-base` → `CST_API_BASE` → `OPENAI_BASE_URL` → `OPENAI_API_BASE` → 预设 |
 | Model | `--model` → `CST_MODEL` → `OPENAI_MODEL` → 该 provider 上次使用的模型 → 预设 |
-| 推理强度 | `--effort` → `CST_EFFORT` → 上次使用 → `medium`（low / medium / high / max） |
+| 推理强度 | `--effort` → `CST_EFFORT` → 上次使用 → `medium`（none / low / medium / high / max） |
+| 线协议 | `CST_API_STYLE=chat|responses` → provider 的 `api` → 模型规则 `api` → `chat` |
+
+## Chat Completions 与 Responses 两条线
+
+默认走 `POST {base}/chat/completions`。较新的 OpenAI 推理模型（如 `gpt-6-*`）在该端点上
+拒绝「function tools + reasoning_effort」：
+
+```
+http 400: Function tools with reasoning_effort are not supported for
+gpt-6-luna in /v1/chat/completions. To use function tools, use /v1/responses
+or set reasoning_effort to 'none'.
+```
+
+遇到这个 400 时 agent 会自动改发 `POST {base}/responses`（保留工具与推理强度），
+并在本次会话里记住这个模型要走新协议；也可以直接指定：
+
+```bash
+hermit --provider openai --model gpt-6-luna          # 内置规则已标 api=responses
+CST_API_STYLE=responses hermit --api-base https://your-gateway/v1
+```
+
+`<config>/models.json` 里同样可写：provider 级 `"api": "responses"`，或模型规则
+`{"match": "gpt-6", "api": "responses"}`。
+
+两条线的差异由运行时自动转换，提示词/工具定义不需要改：
+
+- 消息 → `input[]` 条目（`message` / `function_call` / `function_call_output`），
+  系统提示放入 `instructions`；工具结果用 `call_id` 回应。
+- `tools[]` 拍平一层（`{"type":"function","name":...}`），`max_tokens` 变
+  `max_output_tokens`，`reasoning_effort` 变 `reasoning.effort`。
+- 流式事件解析 `response.output_text.delta`、`response.reasoning_summary_text.delta`、
+  `response.function_call_arguments.*`、`response.completed`（含
+  `input_tokens_details.cached_tokens` 与 `output_tokens_details.reasoning_tokens`）。
+- 推理强度在两条线上是同一套枚举（`none|low|medium|high|xhigh|max`），`none` 原样发出；
+  `gpt-6-*` 会明确拒绝旧的 `minimal`（"Unsupported value: 'minimal' ... Supported
+  values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'"）。
+
+### 厂商签名的回传（Gemini 的 `thought_signature`）
+
+Gemini 给每个 function call 签名，签名放在 `tool_calls[i].extra_content.google.thought_signature`。
+回放历史时如果丢了它，下一轮直接 400：
+
+```
+Function call is missing a thought_signature in functionCall parts.
+This is required for tools to work correctly.
+```
+
+这个blob 是厂商私有的，与协议无关：chat 线上它就是 `tool_calls[i].extra_content`，
+responses 线上跟着 item 走。Hermit 在两条线上都按**原样 JSON 对象**保留并回传，
+不做解析、不重组（`slot_t.extra` → `pcall_t.extra` → `tool_calls[i].extra_content`）。
+这样 Gemini 的多轮工具调用才成立；没有签名时该字段不出现在请求里，其它厂商不受影响。
 
 Kimi 的 K3 请求使用 `reasoning_effort`；K2.6/K2.7 使用 `thinking`，并在后续请求中回传 `reasoning_content`。默认发送 Kimi 1 小时隐式 prompt cache 提示，可用 `CST_KIMI_CACHE_TTL=5m|1h` 调整，或用 `CST_NO_CACHE_HINTS=1` 关闭。
 

@@ -31,12 +31,20 @@ typedef struct {
   char key_env[64];
   int passback, prefix;
   char effort[16]; /* "", "passthrough", "openai" */
+  char api[12];    /* "", "chat", "responses" */
   char models[MAX_PMODELS][128];
   int nmodels;
   const char *source;
 } prov_t;
 
-enum { F_CONTEXT = 1, F_VISION = 2, F_CACHE = 4, F_REASONING = 8, F_PRICE = 16 };
+enum {
+  F_CONTEXT = 1,
+  F_VISION = 2,
+  F_CACHE = 4,
+  F_REASONING = 8,
+  F_PRICE = 16,
+  F_API = 32
+};
 
 typedef struct {
   char match[128]; /* lowercase */
@@ -44,6 +52,7 @@ typedef struct {
   unsigned has;    /* F_* set by this rule */
   long context;
   int vision, cache, reasoning;
+  int api; /* cst_api_style_t */
   cst_price_t price;
 } rule_t;
 
@@ -120,6 +129,8 @@ static void parse_providers(const cJSON *obj, const char *source) {
       snprintf(p->model, sizeof(p->model), "%s", s);
     if ((s = jstr(it, "effort")))
       snprintf(p->effort, sizeof(p->effort), "%s", s);
+    if ((s = jstr(it, "api")))
+      snprintf(p->api, sizeof(p->api), "%s", s);
     const cJSON *b = cJSON_GetObjectItemCaseSensitive(it, "reasoning_passback");
     if (cJSON_IsBool(b))
       p->passback = cJSON_IsTrue(b);
@@ -190,6 +201,11 @@ static int parse_rule(const cJSON *o, rule_t *r) {
     else
       r->cache = CST_CACHE_AUTO;
     r->has |= F_CACHE;
+  }
+  const char *api = jstr(o, "api");
+  if (api) {
+    r->api = strcmp(api, "responses") == 0 ? CST_API_RESPONSES : CST_API_CHAT;
+    r->has |= F_API;
   }
   v = cJSON_GetObjectItemCaseSensitive(o, "price");
   if (cJSON_IsObject(v) && parse_price(v, &r->price) == 0)
@@ -686,6 +702,9 @@ static void set_field(cst_model_info_t *o, unsigned f, const rule_t *r) {
     o->price = r->price;
     o->has_price = 1;
     break;
+  case F_API:
+    o->api_style = r->api;
+    break;
   }
 }
 
@@ -699,7 +718,7 @@ static void add_source(cst_model_info_t *o, const char *src) {
 static void apply_rules(const rule_t *rules, int n, const char *full,
                         const char *bare, unsigned *have, cst_model_info_t *o,
                         const char *src) {
-  for (unsigned f = 1; f <= F_PRICE; f <<= 1) {
+  for (unsigned f = 1; f <= F_API; f <<= 1) {
     if (*have & f)
       continue;
     const rule_t *best = NULL;
@@ -770,6 +789,7 @@ void cst_model_info(const char *provider, const char *model,
                     cst_model_info_t *out) {
   memset(out, 0, sizeof(*out));
   out->vision = -1;
+  out->api_style = -1;
   unsigned have = 0;
   const char *e = hermit_getenv("CTX_TOKENS");
   if (e && atol(e) > 0) {
@@ -863,6 +883,39 @@ void cst_model_caps(const char *provider, const char *api_base,
   cst_model_info_t mi;
   cst_model_info(provider, model, &mi);
   out->vision = mi.vision;
+  /* Wire dialect: an explicit model rule wins, else the provider's own
+   * setting, else Chat Completions. */
+  out->api_style = mi.api_style;
+  if (out->api_style < 0) {
+    out->api_style = CST_API_CHAT;
+    pthread_mutex_lock(&g_mu);
+    ensure_locked();
+    for (int i = 0; i < R.nprov; i++) {
+      const prov_t *p = &R.prov[i];
+      if (!p->api[0])
+        continue;
+      char host[256];
+      host_of(p->api_base, host, sizeof(host));
+      if ((provider && strcmp(provider, p->name) == 0) ||
+          (api_base && host[0] && strstr(api_base, host))) {
+        out->api_style = strcmp(p->api, "responses") == 0 ? CST_API_RESPONSES
+                                                          : CST_API_CHAT;
+        break;
+      }
+    }
+    pthread_mutex_unlock(&g_mu);
+  }
+  /* CST_API_STYLE=responses|chat overrides both, for a gateway the registry
+   * has never heard of. */
+  {
+    const char *style = hermit_getenv("API_STYLE");
+    if (style && style[0]) {
+      if (strcmp(style, "responses") == 0)
+        out->api_style = CST_API_RESPONSES;
+      else if (strcmp(style, "chat") == 0)
+        out->api_style = CST_API_CHAT;
+    }
+  }
   /* Gateways that stream nothing at all until "max_tokens" says when to
    * stop: TokenHub drops the whole response while the model is still
    * reasoning, so a request without a cap can end after minutes with zero
@@ -893,13 +946,21 @@ const char *cst_effort_wire(const char *provider, const char *model,
   if (strcmp(mode, "kimi") == 0) {
     /* Kimi K3 accepts low/high/max; the older K2 thinking models use the
      * separate `thinking` object and only need a valid effort selection. */
-    return strcmp(effort, "medium") == 0 ? "low" : effort;
+    if (strcmp(effort, "medium") == 0)
+      return "low";
+    return strcmp(effort, "xhigh") == 0 ? "high" : effort;
   }
   if (strcmp(mode, "openai") == 0) {
     cst_model_info_t mi;
     cst_model_info(provider, model, &mi);
     if (mi.reasoning)
-      return strcmp(effort, "max") == 0 ? "high" : effort;
+      /* OpenAI's older reasoning models (o1/o3/o4) know low/medium/high only;
+       * gpt-6 takes xhigh and max as well (the API lists them), and the
+       * Responses wire is chosen for it by the registry's api rule. */
+      return strcmp(effort, "max") == 0 &&
+                     mi.api_style != CST_API_RESPONSES
+                 ? "high"
+                 : effort;
   }
   return NULL;
 }

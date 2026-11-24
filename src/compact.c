@@ -178,6 +178,14 @@ static int compact_blob(cst_agent_t *a, cst_buf_t *acc, char *lerr,
   req.model = a->cfg.model;
   req.reasoning_effort =
       cst_effort_wire(a->cfg.provider, a->cfg.model, a->cfg.effort);
+  {
+    cst_model_caps_t caps;
+    cst_model_caps(a->cfg.provider, a->cfg.api_base, a->cfg.model, &caps);
+    req.api_style = caps.api_style;
+    if (a->api_style_off == CST_API_RESPONSES &&
+        strcmp(a->api_style_model, a->cfg.model) == 0)
+      req.api_style = CST_API_RESPONSES;
+  }
   req.msgs = reqs;
   req.nmsgs = 2;
   req.on_delta = acc_feed;

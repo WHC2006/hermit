@@ -161,6 +161,7 @@ static void turn_free(turn_t *t) {
   for (int i = 0; i < t->ncalls; i++) {
     cst_tool_call_clear(&t->calls[i].call);
     free(t->calls[i].raw_args);
+    free(t->calls[i].extra);
     free(t->calls[i].output);
     cst_attachments_free(t->calls[i].attach, t->calls[i].nattach);
   }
@@ -1075,7 +1076,8 @@ static void on_native_open(int index, const char *id, const char *name,
 }
 
 static void on_native_tool(const char *id, const char *name,
-                           const char *args_json, void *ud) {
+                           const char *args_json, const char *extra_json,
+                           void *ud) {
   turn_t *t = ud;
   if (!name || t->final_pass)
     return;
@@ -1088,6 +1090,9 @@ static void on_native_tool(const char *id, const char *name,
   if (!pc->call.id[0])
     snprintf(pc->call.id, sizeof(pc->call.id), "call_%d_%d", t->step, idx + 1);
   pc->raw_args = strdup(args_json && !pc->invalid ? args_json : "{}");
+  /* Gemini signs each call; the blob must come back verbatim on replay. */
+  if (extra_json && extra_json[0])
+    pc->extra = strdup(extra_json);
   pc->origin = "native";
   pc->t_open = idx < 64 && t->native_open_t[idx] > 0 ? t->native_open_t[idx]
                                                       : rel_ms(t);
@@ -1201,6 +1206,13 @@ static char *build_tool_calls_json(const turn_t *t) {
       cJSON_Delete(args);
       cJSON_AddStringToObject(fn, "arguments", s ? s : "{}");
       free(s);
+    }
+    /* Echo the provider's signature blob on the call itself (Gemini puts
+     * thought_signature in tool_calls[i].extra_content and 400s without it). */
+    if (pc->extra) {
+      cJSON *ex = cJSON_Parse(pc->extra);
+      if (ex)
+        cJSON_AddItemToObject(o, "extra_content", ex);
     }
     cJSON_AddItemToArray(arr, o);
   }
@@ -2240,6 +2252,21 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
       req.cache_ttl = NULL;
       lrc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
     }
+    /* A reasoning model that refuses function tools on /chat/completions:
+     * resend on /responses, where tools and effort coexist. Choosing "none"
+     * instead would answer with tools but without the thinking the user
+     * asked for. */
+    if (lrc != 0 && req.api_style != CST_API_RESPONSES &&
+        cst_llm_needs_responses(st.http_status, lerr) && !t.raw.len &&
+        !t.ncalls && !a->cancel) {
+      a->api_style_off = CST_API_RESPONSES;
+      snprintf(a->api_style_model, sizeof(a->api_style_model), "%s",
+               a->cfg.model);
+      req.api_style = CST_API_RESPONSES;
+      hook_status(&t, "this model wants the Responses API — resending "
+                      "with tools and reasoning...");
+      lrc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
+    }
     if (lrc != 0 && st.http_status == 400 && !req.images_off &&
         agent_msgs_have_images(&rm) && !t.raw.len && !t.ncalls && !a->cancel) {
       a->images_off = 1; /* unknown model turned out not to take images */
@@ -2315,6 +2342,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
         } else {
           cst_tool_call_clear(&t.calls[i].call);
           free(t.calls[i].raw_args);
+          free(t.calls[i].extra);
           free(t.calls[i].output);
           cst_attachments_free(t.calls[i].attach, t.calls[i].nattach);
         }
@@ -2633,6 +2661,8 @@ static int agent_reopen_session(cst_agent_t *a, const char *path) {
   agent_reset_prefix_state(a);
   a->nprev = 0;
   a->prefix_off = a->hints_off = a->images_off = 0;
+  a->api_style_off = CST_API_CHAT;
+  a->api_style_model[0] = 0;
   memset(&a->usage, 0, sizeof(a->usage));
   memset(&a->turn_usage, 0, sizeof(a->turn_usage));
   ensure_system(a);

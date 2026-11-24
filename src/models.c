@@ -35,7 +35,8 @@ double cst_price_cost(const cst_price_t *p, long miss, long hit, long write,
 }
 
 int cst_effort_valid(const char *effort) {
-  static const char *const ok[] = {"low", "medium", "high", "max"};
+  static const char *const ok[] = {"none", "low", "medium", "high", "xhigh",
+                                   "max"};
   for (size_t i = 0; effort && i < sizeof(ok) / sizeof(ok[0]); i++) {
     if (strcmp(effort, ok[i]) == 0)
       return 1;

@@ -82,6 +82,8 @@
     {"match": "gpt-4o-mini",
      "price": {"currency": "$", "miss": 0.15, "hit": 0.075, "out": 0.6}},
     {"match": "gpt-5", "context": 400000, "vision": true, "reasoning": true},
+    {"match": "gpt-6", "context": 400000, "vision": true, "reasoning": true,
+     "api": "responses"},
     {"match": "o1", "vision": true, "cache": "openai", "reasoning": true},
     {"match": "o3", "context": 200000, "vision": true, "cache": "openai", "reasoning": true},
     {"match": "o4", "context": 200000, "vision": true, "cache": "openai", "reasoning": true},

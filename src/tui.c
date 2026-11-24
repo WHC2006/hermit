@@ -318,7 +318,7 @@ static const char *const TIPS[] = {
     "Shift+Tab cycles approval: ask, auto, yolo",
     "Ctrl+P opens the command palette",
     "Type @ to mention a file in your message",
-    "/effort sets reasoning effort: low, medium, high, max",
+    "/effort sets reasoning effort: none, low, medium, high, xhigh, max",
     "/mode general reframes the agent for non-code work",
     "/model lists the models your API key can use",
     "/undo reverts the file changes of the last turn",

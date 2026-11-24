@@ -196,6 +196,19 @@ static void test_env(void) {
   cst_model_caps("openai", NULL, "gpt-4.1", &caps);
   EXPECT(caps.cache_style == CST_CACHE_AUTO && caps.vision == 1,
          "no cache hints, vision kept");
+  /* Wire dialect: the built-in gpt-6 rules ask for the Responses API, an
+   * older model stays on Chat Completions, and the env var overrides both. */
+  cst_model_caps("openai", NULL, "gpt-4.1", &caps);
+  EXPECT(caps.api_style == CST_API_CHAT, "gpt-4.1 uses chat/completions");
+  cst_model_caps("openai", NULL, "gpt-6-luna", &caps);
+  EXPECT(caps.api_style == CST_API_RESPONSES, "gpt-6 uses /responses");
+  setenv("CST_API_STYLE", "responses", 1);
+  cst_model_caps("openai", NULL, "gpt-4.1", &caps);
+  EXPECT(caps.api_style == CST_API_RESPONSES, "CST_API_STYLE forces responses");
+  setenv("CST_API_STYLE", "chat", 1);
+  cst_model_caps("openai", NULL, "gpt-6-luna", &caps);
+  EXPECT(caps.api_style == CST_API_CHAT, "CST_API_STYLE forces chat");
+  unsetenv("CST_API_STYLE");
   unsetenv("CST_NO_CACHE_HINTS");
   setenv("CST_MODELS", "a, b:c", 1);
   char names[8][128];

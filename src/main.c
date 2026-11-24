@@ -46,7 +46,8 @@ static void usage(const char *argv0) {
           "                        openai | teamorouter | tokenhub (tencent)\n"
           "                        (last used; tokenhub auto-fetches /models)\n"
           "  -m, --model NAME      model (last used for the provider)\n"
-          "  -e, --effort LEVEL    low | medium | high | max (last used)\n"
+          "  -e, --effort LEVEL    none | low | medium | high | xhigh | max\n"
+          "                        (last used)\n"
           "  -M, --mode NAME       coding (default, code framed) | general\n"
           "                        (documents, data, research) | math (derivations,\n"
           "                        proofs; last used)\n"
@@ -672,7 +673,8 @@ int main(int argc, char **argv) {
       break;
     case 'e':
       if (!cst_effort_valid(optarg)) {
-        fprintf(stderr, "bad --effort %s (low | medium | high | max)\n",
+        fprintf(stderr,
+                "bad --effort %s (none | low | medium | high | xhigh | max)\n",
                 optarg);
         cst_curl_cleanup();
         return 1;

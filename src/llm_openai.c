@@ -67,6 +67,26 @@ int cst_llm_effort_needs_downgrade(long http, const char *api_base,
   return !cst_llm_tokenhub_effort_low();
 }
 
+/* The 400 OpenAI sends when a reasoning model is asked for function tools on
+ * /chat/completions with an effort level:
+ *   "Function tools with reasoning_effort are not supported for gpt-6-luna in
+ *    /v1/chat/completions. To use function tools, use /v1/responses or set
+ *    reasoning_effort to 'none'."
+ * Retrying on /responses keeps both the tools and the reasoning; dropping to
+ * "none" would silently take the thinking away. */
+int cst_llm_needs_responses(long http, const char *error) {
+  if (http != 400 || !error || !error[0])
+    return 0;
+  char low[600];
+  size_t i = 0;
+  for (; error[i] && i + 1 < sizeof(low); i++)
+    low[i] = (char)tolower((unsigned char)error[i]);
+  low[i] = 0;
+  if (strstr(low, "responses"))
+    return 1;
+  return strstr(low, "function tools") && strstr(low, "reasoning_effort");
+}
+
 static int is_kimi_k2(const char *model) {
   return model && strncmp(model, "kimi-k2", 7) == 0;
 }
@@ -150,6 +170,11 @@ void cst_curl_apply_ca(void *curl) {
 #include "cst_models.h"
 
 /* --- wire body ----------------------------------------------------------- */
+
+/* The Responses wire lives further down; the shared builder dispatches. */
+static char *responses_build_body(const cst_llm_request_t *req,
+                                  const char *img_off);
+static const char *images_off_reason(const cst_llm_request_t *req);
 
 static size_t wire_tool_cap(const cst_llm_request_t *req) {
   if (req->tool_out_cap)
@@ -257,10 +282,10 @@ static void parts_add_text(cJSON *parts, cJSON *txt) {
   cJSON_AddItemToArray(parts, t);
 }
 
-/* One stored image as an image_url part, or NULL with why filled in. */
-static cJSON *image_part(const cst_llm_request_t *req,
-                         const cst_attachment_t *a, size_t *budget, char *why,
-                         size_t why_sz) {
+/* One stored image as a data: URL (malloc'd), or NULL with why filled in. */
+static char *image_data_url(const cst_llm_request_t *req,
+                            const cst_attachment_t *a, size_t *budget,
+                            char *why, size_t why_sz) {
   why[0] = 0;
   if (!req->session_path || !req->session_path[0]) {
     snprintf(why, why_sz, "there is no session store to read it from");
@@ -298,22 +323,32 @@ static cJSON *image_part(const cst_llm_request_t *req,
     snprintf(why, why_sz, "out of memory");
     return NULL;
   }
+  return cst_buf_steal(&b);
+}
+
+/* One stored image as an image_url part, or NULL with why filled in. */
+static cJSON *image_part(const cst_llm_request_t *req,
+                         const cst_attachment_t *a, size_t *budget, char *why,
+                         size_t why_sz) {
+  char *url = image_data_url(req, a, budget, why, why_sz);
+  if (!url)
+    return NULL;
   cJSON *p = cJSON_CreateObject();
   cJSON_AddStringToObject(p, "type", "image_url");
   cJSON *iu = cJSON_AddObjectToObject(p, "image_url");
-  cJSON_AddStringToObject(iu, "url", b.buf);
+  cJSON_AddStringToObject(iu, "url", url);
   if (a->detail[0] && strcmp(a->detail, "auto") != 0)
     cJSON_AddStringToObject(iu, "detail", a->detail);
-  cst_buf_free(&b);
+  free(url);
   return p;
 }
 
-/* One stored document as a text part: its text, framed so the model knows
- * where it came from. Documents are plain text on the wire, so a text-only
- * model and CST_NO_IMAGES both still get them. */
-static cJSON *document_part(const cst_llm_request_t *req,
-                            const cst_attachment_t *a, size_t *budget,
-                            char *why, size_t why_sz) {
+/* One stored document as framed text (malloc'd): its text, framed so the
+ * model knows where it came from. Documents are plain text on the wire, so a
+ * text-only model and CST_NO_IMAGES both still get them. */
+static char *document_text(const cst_llm_request_t *req,
+                           const cst_attachment_t *a, size_t *budget,
+                           char *why, size_t why_sz) {
   why[0] = 0;
   if (!req->session_path || !req->session_path[0]) {
     snprintf(why, why_sz, "there is no session store to read it from");
@@ -341,10 +376,20 @@ static cJSON *document_part(const cst_llm_request_t *req,
   cst_buf_puts(&b, cut ? "\n[-- document truncated --]"
                        : "\n[-- end of document --]");
   free(text);
+  return cst_buf_steal(&b);
+}
+
+/* The same text as one chat "text" part. */
+static cJSON *document_part(const cst_llm_request_t *req,
+                            const cst_attachment_t *a, size_t *budget,
+                            char *why, size_t why_sz) {
+  char *text = document_text(req, a, budget, why, why_sz);
+  if (!text)
+    return NULL;
   cJSON *p = cJSON_CreateObject();
   cJSON_AddStringToObject(p, "type", "text");
-  cJSON_AddStringToObject(p, "text", b.buf ? b.buf : "");
-  cst_buf_free(&b);
+  cJSON_AddStringToObject(p, "text", text);
+  free(text);
   return p;
 }
 
@@ -503,6 +548,8 @@ static const char *role_api(cst_role_t r) {
 char *cst_llm_build_body(const cst_llm_request_t *req) {
   if (!req || !req->model)
     return NULL;
+  if (req->api_style == CST_API_RESPONSES)
+    return responses_build_body(req, images_off_reason(req));
   cJSON *root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "model", req->model);
   const int kimi = is_kimi_api(req->api_base);
@@ -559,12 +606,7 @@ char *cst_llm_build_body(const cst_llm_request_t *req) {
   cJSON *pending = NULL;   /* images from tool results, waiting for a break */
   size_t img_budget = CST_ATTACH_MAX_TOTAL;
   size_t doc_budget = CST_ATTACH_MAX_TOTAL;
-  const char *noimg = hermit_getenv("NO_IMAGES");
-  const char *img_off =
-      noimg && noimg[0] && noimg[0] != '0'
-          ? "image sending is disabled (CST_NO_IMAGES)"
-      : req->images_off ? "this model does not take images"
-                        : NULL;
+  const char *img_off = images_off_reason(req);
 
   for (int i = 0; i < req->nmsgs; i++) {
     cst_message_t mm = req->msgs[i];
@@ -706,6 +748,255 @@ char *cst_llm_build_body(const cst_llm_request_t *req) {
   return out;
 }
 
+/* --- responses wire (POST {base}/responses) ------------------------------
+ *
+ * Newer OpenAI models (gpt-6-*, and anything built like it) reject
+ * "function tools with reasoning_effort" on /chat/completions and answer
+ * "use /v1/responses or set reasoning_effort to 'none'". The Responses wire
+ * carries the same conversation as a flat list of items instead of
+ * role/tool_calls messages, and streams typed events rather than deltas:
+ *
+ *   output_text.delta                  answer text
+ *   reasoning_summary_text.delta       visible part of the thinking
+ *   reasoning_text.delta               raw thinking (some models only)
+ *   output_item.added                  a function_call starts (name known)
+ *   function_call_arguments.delta      its arguments, a fragment at a time
+ *   function_call_arguments.done       the call is complete
+ *   completed / incomplete / failed    usage, finish reason, error
+ *
+ * Everything below builds that request from the same cst_llm_request_t the
+ * chat wire uses, so the agent loop does not change shape per provider. */
+
+/* Assistant tool_calls_json (OpenAI chat shape) as Responses items. */
+static void responses_add_calls(cJSON *input, const char *json) {
+  cJSON *arr = cJSON_Parse(json);
+  const cJSON *tc = NULL;
+  cJSON_ArrayForEach(tc, arr) {
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(tc, "id");
+    const cJSON *fn = cJSON_GetObjectItemCaseSensitive(tc, "function");
+    const cJSON *nm = cJSON_GetObjectItemCaseSensitive(fn, "name");
+    const cJSON *ar = cJSON_GetObjectItemCaseSensitive(fn, "arguments");
+    if (!cJSON_IsString(nm) || !nm->valuestring[0])
+      continue;
+    cJSON *it = cJSON_CreateObject();
+    cJSON_AddStringToObject(it, "type", "function_call");
+    /* call_id is what function_call_output has to answer; id is the item. */
+    if (cJSON_IsString(id) && id->valuestring[0])
+      cJSON_AddStringToObject(it, "call_id", id->valuestring);
+    cJSON_AddStringToObject(it, "name", nm->valuestring);
+    cJSON_AddStringToObject(it, "arguments",
+                            cJSON_IsString(ar) ? ar->valuestring : "{}");
+    cJSON_AddItemToArray(input, it);
+  }
+  cJSON_Delete(arr);
+}
+
+/* Tools in chat shape -> Responses shape: the function's fields move up one
+ * level ({"type":"function","name":...} instead of a nested "function"). */
+static cJSON *responses_tools(const cst_llm_request_t *req) {
+  cJSON *chat = req->tools_json ? cJSON_Parse(req->tools_json)
+                                : cst_tools_schema_cfg(req->tool_cfg);
+  if (!cJSON_IsArray(chat)) {
+    cJSON_Delete(chat);
+    return NULL;
+  }
+  cJSON *out = cJSON_CreateArray();
+  const cJSON *t = NULL;
+  cJSON_ArrayForEach(t, chat) {
+    const cJSON *fn = cJSON_GetObjectItemCaseSensitive(t, "function");
+    if (!cJSON_IsObject(fn))
+      continue;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "type", "function");
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(fn, "name");
+    if (cJSON_IsString(v))
+      cJSON_AddStringToObject(o, "name", v->valuestring);
+    v = cJSON_GetObjectItemCaseSensitive(fn, "description");
+    if (cJSON_IsString(v))
+      cJSON_AddStringToObject(o, "description", v->valuestring);
+    v = cJSON_GetObjectItemCaseSensitive(fn, "parameters");
+    if (v)
+      cJSON_AddItemToObject(o, "parameters", cJSON_Duplicate(v, 1));
+    cJSON_AddItemToArray(out, o);
+  }
+  cJSON_Delete(chat);
+  return out;
+}
+
+/* One message's content as Responses parts (text plus images). The text part
+ * type is not free: an assistant message is output and takes "output_text"
+ * only (the API answers 400 "Invalid value: 'input_text'. Supported values
+ * are: 'output_text' and 'refusal'."), a user message takes "input_text". */
+static void responses_content(cJSON *item, const cst_llm_request_t *req,
+                              const cst_message_t *m, const char *text,
+                              const char *text_type, size_t *img_budget,
+                              size_t *doc_budget, const char *img_off) {
+  cJSON *parts = cJSON_AddArrayToObject(item, "content");
+  cJSON *t = cJSON_CreateObject();
+  cJSON_AddStringToObject(t, "type", text_type);
+  cJSON_AddStringToObject(t, "text", text ? text : "");
+  cJSON_AddItemToArray(parts, t);
+  if (!m)
+    return;
+  int n = m->nattach;
+  if (n > CST_ATTACH_MAX_COUNT)
+    n = CST_ATTACH_MAX_COUNT;
+  for (int i = 0; i < n; i++) {
+    const cst_attachment_t *a = &m->attach[i];
+    if (a->for_user)
+      continue; /* belongs to the person, not the model */
+    char why[256];
+    if (cst_attach_is_image(a) && !img_off) {
+      char *url = image_data_url(req, a, img_budget, why, sizeof(why));
+      if (url) {
+        cJSON *p = cJSON_CreateObject();
+        cJSON_AddStringToObject(p, "type", "input_image");
+        cJSON_AddStringToObject(p, "image_url", url);
+        if (a->detail[0] && strcmp(a->detail, "auto") != 0)
+          cJSON_AddStringToObject(p, "detail", a->detail);
+        cJSON_AddItemToArray(parts, p);
+        free(url);
+        continue;
+      }
+    } else if (cst_attach_is_image(a)) {
+      snprintf(why, sizeof(why), "%s", img_off);
+    } else {
+      char *dt = document_text(req, a, doc_budget, why, sizeof(why));
+      if (dt) {
+        cJSON *p = cJSON_CreateObject();
+        cJSON_AddStringToObject(p, "type", text_type);
+        cJSON_AddStringToObject(p, "text", dt);
+        cJSON_AddItemToArray(parts, p);
+        free(dt);
+        continue;
+      }
+    }
+    /* It could not go out: say so in text, never silently. */
+    cJSON *p = cJSON_CreateObject();
+    cJSON_AddStringToObject(p, "type", text_type);
+    char note[512];
+    snprintf(note, sizeof(note), "[%s \"%.120s\" not sent: %.200s]",
+             cst_attach_is_image(a) ? "image" : "document", a->name, why);
+    cJSON_AddStringToObject(p, "text", note);
+    cJSON_AddItemToArray(parts, p);
+  }
+}
+
+/* The Responses request body for req (malloc'd). */
+static char *responses_build_body(const cst_llm_request_t *req,
+                                  const char *img_off) {
+  cJSON *root = cJSON_CreateObject();
+  cJSON_AddStringToObject(root, "model", req->model);
+  cJSON_AddTrueToObject(root, "stream");
+  if (req->reasoning_effort && req->reasoning_effort[0]) {
+    /* Same enum as Chat Completions (none|low|medium|high|xhigh|max); "none"
+     * means no thinking there too. Only the older "minimal" spelling is not
+     * accepted by current models, so it is never sent. */
+    cJSON *r = cJSON_AddObjectToObject(root, "reasoning");
+    cJSON_AddStringToObject(r, "effort", req->reasoning_effort);
+  }
+  if (req->temperature > 0)
+    cJSON_AddNumberToObject(root, "temperature", req->temperature);
+  if (req->top_p > 0)
+    cJSON_AddNumberToObject(root, "top_p", req->top_p);
+  if (req->max_tokens > 0)
+    cJSON_AddNumberToObject(root, "max_output_tokens", req->max_tokens);
+  if (req->cache_style == CST_CACHE_OPENAI && req->cache_key &&
+      req->cache_key[0])
+    cJSON_AddStringToObject(root, "prompt_cache_key", req->cache_key);
+
+  /* The system prompt goes to "instructions" (the Responses field for it),
+   * not into input[]: on reasoning models a system message there is refused. */
+  cJSON *input = cJSON_AddArrayToObject(root, "input");
+  const cst_message_t *sys = NULL;
+  if (req->nmsgs > 0 && req->msgs[0].role == CST_ROLE_SYSTEM)
+    sys = &req->msgs[0];
+  cJSON_AddStringToObject(root, "instructions", sys && sys->content
+                                                   ? sys->content
+                                                   : "");
+  size_t img_budget = CST_ATTACH_MAX_TOTAL;
+  size_t doc_budget = CST_ATTACH_MAX_TOTAL;
+  size_t tcap = wire_tool_cap(req);
+  int first = sys ? 1 : 0;
+  /* Consecutive user messages are merged, exactly like on the chat wire. */
+  cJSON *prev_user = NULL;
+  for (int i = first; i < req->nmsgs; i++) {
+    const cst_message_t *m = &req->msgs[i];
+    cst_role_t role = m->role;
+    if (role == CST_ROLE_TOOL && !m->tool_call_id[0])
+      role = CST_ROLE_USER;
+    if (role == CST_ROLE_USER) {
+      if (prev_user &&
+          cJSON_GetArraySize(cJSON_GetObjectItem(prev_user, "content")) == 1) {
+        /* Append to the plain-text part rather than open a second message. */
+        cJSON *parts = cJSON_GetObjectItem(prev_user, "content");
+        cJSON *t0 = cJSON_GetArrayItem(parts, 0);
+        cst_buf_t b = {0};
+        const cJSON *old = cJSON_GetObjectItem(t0, "text");
+        cst_buf_puts(&b, cJSON_IsString(old) ? old->valuestring : "");
+        cst_buf_puts(&b, "\n\n");
+        cst_buf_puts(&b, m->content ? m->content : "");
+        cJSON_ReplaceItemInObjectCaseSensitive(t0, "text",
+                                              cJSON_CreateString(b.buf));
+        cst_buf_free(&b);
+        continue;
+      }
+      cJSON *o = cJSON_CreateObject();
+      cJSON_AddStringToObject(o, "type", "message");
+      cJSON_AddStringToObject(o, "role", "user");
+      responses_content(o, req, m, m->content, "input_text", &img_budget,
+                        &doc_budget, img_off);
+      cJSON_AddItemToArray(input, o);
+      prev_user = o;
+      continue;
+    }
+    prev_user = NULL;
+    if (role == CST_ROLE_TOOL) {
+      cJSON *o = cJSON_CreateObject();
+      cJSON_AddStringToObject(o, "type", "function_call_output");
+      cJSON_AddStringToObject(o, "call_id", m->tool_call_id);
+      cJSON *c = clean_string(m->content, tcap);
+      cJSON_AddStringToObject(o, "output",
+                              cJSON_IsString(c) ? c->valuestring : "");
+      cJSON_Delete(c);
+      cJSON_AddItemToArray(input, o);
+      continue;
+    }
+    /* assistant */
+    if (m->content && m->content[0]) {
+      cJSON *o = cJSON_CreateObject();
+      cJSON_AddStringToObject(o, "type", "message");
+      cJSON_AddStringToObject(o, "role", "assistant");
+      responses_content(o, req, NULL, m->content, "output_text", &img_budget,
+                        &doc_budget, img_off);
+      cJSON_AddItemToArray(input, o);
+    }
+    if (m->tool_calls_json && m->tool_calls_json[0])
+      responses_add_calls(input, m->tool_calls_json);
+  }
+
+  if (req->enable_tools) {
+    cJSON *tools = responses_tools(req);
+    if (tools) {
+      cJSON_AddItemToObject(root, "tools", tools);
+      cJSON_AddStringToObject(root, "tool_choice",
+                              req->tool_choice_none ? "none" : "auto");
+    }
+  }
+  char *out = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  return out;
+}
+
+/* CST_NO_IMAGES / a model that does not take images: the reason images go
+ * out as text notes instead, or NULL when they travel as images. */
+static const char *images_off_reason(const cst_llm_request_t *req) {
+  const char *noimg = hermit_getenv("NO_IMAGES");
+  if (noimg && noimg[0] && noimg[0] != '0')
+    return "image sending is disabled (CST_NO_IMAGES)";
+  return req->images_off ? "this model does not take images" : NULL;
+}
+
 /* --- SSE decoding -------------------------------------------------------- */
 
 typedef struct {
@@ -713,9 +1004,13 @@ typedef struct {
   int emitted;
   int overflow;
   int opened;
-  char id[CTL_MAX_ID];
+  char id[CTL_MAX_ID];   /* tool call id (call_id on the responses wire) */
+  char item[CTL_MAX_ID]; /* responses item id; "" on the chat wire */
   char name[CTL_MAX_NAME];
   cst_buf_t args;
+  /* chat wire: the provider's opaque per-call blob (Gemini's
+   * extra_content.thought_signature), verbatim, to echo back on replay. */
+  cst_buf_t extra;
 } slot_t;
 
 typedef struct {
@@ -738,6 +1033,7 @@ typedef struct {
   FILE *rec;
   long retry_after_ms; /* Retry-After of the last 429, 0 if none */
   long last_tokens;    /* usage of the last finished attempt (TPM pacing) */
+  int responses;       /* the stream is Responses events, not chat deltas */
 } sse_t;
 
 /* --- rate-limit telemetry ------------------------------------------------ */
@@ -833,7 +1129,9 @@ static void slot_emit(sse_t *s, slot_t *sl) {
     cJSON_Delete(j);
   }
   s->emitted_any = 1;
+  /* extra is the raw JSON object; the agent re-parses it on replay. */
   s->req->on_native_tool(sl->id, sl->name, valid ? args : NULL,
+                         sl->extra.buf ? sl->extra.buf : "",
                          s->req->userdata);
 }
 
@@ -869,6 +1167,34 @@ static int max_index(const sse_t *s) {
     if (s->slots[i].index > m)
       m = s->slots[i].index;
   return m;
+}
+
+/* The slot of a Responses function_call, opened on its item id and kept
+ * apart from the chat wire's index slots (item ids are opaque strings). */
+static slot_t *slot_by_item(sse_t *s, const char *item, const char *call_id,
+                            int create) {
+  if (item && item[0]) {
+    for (int i = 0; i < s->nslots; i++)
+      if (s->slots[i].item[0] && strcmp(s->slots[i].item, item) == 0)
+        return &s->slots[i];
+  }
+  if (!call_id || !call_id[0])
+    call_id = item;
+  if (call_id && call_id[0]) {
+    for (int i = 0; i < s->nslots; i++)
+      if (strcmp(s->slots[i].id, call_id) == 0)
+        return &s->slots[i];
+  }
+  if (!create)
+    return NULL;
+  slot_t *sl = slot_get(s, max_index(s) + 1);
+  if (!sl)
+    return NULL;
+  if (item && item[0])
+    snprintf(sl->item, sizeof(sl->item), "%s", item);
+  if (call_id && call_id[0])
+    snprintf(sl->id, sizeof(sl->id), "%s", call_id);
+  return sl;
 }
 
 static void handle_tool_delta(sse_t *s, const cJSON *tc) {
@@ -911,6 +1237,195 @@ static void handle_tool_delta(sse_t *s, const cJSON *tc) {
     else
       cst_buf_append(&cur->args, jargs->valuestring, n);
   }
+  /* Gemini signs each function call; the blob must come back verbatim or the
+   * next turn is refused with "Function call is missing a thought_signature".
+   * It arrives on the call object, in one piece, and is kept as raw JSON. */
+  const cJSON *jextra = cJSON_GetObjectItemCaseSensitive(tc, "extra_content");
+  if (cJSON_IsObject(jextra) && !cur->extra.len) {
+    char *s = cJSON_PrintUnformatted(jextra);
+    if (s) {
+      cst_buf_puts(&cur->extra, s);
+      free(s);
+    }
+  }
+}
+
+/* Usage block of response.completed / response.incomplete. */
+static void responses_usage(sse_t *s, const cJSON *resp) {
+  const cJSON *usage = cJSON_GetObjectItemCaseSensitive(resp, "usage");
+  if (!cJSON_IsObject(usage) || !s->st)
+    return;
+  const cJSON *in = cJSON_GetObjectItemCaseSensitive(usage, "input_tokens");
+  const cJSON *out = cJSON_GetObjectItemCaseSensitive(usage, "output_tokens");
+  if (cJSON_IsNumber(in))
+    s->st->prompt_tokens = (long)in->valuedouble;
+  if (cJSON_IsNumber(out))
+    s->st->completion_tokens = (long)out->valuedouble;
+  const cJSON *idet =
+      cJSON_GetObjectItemCaseSensitive(usage, "input_tokens_details");
+  const cJSON *cached =
+      cJSON_GetObjectItemCaseSensitive(idet, "cached_tokens");
+  if (cJSON_IsNumber(cached)) {
+    s->st->cache_reported = 1;
+    s->st->cached_tokens = (long)cached->valuedouble;
+  }
+  const cJSON *odet =
+      cJSON_GetObjectItemCaseSensitive(usage, "output_tokens_details");
+  const cJSON *rt = cJSON_GetObjectItemCaseSensitive(odet, "reasoning_tokens");
+  if (cJSON_IsNumber(rt)) {
+    s->st->reasoning_tokens = (long)rt->valuedouble;
+    s->st->reasoning_reported = 1;
+  }
+  long m = s->st->prompt_tokens - s->st->cached_tokens;
+  s->st->cache_miss_tokens = m > 0 ? m : 0;
+  s->last_tokens = s->st->prompt_tokens + s->st->completion_tokens;
+}
+
+/* Typed events of the Responses wire (see the section above cst_llm_build_body
+ * for the list). Every event carries its own "type" name. */
+static void handle_payload_responses(sse_t *s, const char *payload) {
+  if (strncmp(payload, "[DONE]", 6) == 0) {
+    s->done = 1;
+    if (s->in_reason) {
+      emit_text(s, "</think>", 8);
+      s->in_reason = 0;
+    }
+    slots_emit_all(s, -1);
+    return;
+  }
+  cJSON *root = cJSON_Parse(payload);
+  if (!root)
+    return;
+  const cJSON *type = cJSON_GetObjectItemCaseSensitive(root, "type");
+  const char *t = cJSON_IsString(type) ? type->valuestring : "";
+  const cJSON *resp = cJSON_GetObjectItemCaseSensitive(root, "response");
+
+  if (strcmp(t, "response.output_text.delta") == 0) {
+    const cJSON *d = cJSON_GetObjectItemCaseSensitive(root, "delta");
+    if (cJSON_IsString(d) && d->valuestring[0]) {
+      if (s->in_reason) {
+        emit_text(s, "</think>", 8);
+        s->in_reason = 0;
+      }
+      emit_text(s, d->valuestring, strlen(d->valuestring));
+    }
+  } else if (strcmp(t, "response.reasoning_summary_text.delta") == 0 ||
+             strcmp(t, "response.reasoning_text.delta") == 0) {
+    const cJSON *d = cJSON_GetObjectItemCaseSensitive(root, "delta");
+    if (cJSON_IsString(d) && d->valuestring[0]) {
+      if (!s->in_reason) {
+        emit_text(s, "<think>", 7);
+        s->in_reason = 1;
+      }
+      emit_text(s, d->valuestring, strlen(d->valuestring));
+    }
+  } else if (strcmp(t, "response.output_item.added") == 0) {
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, "item");
+    const cJSON *itype = cJSON_GetObjectItemCaseSensitive(item, "type");
+    if (cJSON_IsString(itype) && strcmp(itype->valuestring, "function_call") == 0) {
+      if (s->in_reason) {
+        emit_text(s, "</think>", 8);
+        s->in_reason = 0;
+      }
+      const cJSON *iid = cJSON_GetObjectItemCaseSensitive(item, "id");
+      const cJSON *cid = cJSON_GetObjectItemCaseSensitive(item, "call_id");
+      const cJSON *nm = cJSON_GetObjectItemCaseSensitive(item, "name");
+      slot_t *sl = slot_by_item(
+          s, cJSON_IsString(iid) ? iid->valuestring : NULL,
+          cJSON_IsString(cid) ? cid->valuestring : NULL, 1);
+      if (sl) {
+        if (cJSON_IsString(nm) && nm->valuestring[0])
+          snprintf(sl->name, sizeof(sl->name), "%s", nm->valuestring);
+        if (sl->name[0] && !sl->opened) {
+          sl->opened = 1;
+          if (s->req->on_native_open)
+            s->req->on_native_open(sl->index, sl->id, sl->name,
+                                   s->req->userdata);
+        }
+      }
+    }
+  } else if (strcmp(t, "response.function_call_arguments.delta") == 0) {
+    const cJSON *iid = cJSON_GetObjectItemCaseSensitive(root, "item_id");
+    const cJSON *d = cJSON_GetObjectItemCaseSensitive(root, "delta");
+    slot_t *sl = slot_by_item(s, cJSON_IsString(iid) ? iid->valuestring : NULL,
+                             NULL, 0);
+    if (sl && cJSON_IsString(d) && d->valuestring[0] && !sl->overflow) {
+      size_t n = strlen(d->valuestring);
+      if (sl->args.len + n > CTL_MAX_ARG_BYTES)
+        sl->overflow = 1;
+      else
+        cst_buf_append(&sl->args, d->valuestring, n);
+    }
+  } else if (strcmp(t, "response.function_call_arguments.done") == 0) {
+    const cJSON *iid = cJSON_GetObjectItemCaseSensitive(root, "item_id");
+    slot_t *sl = slot_by_item(s, cJSON_IsString(iid) ? iid->valuestring : NULL,
+                             NULL, 0);
+    if (sl)
+      slot_emit(s, sl);
+  } else if (strcmp(t, "response.output_item.done") == 0) {
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, "item");
+    const cJSON *itype = cJSON_GetObjectItemCaseSensitive(item, "type");
+    if (cJSON_IsString(itype) && strcmp(itype->valuestring, "function_call") == 0) {
+      const cJSON *iid = cJSON_GetObjectItemCaseSensitive(item, "id");
+      const cJSON *cid = cJSON_GetObjectItemCaseSensitive(item, "call_id");
+      const cJSON *nm = cJSON_GetObjectItemCaseSensitive(item, "name");
+      const cJSON *args = cJSON_GetObjectItemCaseSensitive(item, "arguments");
+      slot_t *sl = slot_by_item(
+          s, cJSON_IsString(iid) ? iid->valuestring : NULL,
+          cJSON_IsString(cid) ? cid->valuestring : NULL, 1);
+      if (sl) {
+        if (cJSON_IsString(nm) && nm->valuestring[0] && !sl->name[0])
+          snprintf(sl->name, sizeof(sl->name), "%s", nm->valuestring);
+        /* The done event carries the whole argument string: use it when the
+         * deltas were missed or cut short. */
+        if (cJSON_IsString(args) &&
+            sl->args.len == 0 && !sl->overflow) {
+          if (strlen(args->valuestring) > CTL_MAX_ARG_BYTES)
+            sl->overflow = 1;
+          else
+            cst_buf_append(&sl->args, args->valuestring,
+                           strlen(args->valuestring));
+        }
+        slot_emit(s, sl);
+      }
+    }
+  } else if (strcmp(t, "response.completed") == 0) {
+    if (cJSON_IsObject(resp))
+      responses_usage(s, resp);
+    s->done = 1;
+    if (s->in_reason) {
+      emit_text(s, "</think>", 8);
+      s->in_reason = 0;
+    }
+    slots_emit_all(s, -1);
+  } else if (strcmp(t, "response.incomplete") == 0) {
+    if (cJSON_IsObject(resp))
+      responses_usage(s, resp);
+    s->done = 1;
+    if (s->st)
+      snprintf(s->st->finish_reason, sizeof(s->st->finish_reason), "%s",
+               "length");
+    if (s->in_reason) {
+      emit_text(s, "</think>", 8);
+      s->in_reason = 0;
+    }
+    slots_emit_all(s, -1);
+  } else if (strcmp(t, "response.failed") == 0 ||
+             strcmp(t, "response.error") == 0 || strcmp(t, "error") == 0) {
+    const cJSON *err = cJSON_GetObjectItemCaseSensitive(root, "error");
+    if (!cJSON_IsObject(err) && cJSON_IsObject(resp))
+      err = cJSON_GetObjectItemCaseSensitive(resp, "error");
+    const cJSON *msg = cJSON_GetObjectItemCaseSensitive(err, "message");
+    if (!cJSON_IsString(msg))
+      msg = cJSON_GetObjectItemCaseSensitive(root, "message");
+    if (s->st) {
+      snprintf(s->st->error, sizeof(s->st->error), "%s",
+               cJSON_IsString(msg) ? msg->valuestring
+                                   : "the responses stream reported a failure");
+    }
+    s->done = 1;
+  }
+  cJSON_Delete(root);
 }
 
 static void handle_payload(sse_t *s, const char *payload) {
@@ -1071,7 +1586,10 @@ static int sse_feed(sse_t *s, const char *data, size_t n) {
       const char *p = l + 5;
       while (*p == ' ')
         p++;
-      handle_payload(s, p);
+      if (s->responses)
+        handle_payload_responses(s, p);
+      else
+        handle_payload(s, p);
     }
     s->line.len = 0;
     if (s->line.buf)
@@ -1112,8 +1630,10 @@ static int xferinfo_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
 }
 
 static void sse_reset(sse_t *s) {
-  for (int i = 0; i < s->nslots; i++)
+  for (int i = 0; i < s->nslots; i++) {
     cst_buf_free(&s->slots[i].args);
+    cst_buf_free(&s->slots[i].extra);
+  }
   free(s->slots);
   s->slots = NULL;
   s->nslots = s->cap = 0;
@@ -1272,6 +1792,7 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
   s.st = st;
   s.last_index = -1;
   s.t0 = os_now_ms();
+  s.responses = req->api_style == CST_API_RESPONSES;
   int ret = 0;
 
   if (rep_dir && rep_dir[0]) {
@@ -1285,7 +1806,8 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
   }
 
   char url[1024];
-  snprintf(url, sizeof(url), "%s/chat/completions", req->api_base);
+  snprintf(url, sizeof(url), "%s/%s", req->api_base,
+           s.responses ? "responses" : "chat/completions");
   struct curl_slist *hdrs = NULL;
   hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
   hdrs = curl_slist_append(hdrs, "Accept: text/event-stream");

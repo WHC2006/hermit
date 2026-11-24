@@ -124,10 +124,18 @@ static void test_settings(void) {
 
 static void test_effort(void) {
   CHECK(cst_effort_valid("low") && cst_effort_valid("max"));
+  CHECK(cst_effort_valid("none"));
+  CHECK(cst_effort_valid("xhigh"));
   CHECK(!cst_effort_valid("ultra") && !cst_effort_valid(NULL));
   CHECK(strcmp(cst_effort_wire("deepseek", "deepseek-flash", "max"), "max") ==
         0);
   CHECK(strcmp(cst_effort_wire("openai", "o3-mini", "max"), "high") == 0);
+  /* gpt-6 takes xhigh and max on the Responses wire, so max stays max */
+  CHECK(strcmp(cst_effort_wire("openai", "gpt-6-luna", "max"), "max") == 0);
+  CHECK(strcmp(cst_effort_wire("openai", "gpt-6-luna", "xhigh"), "xhigh") ==
+        0);
+  /* Kimi K3 has no xhigh */
+  CHECK(strcmp(cst_effort_wire("kimi", "kimi-k3", "xhigh"), "high") == 0);
   CHECK(cst_effort_wire("openai", "gpt-4.1-mini", "high") == NULL);
   CHECK(cst_effort_wire("minimax", "MiniMax-M2.7", "high") == NULL);
 
@@ -172,6 +180,16 @@ static void test_effort(void) {
   CHECK(cst_llm_tokenhub_effort_low() == 1);
   free(body);
   cst_llm_set_tokenhub_effort_low(0);
+  /* The 400 that asks for the Responses wire is recognised, and only that
+   * one: an ordinary rejection must not switch the API. */
+  CHECK(cst_llm_needs_responses(
+            400, "http 400: Function tools with reasoning_effort are not "
+                 "supported for gpt-6-luna in /v1/chat/completions. To use "
+                 "function tools, use /v1/responses or set reasoning_effort "
+                 "to 'none'.") == 1);
+  CHECK(cst_llm_needs_responses(400, "http 400: model not found") == 0);
+  CHECK(cst_llm_needs_responses(429, "use /v1/responses") == 0);
+  CHECK(cst_llm_needs_responses(400, NULL) == 0);
 }
 
 static void test_mode(void) {
