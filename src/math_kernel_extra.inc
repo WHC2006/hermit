@@ -218,7 +218,7 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
                   bnum.deg == 1 && bden.deg == 0 && !rat_zero(bden.c[0])) {
                 rat_t root;
                 if (rat_div(bnum.c[0], bnum.c[1], &root) == 0) {
-                  root.n = -root.n;
+                  root.n = cst_i128_neg(root.n);
                   char rt[64], cond[MAX_NAME + 80];
                   rat_text(root, rt, sizeof rt);
                   snprintf(cond, sizeof cond, "%s != %s", m->vars[var], rt);
@@ -233,7 +233,7 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
                 if (anti)
                   return bin_node(m, N_MUL, n->a, anti);
               } else {
-                rat_norm(&c, -1, (i128)(exp - 1));
+                rat_norm(&c, cst_i128_from_i64(-1), cst_i128_from_int(exp - 1));
                 node *coef = num_node(m, c);
                 node *up = pow_node(m, powbase, exp - 1);
                 node *den = up ? bin_node(m, N_MUL, up, slope) : NULL;
@@ -323,8 +323,9 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
       collect_vars(n->a, seena, &maxva);
       if (seenb[var] && !seena[var]) {
         int pos = (n->a->kind == N_FUNC && n->a->fn == F_E) ||
-                  (n->a->kind == N_NUM && n->a->num.n > 0 &&
-                   n->a->num.n != n->a->num.d);
+                  (n->a->kind == N_NUM && !cst_i128_is_neg(n->a->num.n) &&
+                   !cst_i128_is_zero(n->a->num.n) &&
+                   !cst_i128_eq(n->a->num.n, n->a->num.d));
         if (!pos) {
           char vn[MAX_NAME];
           snprintf(vn, sizeof vn, "%s", m->vars[var]);
@@ -409,7 +410,7 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
     rat_t slope;
     int have_slope = 0;
     if (arg->kind == N_VAR && arg->var == var) {
-      slope = rat_i(1);
+      slope = rat_i(cst_i128_from_i64(1));
       have_slope = 1;
     } else {
       node *dg = diff_node(m, arg, var, 0);
@@ -481,9 +482,9 @@ static node *integ_node(cst_math_t *m, node *n, int var, int depth,
       return NULL;
     /* divide by the slope: 1/a for a bare linear argument is 1 */
     rat_t inv;
-    if (slope.n == slope.d) /* a == 1 */
+    if (cst_i128_eq(slope.n, slope.d)) /* a == 1 */
       return F;
-    if (rat_div(rat_i(1), slope, &inv) != 0)
+    if (rat_div(rat_i(cst_i128_from_i64(1)), slope, &inv) != 0)
       return NULL;
     return bin_node(m, N_MUL, num_node(m, inv), F);
   }

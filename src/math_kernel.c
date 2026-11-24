@@ -1086,18 +1086,27 @@ static node *parse_primary(lex_t *L, int depth) {
           L->i = save;
           return NULL;
         }
+        /* The exponent must be a whole number small enough for an int. The
+         * value lives in an i128, which is a struct on a 32-bit target, so
+         * the range test goes through cst_i128_fits_i64 rather than
+         * comparing it to a literal. */
+        int64_t ev = 0;
+        int whole = 0;
         if (ex->kind == N_NUM && rat_integer(ex->num) &&
-            ex->num.n >= 0 && ex->num.n <= MAX_INT_EXP) {
-          outer_exp = (int)ex->num.n;
+            cst_i128_fits_i64(ex->num.n, &ev) == 0) {
+          whole = ev >= 0 && ev <= MAX_INT_EXP;
         } else if (ex->kind == N_NEG && ex->a && ex->a->kind == N_NUM &&
-                   rat_integer(ex->a->num) && ex->a->num.n >= 0 &&
-                   ex->a->num.n <= MAX_INT_EXP) {
-          outer_exp = -(int)ex->a->num.n;
-        } else {
+                   rat_integer(ex->a->num) &&
+                   cst_i128_fits_i64(ex->a->num.n, &ev) == 0) {
+          whole = ev >= 0 && ev <= MAX_INT_EXP;
+          ev = -ev;
+        }
+        if (!whole) {
           fail(L, "the exponent on a function name must be a whole number "
                   "(sin^2(x), not sin^x(x))");
           return NULL;
         }
+        outer_exp = (int)ev;
       }
       if (peek(L) == '(') {
         L->i++;
@@ -2129,7 +2138,7 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
        * derivative print as `e^x * ln(e)` — true, but a reader has to do a
        * step the kernel should have done. */
       if (n->fn == F_LN && arg->kind == N_FUNC && arg->fn == F_E) {
-        term *t = term_new(m, rat_i(1), NULL);
+        term *t = term_new(m, rat_i(cst_i128_from_i64(1)), NULL);
         if (!t)
           return -1;
         poly_push(out, t);
@@ -2852,7 +2861,8 @@ static node *diff_node(cst_math_t *m, node *n, int var, int depth) {
         return NULL;
       }
       int positive = (n->a->kind == N_FUNC && n->a->fn == F_E) ||
-                     (n->a->kind == N_NUM && n->a->num.n > 0);
+                     (n->a->kind == N_NUM && !cst_i128_is_neg(n->a->num.n) &&
+                      !cst_i128_is_zero(n->a->num.n));
       if (!positive) {
         char vn[24];
         snprintf(vn, sizeof vn, "%s", m->vars[var]);
@@ -2862,7 +2872,7 @@ static node *diff_node(cst_math_t *m, node *n, int var, int depth) {
         return NULL;
       }
       if (!exp_has)
-        return int_node(m, 0); /* a^const is a constant */
+        return int_node(m, cst_i128_from_i64(0)); /* a^const is a constant */
       node *db = diff_node(m, n->b, var, depth + 1);
       if (!db)
         return NULL;
