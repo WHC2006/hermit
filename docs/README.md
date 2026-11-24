@@ -13,8 +13,9 @@
 | [webui-schema.md](webui-schema.md) | SSE / state 字段摘要 |
 | [plugins.md](plugins.md) | Skills、插件、MCP（可替换扩展；非 core 工具） |
 | [forge.md](forge.md) | 端侧微应用锻造：spec → 真实签名 APK |
-| [desktop.md](desktop.md) | 归档桌面 GUI 指针 |
-| [compat.md](compat.md) | 平台兼容 |
+| [desktop.md](desktop.md) | 桌面端：`--app` 原生窗口、构建探测、安装到应用菜单 |
+| [packaging.md](packaging.md) | 四个端各自的打包产线（AppImage / zip / tar.gz / APK） |
+| [compat.md](compat.md) | 平台兼容与发版前检查清单 |
 | [README-windows.md](README-windows.md) | Windows |
 | [android.md](android.md) | Android / APK（归档 Qt 路径） |
 | [archive/](archive/) | 历史设计笔记（非产品文档） |

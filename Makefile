@@ -164,7 +164,28 @@ CORE_SRC = \
 	src/forge/store.c src/forge/forge.c src/forge/cli.c \
 	$(WEB_SRC)
 
-SRC = $(CORE_SRC) src/textsel.c src/tui.c src/tui_cmd.c src/tui_draw.c src/main.c
+# src/app_window.c is the --app window (GTK/WebKit or WebView2). It is in the
+# binary but not in libcstcore.a, so embedding the engine does not drag a GUI
+# toolkit in. The toolkit is discovered by scripts/app_gui.sh and only used
+# when the probe compiles and links; otherwise the file builds its stub and
+# the CLI/TUI/--web are unaffected.
+#
+# STATIC=1 is the musl release, and a fully static binary cannot link the
+# system GTK, so the probe is skipped there by construction rather than by
+# hoping pkg-config comes up empty. The probe is told which compiler to ask:
+# CC= is a command-line variable and is not exported to the shell otherwise.
+APP_SRC = src/app_window.c
+ifeq ($(STATIC),1)
+APP_CFLAGS :=
+APP_LIBS :=
+else
+APP_CFLAGS := $(shell CC="$(CC)" bash scripts/app_gui.sh cflags 2>/dev/null)
+APP_LIBS := $(shell CC="$(CC)" bash scripts/app_gui.sh libs 2>/dev/null)
+endif
+CFLAGS += $(APP_CFLAGS)
+LDLIBS += $(APP_LIBS)
+
+SRC = $(CORE_SRC) src/textsel.c src/tui.c src/tui_cmd.c src/tui_draw.c src/main.c $(APP_SRC)
 OBJ = $(SRC:.c=.o)
 # The core as a static library: what the Qt app embeds in-process (app/), so
 # the GUI links the same engine the CLI/TUI/WebUI run. No TUI, no main.
@@ -453,7 +474,45 @@ install: hermit
 	  install -d "$(DESTDIR)$(PREFIX)/share/hermit/frames"; \
 	  cp -a res/hermit-frames/. "$(DESTDIR)$(PREFIX)/share/hermit/frames/"; \
 	fi
+	@# Desktop entry + icon, so `hermit --app` is in the application menu and
+	@# can be launched without a terminal. $(PREFIX)/share is on the XDG search
+	@# path for both /usr/local and ~/.local, which is why no per-user branch.
+	@install -d "$(DESTDIR)$(PREFIX)/share/applications" \
+	  "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps"
+	@printf '%s\n' '[Desktop Entry]' \
+	  'Type=Application' \
+	  'Name=Hermit' \
+	  'GenericName=Coding Agent' \
+	  'Comment=Local coding agent with a native window' \
+	  'Exec=hermit --app' \
+	  'TryExec=hermit' \
+	  'Icon=hermit' \
+	  'Terminal=false' \
+	  'Categories=Development;Utility;' \
+	  'Keywords=agent;ai;coding;llm;tui;app;' \
+	  'StartupNotify=true' \
+	  'StartupWMClass=hermit' \
+	  > "$(DESTDIR)$(PREFIX)/share/applications/hermit.desktop"
+	@printf '%s\n' '[Desktop Entry]' \
+	  'Type=Application' \
+	  'Name=Hermit (terminal)' \
+	  'GenericName=Coding Agent' \
+	  'Comment=Hermit in a terminal: the full TUI' \
+	  'Exec=hermit' \
+	  'Icon=hermit' \
+	  'Terminal=true' \
+	  'Categories=Development;Utility;' \
+	  'Keywords=agent;ai;coding;llm;tui;' \
+	  > "$(DESTDIR)$(PREFIX)/share/applications/hermit-tui.desktop"
+	@if [ -f icons/agent-motion/icons/idle.svg ]; then \
+	  install -m 0644 icons/agent-motion/icons/idle.svg \
+	    "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/hermit.svg"; \
+	fi
+	@if [ -z "$(DESTDIR)" ] && [ -n "$(HOME)" ] && command -v update-desktop-database >/dev/null 2>&1; then \
+	  update-desktop-database "$(PREFIX)/share/applications" >/dev/null 2>&1 || true; \
+	fi
 	@echo "installed hermit-update → $(PREFIX)/bin/hermit-update"
+	@echo "installed desktop entry → $(PREFIX)/share/applications/hermit.desktop"
 
 # No-root install for the current user: ~/.local/bin/hermit + cst-agent.
 LOCAL_PREFIX ?= $(HOME)/.local
@@ -482,6 +541,9 @@ uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/share/hermit/hermit-icons.ttf"
 	rm -f "$(DESTDIR)$(PREFIX)/share/fonts/hermit/hermit-icons.ttf"
 	rm -rf "$(DESTDIR)$(PREFIX)/share/hermit/frames"
+	rm -f "$(DESTDIR)$(PREFIX)/share/applications/hermit.desktop"
+	rm -f "$(DESTDIR)$(PREFIX)/share/applications/hermit-tui.desktop"
+	rm -f "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/hermit.svg"
 	rm -f "$(HOME)/.local/share/fonts/hermit-icons.ttf"
 	rm -f "$(HOME)/.config/systemd/user/hermit-parliament.service"
 	rm -f "$(HOME)/.config/systemd/user/cst-agent-parliament.service"

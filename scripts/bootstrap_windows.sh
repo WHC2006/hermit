@@ -39,6 +39,9 @@ fi
 [[ -f third_party/prefix-mingw/lib/libcurl.a ]] || scripts/build_third_party_mingw.sh curl
 [[ -f third_party/prefix-mingw/lib/libncursesw.a ]] || scripts/build_third_party_mingw.sh ncurses
 [[ -f third_party/busybox/busybox.exe ]] || scripts/build_third_party_mingw.sh busybox-w32
+# WebView2 SDK for `hermit --app` (the window). Only the header and the static
+# loader are needed: the runtime is Edge, which Windows already has.
+[[ -f third_party/webview2/include/WebView2.h ]] || scripts/get_webview2.sh
 
 echo "==> cmake (Windows, TUI)"
 cmake -S . -B build-win-tui -G Ninja \

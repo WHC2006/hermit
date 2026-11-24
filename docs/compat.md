@@ -125,6 +125,22 @@ CLI:
 - [ ] First start asks for a provider and key; the credentials file is mode 0600
 - [ ] Second start reuses provider, model and effort without asking
 
+App window (`--app`):
+
+- [ ] `hermit --app --workspace /tmp`: a Hermit window opens, not a browser tab
+- [ ] `app: http://127.0.0.1:<port>/` in the log; `--web-port 8790` is honoured,
+      and without it the port is free (no clash with a running `hermit --web`)
+- [ ] The page is usable: a turn runs, the theme sticks across a restart
+- [ ] Closing the window exits the process; no `WebKit*Process` /
+      `msedgewebview2` child is left behind
+- [ ] A link to an external site opens in the real browser, the window stays
+- [ ] A build without the toolkit (`make STATIC=1 hermit`) prints the hint and
+      exits non-zero; `--web` still works on it
+- [ ] Linux AppImage: the desktop entry is `Terminal=false`, double-clicking it
+      opens the window
+- [ ] Windows: the start-menu shortcut runs `--app`; deleting
+      `WebView2Loader.dll` gives the "keep the two together" message, no crash
+
 TUI:
 
 - [ ] Typing Chinese/emoji keeps the cursor in the right column; ←→ Home End work

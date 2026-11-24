@@ -1,4 +1,5 @@
 #include "cst_agent.h"
+#include "cst_app.h"
 #include "cst_ext.h"
 #include "cst_forge.h"
 #include "cst_models.h"
@@ -93,6 +94,8 @@ static void usage(const char *argv0) {
           "      --web-dev DIR     serve static files from DIR instead of the\n"
           "                        built-in health page\n"
           "      --web-open        open the browser at startup\n"
+          "      --app             open the UI in a native window (an AppImage\n"
+          "                        or the Windows exe launches this way)\n"
           "  -a, --ask-key         enter and save the provider's API key\n"
           "  -k, --api-key KEY     use KEY for this run only (not saved)\n"
           "  -b, --api-base URL    OpenAI-compatible base URL (…/v1)\n"
@@ -429,6 +432,9 @@ int main(int argc, char **argv) {
   const char *forge_serial = NULL;
   /* --web: HTTP/SSE engine API (cst-webui/1) on the same process. */
   int web_mode = 0;
+  /* --app: the same engine and page in a native window (src/app_window.c). */
+  int app_mode = 0;
+  int web_port_explicit = 0;
   cst_webui_opts_t web;
   memset(&web, 0, sizeof(web));
   web.port = CST_WEBUI_DEFAULT_PORT; /* 0 would mean "pick a free one" */
@@ -479,6 +485,7 @@ int main(int argc, char **argv) {
       {"web-token", required_argument, 0, 0x104},
       {"web-dev", required_argument, 0, 0x105},
       {"web-open", no_argument, 0, 0x106},
+      {"app", no_argument, 0, 0x126},
       {"orchestrate", no_argument, 0, 0x108},
       {"no-orchestrate", no_argument, 0, 0x109},
       {"realm-new", no_argument, 0, 0x110},
@@ -715,6 +722,7 @@ int main(int argc, char **argv) {
         cst_curl_cleanup();
         return 1;
       }
+      web_port_explicit = 1;
       web_mode = 1;
       break;
     case 0x103:
@@ -732,6 +740,16 @@ int main(int argc, char **argv) {
     case 0x106:
       web.open_browser = 1;
       web_mode = 1;
+      break;
+    case 0x126:
+      app_mode = 1;
+      web_mode = 0; /* --app owns the UI; --web would serve instead */
+      /* A window has no URL to type, so the port is none of the user's
+       * business: take a free one unless --web-port said otherwise. 8787
+       * would collide with the `hermit --web` someone already has open, and
+       * two agents on one port is the failure this avoids. */
+      if (!web_port_explicit)
+        web.port = 0;
       break;
     case 0x107:
       do_migrate = 1;
@@ -1189,7 +1207,10 @@ int main(int argc, char **argv) {
   }
 
   int rc = 0;
-  if (web_mode) {
+  if (app_mode) {
+    web.prompt = prompt; /* --app -p "...": run one turn at startup */
+    rc = cst_app_run(agent, &web);
+  } else if (web_mode) {
     web.prompt = prompt; /* --web -p "...": run one turn at startup */
     rc = cst_webui_run(agent, &web);
   } else if (cfg.headless) {

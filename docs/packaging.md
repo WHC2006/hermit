@@ -1,34 +1,58 @@
 # 打包与分发
 
-两个产物，两条互不依赖的命令，都从同一棵树、同一份 `web/` 前端出发：
+四个端，四条产线，都从同一棵树、同一份 `web/` 前端出发：
 
 | 产物 | 命令 | 大小 | 目标 |
 |---|---|---|---|
-| `dist/Hermit-<ver>-x86_64.AppImage` | `scripts/build_appimage.sh` | 2.4 MB | Linux x86_64 桌面 |
+| `dist/Hermit-<ver>-x86_64.AppImage` | `scripts/build_appimage.sh` | 4 MB | Linux x86_64 桌面 |
+| `dist/hermit-<ver>-windows-x86_64.zip` | `scripts/package_windows.sh` | 4 MB | Windows x86_64 |
+| `dist/hermit-<ver>-linux-<arch>.tar.gz` | `scripts/package_linux.sh` | 3 MB | Linux 静态（三个架构） |
 | `dist/hermit-<ver>-arm64-v8a.apk` | `scripts/build_apk.sh` | 1.4 MB | Android arm64-v8a |
 
-两者都是**单文件**：AppImage 自带运行时，APK 自带引擎与前端。没有安装器、
-没有运行时依赖、不需要 root。
+AppImage 与 APK 是**单文件双击即用**；Windows 的 zip 与 NSIS 安装包同理（解压或
+安装，然后双击菜单项）。Linux 的 tar.gz 是给脚本和服务器用的，静态、无依赖。
+
+除 TUI 外，每个端都有一个自己的 app 形态：AppImage 的桌面项跑 `--app`
+（WebKitGTK 窗口）、Windows 开始菜单跑 `hermit.exe --app`（WebView2 窗口）、
+APK 是启动器图标（进程内 WebView）。它们共用同一张路由表和同一份前端。
 
 ## AppImage
 
 ```sh
-make hermit                                    # 或已有 ./hermit
+make hermit                                    # 静态兜底二进制
+cmake -B build-linux-gui && cmake --build build-linux-gui --target cst-agent
+                                               # 带窗口的那个（链接系统 WebKitGTK）
 APPIMAGETOOL=/path/to/appimagetool \
   scripts/build_appimage.sh                    # → dist/Hermit-<ver>-x86_64.AppImage
 ```
 
-脚本手工组装 AppDir：`usr/bin/hermit`、指向它的 `AppRun`、`.desktop` 条目、
-SVG 图标（`icons/agent-motion/icons/idle.svg`，缺失时退回内联图形）与 AppStream
-元数据，然后交给 `appimagetool` 压成 squashfs。
+脚本手工组装 AppDir，然后交给 `appimagetool` 压成 squashfs。
 
-两个曾经踩过的点：
+**两个二进制**，因为 `--app` 需要静态 musl 链接不了的 GTK：
 
-* **`.DirIcon` 必须有**。没有它会打一条 warning，而且更新版本的 appimagetool
-  会直接拒绝构建。
+| 文件 | 来源 | 作用 |
+|---|---|---|
+| `usr/bin/hermit-app` | `HERMIT_APP_BIN`（默认找 `build-linux-gui/hermit`、`build/hermit`） | 开窗口 |
+| `usr/bin/hermit` | `HERMIT_BIN` / `./hermit` | 静态兜底：TUI、`--web` |
+
+`AppRun` 是个 shell 包装（不是符号链接），启动时先确认系统真有
+`libwebkit2gtk-4.x`，有就用 `hermit-app`，没有就退到静态二进制并把 `--app`
+翻译成 `--web --web-open`——桌面项按的是 `--app`，用户至少还能看到界面。
+
+装了两个 `.desktop`：`hermit.desktop`（`Exec=hermit --app`，
+`Terminal=false`）与 `hermit-tui.desktop`（`Exec=hermit`，`Terminal=true`）。
+
+几个曾经踩过的点：
+
+* **`.DirIcon` 必须是 PNG**。SVG 会打 warning，新版本 appimagetool 直接拒绝。
+  有 `rsvg-convert` 就现场转 256×256，否则退回 SVG 加 warning。
 * **不能直接写到正在运行的镜像上**。AppImage 从文件本身执行，覆盖写会得到
   `Text file busy`。脚本先写 `<target>.new.<pid>` 再 `mv -f`，rename 是原子的，
   正在跑的进程保留旧 inode。
+* **appimagetool 自带的 runtime 下载已经失效**。它去 GitHub 取 type2 runtime，
+  那个 URL 现在返回 302 而工具不跟随。先手动下载一次，用
+  `APPIMAGE_RUNTIME=/path/to/runtime-x86_64` 传进去（脚本也会找
+  `.gen/`、`~/.cache/appimage/`、`/tmp/`）。
 
 验证：
 
@@ -39,6 +63,24 @@ SVG 图标（`icons/agent-motion/icons/idle.svg`，缺失时退回内联图形�
 
 前端资源由引擎内嵌，7 个文件都应该 200：`/`、`app.js`、`style.css`、
 `miuix-tokens.css`、`model.js`、`render.js`、`api.js`。
+
+窗口：
+
+```sh
+./dist/Hermit-*-x86_64.AppImage --app        # 等价于双击桌面项
+```
+
+`AppRun` 会选中 `hermit-app`，出现一个 1180×820 的窗口，日志第一行是
+`app: http://127.0.0.1:<随机端口>/`。用 `pgrep -af hermit-app` 能看到它和
+`WebKitNetworkProcess` / `WebKitWebProcess` 两个子进程；关掉窗口，进程就没了。
+
+## Windows
+
+```sh
+scripts/bootstrap_windows.sh      # 交叉编译 + 打包（含 NSIS 安装包）
+```
+
+见 [README-windows.md](README-windows.md) 的应用窗口一节。
 
 ## APK
 

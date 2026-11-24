@@ -202,10 +202,10 @@ Android APK：`scripts/build_apk.sh [--install] [--abi arm64-v8a|x86_64]`。
 
 | 平台 | 状态 | 说明 |
 |---|---|---|
-| Linux glibc | 完整支持 | 开发与 CI 主平台 |
-| Linux musl | 完整支持 | 静态发布包（x86_64 / x86 / aarch64） |
+| Linux glibc | 完整支持 | 开发与 CI 主平台，含 `--app` 原生窗口（WebKitGTK 2） |
+| Linux musl | 完整支持 | 静态发布包（x86_64 / x86 / aarch64）；无 GUI 工具链，`--app` 为提示 |
 | macOS | 完整支持 | sandbox-exec（seatbelt），Homebrew 提供的 curl 与 ncurses |
-| Windows | 完整支持 | mingw-w64 UCRT，busybox-w32，NSIS 安装包 |
+| Windows | 完整支持 | mingw-w64 UCRT，busybox-w32，`--app` 原生窗口（WebView2），NSIS 安装包 |
 | Android APK | 完整支持 | arm64-v8a / x86_64，内建 Web UI 与锻造功能 |
 | Termux | 完整支持 | `scripts/bootstrap_termux.sh` |
 
@@ -213,6 +213,18 @@ Android APK：`scripts/build_apk.sh [--install] [--abi arm64-v8a|x86_64]`。
 `dist/hermit-<ver>-windows-x86_64.zip`（另有同内容的 `-setup.exe` 安装包）、
 `dist/hermit-<ver>-<abi>.apk`、`dist/Hermit-<ver>-x86_64.AppImage`。
 Linux 包另附一份 `cst-agent-*` 同名别名，供仍按旧名取包的脚本使用。
+
+四个端各有自己的 app 形态，除 TUI 外都是**双击即用的图形应用**：
+
+| 端 | app 入口 | 窗口 |
+|---|---|---|
+| Linux | AppImage 桌面项 / `hermit --app` | WebKitGTK 2（系统组件，不打包） |
+| Windows | 开始菜单 / `hermit.exe --app` | WebView2（Edge，系统组件） |
+| Android | 启动器图标 | 进程内 WebView + JNI 桥 |
+
+窗口里跑的还是 `hermit --web` 那套 `cst-webui/1`，只是监听 127.0.0.1 的随机
+端口；关掉窗口进程就退出，不留后台。Linux 静态包没有 GTK 工具链，`--app`
+会说明并建议 `--web`。
 
 ---
 
@@ -248,7 +260,8 @@ examples/forge/     可直接锻造的 spec 示例
 | [docs/parliament.md](docs/parliament.md) | 议会与 Realm 多机协作 |
 | [docs/workers.md](docs/workers.md) | 多模型 worker 与编排 |
 | [docs/plugins.md](docs/plugins.md) | Skills、插件与 MCP |
-| [docs/packaging.md](docs/packaging.md) | AppImage 与 APK 的构建及真机验证 |
+| [docs/desktop.md](docs/desktop.md) | 桌面端：`--app` 原生窗口、构建探测、应用菜单 |
+| [docs/packaging.md](docs/packaging.md) | 四个端的打包产线（AppImage / zip / tar.gz / APK） |
 | [docs/android.md](docs/android.md) · [docs/README-windows.md](docs/README-windows.md) | 平台细节 |
 | [plan.md](plan.md) | 数学能力路线与验收记录 |
 | [docs/review-2026-11.md](docs/review-2026-11.md) | 不足盘点（含未修项） |

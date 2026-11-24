@@ -38,8 +38,8 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "WHC"
 
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_TEXT "$(RunWebUI)"
-!define MUI_FINISHPAGE_RUN_FUNCTION LaunchWebUI
+!define MUI_FINISHPAGE_RUN_TEXT "$(RunApp)"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
 
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -54,8 +54,8 @@ LangString NeedX64 ${LANG_ENGLISH} "${APP} needs 64-bit Windows."
 LangString NeedX64 ${LANG_SIMPCHINESE} "${APP} 需要 64 位 Windows。"
 LangString NeedBuild ${LANG_ENGLISH} "${APP} needs Windows 10 1903 (build 18362) or newer; this is build $0."
 LangString NeedBuild ${LANG_SIMPCHINESE} "${APP} 需要 Windows 10 1903（内部版本 18362）或更新版本，当前为 $0。"
-LangString RunWebUI ${LANG_ENGLISH} "Open the ${APP} WebUI"
-LangString RunWebUI ${LANG_SIMPCHINESE} "打开 ${APP} WebUI"
+LangString RunApp ${LANG_ENGLISH} "Start ${APP}"
+LangString RunApp ${LANG_SIMPCHINESE} "启动 ${APP}"
 LangString PathFail ${LANG_ENGLISH} "Could not add $INSTDIR to the user PATH; add it by hand."
 LangString PathFail ${LANG_SIMPCHINESE} "未能把 $INSTDIR 加入用户 PATH，请手动添加。"
 
@@ -91,9 +91,11 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
-Function LaunchWebUI
+; --app is the window; a machine without the WebView2 runtime falls back
+; to the browser (`--app` says so and returns non-zero, so try --web next).
+Function LaunchApp
   SetOutPath "$PROFILE"
-  Exec '"$INSTDIR\hermit.exe" --web --web-open'
+  Exec '"$INSTDIR\hermit.exe" --app'
 FunctionEnd
 
 Section "Install"
@@ -102,6 +104,8 @@ Section "Install"
   !insertmacro MoveAside "hermit.exe"
   !insertmacro MoveAside "busybox.exe"
   File "${SRCDIR}/hermit.exe"
+  File "${SRCDIR}/WebView2Loader.dll"
+  File "${SRCDIR}/LICENSE.WebView2.txt"
   File "${SRCDIR}/busybox.exe"
   File "${SRCDIR}/LICENSE.busybox"
   File "${SRCDIR}/README.md"
@@ -115,9 +119,9 @@ Section "Install"
     DetailPrint "$(PathFail)"
   ${EndIf}
 
-  ; The WebUI's workspace is the shortcut's start folder.
+  ; The app window's workspace is the shortcut's start folder.
   SetOutPath "$PROFILE"
-  CreateShortCut "$SMPROGRAMS\${APP} WebUI.lnk" "$INSTDIR\hermit.exe" "--web --web-open" "$INSTDIR\hermit.exe" 0
+  CreateShortCut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\hermit.exe" "--app" "$INSTDIR\hermit.exe" 0
   SetOutPath "$INSTDIR"
 
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP}"
@@ -135,9 +139,12 @@ SectionEnd
 Section "Uninstall"
   SetShellVarContext current
   !insertmacro EditUserPath "remove"
-  Delete "$SMPROGRAMS\${APP} WebUI.lnk"
+  Delete "$SMPROGRAMS\${APP}.lnk"
+  Delete "$SMPROGRAMS\${APP} WebUI.lnk" # 1.2.6 and earlier
   Delete "$INSTDIR\hermit.exe"
   Delete "$INSTDIR\hermit.exe.old"
+  Delete "$INSTDIR\WebView2Loader.dll"
+  Delete "$INSTDIR\LICENSE.WebView2.txt"
   Delete "$INSTDIR\busybox.exe"
   Delete "$INSTDIR\busybox.exe.old"
   Delete "$INSTDIR\LICENSE.busybox"

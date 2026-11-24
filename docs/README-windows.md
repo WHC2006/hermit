@@ -1,7 +1,26 @@
 # Hermit on Windows
 
 原生 Windows 版：一个静态链接的 `hermit.exe`（UCRT，内嵌 UTF-8 清单）加一个
-`busybox.exe`（busybox-w32 Unicode 版）作为 shell，不依赖其他 DLL，也不需要管理员权限。
+`busybox.exe`（busybox-w32 Unicode 版）作为 shell，不需要管理员权限。唯一的额外 DLL 是
+`WebView2Loader.dll`（165 KiB），只有 `hermit --app` 开窗口时用它。
+
+## 应用窗口
+
+双击开始菜单里的 **Hermit**，或者 `hermit --app`，就是一个自己的窗口：不经过浏览器，
+任务栏里是 Hermit 这个应用，关掉窗口进程就退出。
+
+```bat
+hermit --app
+hermit --app --workspace C:\code\my-project
+hermit --app -p "看看这个仓库的结构"
+```
+
+窗口用的是系统的 WebView2（Edge 引擎，Windows 10 1903+ 自带）。没装 Evergreen
+Runtime 的机器会得到一条提示并建议用 `hermit --web`，而不是一个空白窗口。窗口自己的
+数据（登录态、localStorage）放在 `%LOCALAPPDATA%\hermit\webview2`，卸载时一并删掉。
+
+终端界面仍然是 `hermit`，浏览器界面仍然是 `hermit --web`，三个入口共用同一个引擎和
+同一份前端。
 
 ## 安装
 
@@ -10,7 +29,7 @@
 从 [Release](https://git.whcself.xyz/WHC/Hermit/releases) 下载
 `hermit-VERSION-windows-x86_64-setup.exe` 运行即可：按当前用户安装到
 `%LOCALAPPDATA%\Programs\hermit`（不需要管理员），把这个目录加进**用户** PATH，
-开始菜单里放一个“Hermit WebUI”（在用户目录启动 `hermit --web --web-open`）。
+开始菜单里放一个 **Hermit**（在用户目录启动 `hermit --app`，即上面的应用窗口）。
 系统低于 Windows 10 1903 时安装包会直接拒绝。
 
 卸载：设置 → 应用 → Hermit，或运行安装目录里的 `uninstall.exe`；会去掉 PATH 里的这一项。
@@ -61,6 +80,9 @@ hermit-update -Version 1.2.6  :: 指定版本
 
 - Windows 10 1903（build 18362）及以上、Windows 11、Windows Server 2022 / 2025。
   更老的系统不认清单里的 `activeCodePage=UTF-8`，安装脚本会直接拒绝。
+- `--app` 的窗口需要 WebView2 Runtime：Windows 11 和近年的 Windows 10 自带，否则装一次
+  [Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。TUI 和
+  `--web` 不需要它。
 - x86_64。Windows 10 1903 起系统自带 UCRT，无需另装运行库。
 - 终端：Windows Terminal 或传统控制台（conhost）都行。
 
@@ -69,6 +91,8 @@ hermit-update -Version 1.2.6  :: 指定版本
 ```
 windows-x86_64/
   hermit.exe             # 静态链接：curl（Schannel）、ncurses 6.6、winpthreads
+  WebView2Loader.dll     # 只有 --app 用；运行时的 WebView2 由系统提供
+  LICENSE.WebView2.txt
   busybox.exe            # busybox-w32 Unicode 版，run_shell 用它的 sh
   LICENSE.busybox
   README.md              # 本文件
@@ -142,7 +166,9 @@ windows-x86_64/
 两种方式产物一样：`dist/windows-x86_64/` 和 `dist/hermit-VERSION-windows-x86_64.zip`；
 装了 `makensis`（NSIS）时还有安装包 `dist/hermit-VERSION-windows-x86_64-setup.exe`
 （脚本在 `scripts/windows/hermit.nsi`）。
-第三方依赖（curl、ncurses、busybox-w32）都按固定版本从源码编译、静态链接。
+第三方依赖（curl、ncurses、busybox-w32）都按固定版本从源码编译、静态链接；WebView2 SDK
+（只用到头文件和 `WebView2Loader.dll`）由 `scripts/get_webview2.sh` 从 NuGet 取，
+`bootstrap_windows.sh` 会自动调用。
 
 ### 在 Linux 上交叉编译
 

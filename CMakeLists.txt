@@ -261,7 +261,7 @@ else()
     "${SASHIDOWN_A}" CURL::libcurl Threads::Threads m)
 endif()
 
-set(CST_SOURCES src/main.c)
+set(CST_SOURCES src/main.c src/app_window.c)
 
 if(CST_BUILD_TUI)
   list(APPEND CST_SOURCES src/textsel.c src/tui.c src/tui_cmd.c src/tui_draw.c)
@@ -273,6 +273,39 @@ add_executable(cst-agent ${CST_SOURCES})
 set_target_properties(cst-agent PROPERTIES OUTPUT_NAME hermit)
 add_dependencies(cst-agent sashidown)
 cst_win_exe(cst-agent)
+
+# --app: the native window (src/app_window.c). Which toolkit, if any, is a
+# property of the machine: scripts/app_gui.sh probes by compiling and linking
+# a real webview program, so a header without its library does not count.
+# When nothing is found the file builds its stub and `hermit --app` says so;
+# the CLI, TUI and --web are untouched either way.
+set(CST_APP_GUI OFF)
+find_program(CST_BASH bash)
+if(CST_BASH)
+  # The probe must ask the *target* compiler, not the host cc: a cross build
+  # for Windows would otherwise probe the build machine's GTK and link it
+  # into a PE file.
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env "CC=${CMAKE_C_COMPILER}"
+      "${CST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/app_gui.sh" cflags
+    OUTPUT_VARIABLE _app_cf OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET RESULT_VARIABLE _app_rc)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env "CC=${CMAKE_C_COMPILER}"
+      "${CST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/app_gui.sh" libs
+    OUTPUT_VARIABLE _app_lf OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+  if(_app_rc EQUAL 0 AND _app_cf)
+    separate_arguments(_app_cf_list NATIVE_COMMAND "${_app_cf}")
+    separate_arguments(_app_lf_list NATIVE_COMMAND "${_app_lf}")
+    target_compile_options(cst-agent PRIVATE ${_app_cf_list})
+    target_link_libraries(cst-agent PRIVATE ${_app_lf_list})
+    set(CST_APP_GUI ON)
+  endif()
+endif()
+if(NOT CST_APP_GUI)
+  message(STATUS "hermit --app: no webview toolkit found for ${CMAKE_C_COMPILER}; building the stub")
+else()
+  message(STATUS "hermit --app: native window enabled")
+endif()
 
 target_include_directories(cst-agent PRIVATE
   include

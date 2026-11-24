@@ -64,11 +64,15 @@ json() { # CODE [ARGS...]: d = the JSON on stdin, ARGS in sys.argv[1:]
 
 BODY="Hermit $ver
 
-Linux (static, musl): hermit-$ver-linux-{x86_64,x86,aarch64}.tar.gz — extract and run ./hermit (cst-agent symlink included for scripts that still call it).
+Every platform has an app, not just a CLI: double-click and a Hermit window opens
+(Linux: the AppImage's desktop entry; Windows: the Hermit start-menu shortcut;
+Android: the launcher icon). The TUI is still there — run hermit in a terminal.
 
-Linux desktop: Hermit-$ver-x86_64.AppImage — chmod +x and run; no install or root.
+Linux (static, musl): hermit-$ver-linux-{x86_64,x86,aarch64}.tar.gz — extract and run ./hermit. No GUI toolkit is linked, so --app prints a hint; use --web there.
 
-Windows x86_64: hermit-$ver-windows-x86_64.zip — extract, run hermit.exe, or use install_windows.ps1. hermit-$ver-windows-x86_64-setup.exe is the same tree as a per-user NSIS installer.
+Linux desktop: Hermit-$ver-x86_64.AppImage — chmod +x and double-click, or run with --app. The window is a real GTK/WebKitGTK window; without WebKitGTK on the machine the same file falls back to the browser front end.
+
+Windows x86_64: hermit-$ver-windows-x86_64.zip — extract, run hermit.exe, or use install_windows.ps1. The start-menu entry opens the WebView2 window (--app). hermit-$ver-windows-x86_64-setup.exe is the same tree as a per-user NSIS installer.
 
 Android (arm64-v8a, API 24+): hermit-$ver-arm64-v8a.apk.
 

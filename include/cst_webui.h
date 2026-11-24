@@ -74,6 +74,20 @@ void cst_webui_cancel(cst_webui_ctx_t *w);
 /* Free the session. Waits out a running turn; the agent stays the caller's. */
 void cst_webui_close(cst_webui_ctx_t *w);
 
+/* --- inside a native window (--app) --------------------------------------
+ *
+ * cst_webui_run() owns the process: it installs signal handlers and blocks.
+ * A window owns it instead, so the same cst-webui/1 handlers are served by a
+ * thread the window can stop when the user closes it. The URL is the loopback
+ * one the window loads; nothing outside 127.0.0.1 can reach it, and the token
+ * (when the host is not loopback) rides in the fragment the page reads.
+ *
+ * Begin starts listening and emits the first state; End stops and frees.
+ * Returns 0 on success, -1 with err filled. */
+int cst_webui_serve_begin(cst_webui_ctx_t *w, const cst_webui_opts_t *opts,
+                          char *url, size_t url_sz, char *err, size_t err_sz);
+void cst_webui_serve_end(cst_webui_ctx_t *w);
+
 #ifdef __cplusplus
 }
 #endif

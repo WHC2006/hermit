@@ -29,6 +29,10 @@ rm -rf "$REL"
 mkdir -p "$REL"
 cp -f "$EXE" "$REL/hermit.exe"
 "$strip" "$REL/hermit.exe"
+# `hermit --app` opens WebView2Loader.dll at run time (see src/app_window.c);
+# the runtime itself is Edge, already on the machine.
+cp -f "$ROOT/third_party/webview2/x64/WebView2Loader.dll" "$REL/"
+cp -f "$ROOT/third_party/webview2/LICENSE.txt" "$REL/LICENSE.WebView2.txt"
 cp -f "$BB" "$REL/busybox.exe"
 cp -f "$ROOT/third_party/busybox/LICENSE.busybox" "$REL/"
 cp -f "$ROOT/docs/README-windows.md" "$REL/README.md"

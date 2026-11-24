@@ -28,9 +28,15 @@ hermit --web --web-dev ./web
 # 启动后自动打开浏览器
 hermit --web --web-open
 
+# 原生窗口（不是浏览器标签）：Linux WebKitGTK 2，Windows WebView2
+hermit --app
+
 # 启动即跑一轮（不点页面也能用）
 hermit --web -p "看看这个仓库有什么问题"
 ```
+
+`--app` 是同一套服务（`cst-webui/1`）套在自己的窗口里，监听 127.0.0.1 的随机
+端口，页面看不出区别；关窗即退出。见 [desktop.md](desktop.md)。
 
 `--web` **没有 API key 也会启动**：页面是唯一能输入 key 的地方（Android 壳、
 手机浏览器都没有控制台），所以缺 key 只打印一行提示，然后由页面右上角的

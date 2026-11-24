@@ -3081,21 +3081,18 @@ static void wui_free(wui_t *w) {
   free(w);
 }
 
-int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
-  cst_webui_opts_t def;
-  if (!opts) {
-    memset(&def, 0, sizeof(def));
-    opts = &def;
-  }
-  wui_t *w = wui_new(agent, opts);
-  if (!w)
-    return 1;
-
+/* Shared by cst_webui_run() (owns the process) and cst_webui_serve_begin()
+ * (a native window owns it). Fills w->srv and returns the URL the page
+ * loads; nothing here installs signal handlers or blocks. */
+static int wui_listen(wui_t *w, const cst_webui_opts_t *opts, char *url,
+                      size_t url_sz, char *err, size_t err_sz) {
   static cst_http_route_t routes[64];
-  int nroutes = wui_make_routes(w, routes, (int)(sizeof(routes) / sizeof(routes[0])));
+  int nroutes =
+      wui_make_routes(w, routes, (int)(sizeof(routes) / sizeof(routes[0])));
   if (nroutes < 0) {
-    wui_free(w);
-    return 1;
+    if (err && err_sz)
+      snprintf(err, err_sz, "cannot build the route table");
+    return -1;
   }
 
   cst_http_opts_t ho;
@@ -3108,26 +3105,117 @@ int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
   ho.nroutes = nroutes;
   ho.auth = wui_auth;
   ho.auth_ud = w;
-  char err[256] = "";
-  w->srv = cst_http_start(&ho, err, sizeof(err));
+  char lerr[224] = "";
+  w->srv = cst_http_start(&ho, lerr, sizeof(lerr));
   if (!w->srv) {
-    fprintf(stderr, "webui: cannot listen on %s:%d: %s\n", w->host,
-            opts->port, err);
+    if (err && err_sz)
+      snprintf(err, err_sz, "cannot listen on %s:%d: %s", w->host, opts->port,
+               lerr[0] ? lerr : "unknown error");
+    return -1;
+  }
+  snprintf(url, url_sz, "http://%s:%d/%s",
+           strcmp(w->host, "0.0.0.0") == 0 ? "127.0.0.1" : w->host,
+           cst_http_port(w->srv), w->need_auth ? "" : "");
+  wui_emit_state(w);
+  return 0;
+}
+
+/* Stop, wait out a running turn and free the server. Returns 0, or 1 when a
+ * turn or a handler refused to stop (the caller must not free the agent it
+ * passed in: they still run). */
+static int wui_teardown(wui_t *w) {
+  int rc = 0;
+  pthread_mutex_lock(&w->mu);
+  w->stopping = 1;
+  pthread_cond_broadcast(&w->cv);
+  int live = w->turn_live;
+  pthread_mutex_unlock(&w->mu);
+  cst_agent_request_cancel(w->agent); /* also a /api/compact in flight */
+  if (live) {
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 30;
+    pthread_mutex_lock(&w->mu);
+    while (w->turn_live &&
+           pthread_cond_timedwait(&w->cv, &w->mu, &deadline) == 0)
+      ;
+    live = w->turn_live;
+    pthread_mutex_unlock(&w->mu);
+  }
+  if (live) {
+    /* still running (a command ignoring cancel): the caller would destroy
+     * the agent under it, so leave without tearing anything down */
+    fprintf(stderr, "webui: the running turn did not stop in 30 s\n");
+    fflush(NULL);
+    return 1;
+  }
+  if (cst_http_stop(w->srv) > 0) {
+    /* a handler still runs and uses w and the agent: same as above */
+    fprintf(stderr, "webui: a request did not finish in 30 s\n");
+    fflush(NULL);
+    return 1;
+  }
+  cst_http_free(w->srv);
+  w->srv = NULL;
+  return rc;
+}
+
+int cst_webui_serve_begin(cst_webui_ctx_t *w_, const cst_webui_opts_t *opts,
+                          char *url, size_t url_sz, char *err,
+                          size_t err_sz) {
+  wui_t *w = w_;
+  if (!w || !url || url_sz < 8) {
+    if (err && err_sz)
+      snprintf(err, err_sz, "no webui session");
+    return -1;
+  }
+  cst_webui_opts_t def;
+  if (!opts) {
+    memset(&def, 0, sizeof(def));
+    opts = &def;
+  }
+  if (wui_listen(w, opts, url, url_sz, err, err_sz) != 0)
+    return -1;
+  if (opts->prompt && opts->prompt[0]) {
+    /* A window usually has no -p, but keep the flag working when it does. */
+    char perr[256] = "";
+    if (wui_start_turn(w, opts->prompt, 0, perr, sizeof(perr)) != 0)
+      fprintf(stderr, "webui: %s\n", perr);
+  }
+  return 0;
+}
+
+void cst_webui_serve_end(cst_webui_ctx_t *w_) {
+  wui_t *w = w_;
+  if (!w)
+    return;
+  if (wui_teardown(w) != 0) {
+    fflush(NULL);
+    _Exit(1);
+  }
+}
+
+int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
+  cst_webui_opts_t def;
+  if (!opts) {
+    memset(&def, 0, sizeof(def));
+    opts = &def;
+  }
+  wui_t *w = wui_new(agent, opts);
+  if (!w)
+    return 1;
+
+  char url[256] = "", err[256] = "";
+  if (wui_listen(w, opts, url, sizeof(url), err, sizeof(err)) != 0) {
+    fprintf(stderr, "webui: %s\n", err);
     wui_free(w);
     return 1;
   }
-  char url[256];
-  snprintf(url, sizeof(url), "http://%s:%d/%s", strcmp(w->host, "0.0.0.0") == 0
-                                                   ? "127.0.0.1"
-                                                   : w->host,
-           cst_http_port(w->srv),
-           w->need_auth ? "" : "");
   fprintf(stderr, "webui: %s\n", url);
   if (w->need_auth)
     fprintf(stderr, "webui: token %s  (append #token=%s to the URL)\n", w->token,
             w->token);
   fflush(stderr);
-  wui_emit_state(w);
   if (opts->open_browser) {
     char full[sizeof(url) + 80];
     snprintf(full, sizeof(full), "%s%s%s", url, w->need_auth ? "#token=" : "",
@@ -3151,39 +3239,8 @@ int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
     nanosleep(&ts, NULL);
   }
   fprintf(stderr, "webui: shutting down\n");
-  /* Wake a turn parked on a permission/ask_user answer, cancel it and wait
-   * for its thread: it emits through w, and the agent is destroyed next. */
-  pthread_mutex_lock(&w->mu);
-  w->stopping = 1;
-  pthread_cond_broadcast(&w->cv);
-  int live = w->turn_live;
-  pthread_mutex_unlock(&w->mu);
-  cst_agent_request_cancel(w->agent); /* also a /api/compact in flight */
-  if (live) {
-    struct timespec deadline;
-    clock_gettime(CLOCK_REALTIME, &deadline);
-    deadline.tv_sec += 30;
-    pthread_mutex_lock(&w->mu);
-    while (w->turn_live &&
-           pthread_cond_timedwait(&w->cv, &w->mu, &deadline) == 0)
-      ;
-    live = w->turn_live;
-    pthread_mutex_unlock(&w->mu);
-  }
-  if (live) {
-    /* still running (a command ignoring cancel): the caller would destroy
-     * the agent under it, so leave without tearing anything down */
-    fprintf(stderr, "webui: the running turn did not stop in 30 s\n");
-    fflush(NULL);
+  if (wui_teardown(w) != 0)
     _Exit(1);
-  }
-  if (cst_http_stop(w->srv) > 0) {
-    /* a handler still runs and uses w and the agent: same as above */
-    fprintf(stderr, "webui: a request did not finish in 30 s\n");
-    fflush(NULL);
-    _Exit(1);
-  }
-  cst_http_free(w->srv);
   wui_free(w);
   return 0;
 }
