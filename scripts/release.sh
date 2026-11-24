@@ -66,13 +66,29 @@ BODY="Hermit $ver
 
 Linux (static, musl): hermit-$ver-linux-{x86_64,x86,aarch64}.tar.gz — extract and run ./hermit (cst-agent symlink included). Legacy cst-agent-*.tar.gz aliases ship for one cycle.
 
-Windows x86_64: cst-agent-$ver-windows-x86_64.zip — extract, run cst-agent.exe, or use install_windows.ps1.
+Linux desktop: Hermit-$ver-x86_64.AppImage — chmod +x and run; no install or root.
+
+Windows x86_64: cst-agent-$ver-windows-x86_64.zip — extract, run cst-agent.exe, or use install_windows.ps1. The -setup.exe is the same tree as a per-user NSIS installer.
 
 Android (arm64-v8a, API 24+): hermit-$ver-arm64-v8a.apk.
 
 Env: HERMIT_* preferred; CST_* still accepted. Config: ~/.config/hermit (falls back to ~/.config/cst-agent).
 
 Every file has a .sha256 next to it."
+
+# The published assets' checksums go in the body itself, so they can be read
+# (and pasted into a verification command) without downloading the .sha256
+# files. Only the files this run uploads are listed, and only when they have
+# one, so a partial repack never advertises a stale hash.
+sha_block=""
+for f in "${files[@]}"; do
+  [[ "$f" == *.sha256 ]] && continue
+  [[ -f "$f.sha256" ]] || continue
+  sha_block+="$(awk '{print $1}' "$f.sha256")  $(basename "$f")"$'\n'
+done
+if [[ -n "$sha_block" ]]; then
+  BODY+=$'\n\n'"## SHA-256"$'\n\n```\n'"$sha_block"'```'
+fi
 
 if rel="$(api GET "/releases/tags/$tag" 2>/dev/null)"; then
   echo "==> release $tag exists"
