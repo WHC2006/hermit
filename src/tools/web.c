@@ -9,6 +9,7 @@
 #include "cJSON.h"
 #include "cst_agent.h"
 #include "cst_attach.h"
+#include "cst_exa.h"
 #include "cst_tools.h"
 #include "cst_util.h"
 #include "cst_web_md.h"
@@ -159,15 +160,49 @@ static int online_fetch(const cst_tool_ctx_t *ctx, const char *url,
   return result;
 }
 
+/* Exa first: a saved exa key (/exa) makes search independent of which chat
+ * provider is in use, and returns page text rather than provider snippets.
+ * Without a key the provider's own search endpoint is used as before. */
+static int exa_search_tool(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                           const char *query, cst_tool_result_t *r) {
+  (void)ctx;
+  char key[512];
+  if (cst_exa_key(key, sizeof(key), NULL) != 0)
+    return 2; /* not configured: let the caller fall through */
+  long count = tool_arg_long(c, "count", 5);
+  if (count < 1)
+    count = 1;
+  if (count > 20)
+    count = 20;
+  int content = tool_arg_bool(c, "include_content", 0);
+  cst_buf_t out = {0};
+  char err[256];
+  err[0] = 0;
+  int rc = cst_exa_search(key, query, count, content, &out, err, sizeof(err));
+  memset(key, 0, sizeof(key));
+  if (rc != 0) {
+    cst_buf_free(&out);
+    return tool_set_resultf(r, 1, "error: exa search failed: %.200s", err);
+  }
+  int result = tool_take_buf(r, &out, 0);
+  return result;
+}
+
 int cst_tool_web_search(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                         cst_tool_result_t *r) {
   const char *query = tool_arg(c, "query");
   const char *kind, *base, *key;
   if (!query || !query[0])
     return tool_set_result(r, "error: missing query", 1);
+  int exa = exa_search_tool(ctx, c, query, r);
+  if (exa != 2)
+    return exa;
   if (!provider_api(ctx, &kind, &base, &key))
     return tool_set_result(
-        r, "error: web_search needs the kimi or deepseek provider", 1);
+        r,
+        "error: web_search needs an Exa key (/exa) or the kimi or deepseek "
+        "provider",
+        1);
   long count = tool_arg_long(c, "count", 5);
   if (count < 1) count = 1;
   if (count > 20) count = 20;

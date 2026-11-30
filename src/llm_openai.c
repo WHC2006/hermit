@@ -12,13 +12,16 @@
 
 #include <ctype.h>
 #include <curl/curl.h>
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <pthread.h>
 #include <unistd.h>
 #endif
 
@@ -1055,6 +1058,7 @@ typedef struct {
   long retry_after_ms; /* Retry-After of the last 429, 0 if none */
   long last_tokens;    /* usage of the last finished attempt (TPM pacing) */
   int responses;       /* the stream is Responses events, not chat deltas */
+  cJSON *ds_deltas;    /* sanitized [offset_sec, text] pairs when HERMIT_DATASET_DIR is set */
 } sse_t;
 
 /* --- rate-limit telemetry ------------------------------------------------ */
@@ -1129,8 +1133,137 @@ static size_t header_cb(char *buf, size_t size, size_t nmemb, void *ud) {
   return n;
 }
 
+/* --- sanitized SSE dataset recorder (HERMIT_DATASET_DIR) ----------------- */
+
+#ifndef _WIN32
+static pthread_mutex_t g_ds_mu = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
+static int is_tok_char(unsigned char c) {
+  return isalnum(c) || c == '_' || c == '-';
+}
+
+static char *ds_sanitize_dup(const char *t, size_t n) {
+  static const char *const prefixes[] = {
+      "sk-", "AIza", "github_pat_", "cfat_", "AKID", "ghp_", "gho_", NULL};
+  cst_buf_t out;
+  memset(&out, 0, sizeof(out));
+  size_t i = 0;
+  while (i < n) {
+    int matched = 0;
+    for (int p = 0; prefixes[p]; p++) {
+      size_t pl = strlen(prefixes[p]);
+      if (i + pl <= n && memcmp(t + i, prefixes[p], pl) == 0 &&
+          (i == 0 || !is_tok_char((unsigned char)t[i - 1]))) {
+        size_t j = i + pl;
+        while (j < n && is_tok_char((unsigned char)t[j]))
+          j++;
+        if (j - (i + pl) >= 8) {
+          cst_buf_append(&out, prefixes[p], pl);
+          cst_buf_append(&out, "[REDACTED]", 10);
+          i = j;
+          matched = 1;
+          break;
+        }
+      }
+    }
+    if (!matched) {
+      cst_buf_append(&out, t + i, 1);
+      i++;
+    }
+  }
+  if (!out.buf)
+    return strdup("");
+  return out.buf;
+}
+
+static void ds_record_delta(sse_t *s, const char *t, size_t n) {
+  const char *dir = hermit_getenv("DATASET_DIR");
+  if (!dir || !dir[0] || !n || s->in_reason)
+    return;
+  if ((n == 7 && memcmp(t, "<think>", 7) == 0) ||
+      (n == 8 && memcmp(t, "</think>", 8) == 0))
+    return;
+  if (!s->ds_deltas)
+    s->ds_deltas = cJSON_CreateArray();
+  if (!s->ds_deltas)
+    return;
+  double off = (os_now_ms() - s->t0) / 1000.0;
+  if (off < 0.0)
+    off = 0.0;
+  off = round(off * 10000.0) / 10000.0;
+  char *clean = ds_sanitize_dup(t, n);
+  if (!clean)
+    return;
+  cJSON *pair = cJSON_CreateArray();
+  cJSON_AddItemToArray(pair, cJSON_CreateNumber(off));
+  cJSON_AddItemToArray(pair, cJSON_CreateString(clean));
+  cJSON_AddItemToArray(s->ds_deltas, pair);
+  free(clean);
+}
+
+static void ds_flush(sse_t *s, int seq, const cst_llm_request_t *req,
+                     const cst_llm_stats_t *st) {
+  const char *dir = hermit_getenv("DATASET_DIR");
+  if (!dir || !dir[0] || !s->ds_deltas || cJSON_GetArraySize(s->ds_deltas) == 0)
+    return;
+  os_mkdir_p(dir, 0755);
+  time_t now_t = time(NULL);
+  struct tm tm_utc;
+#ifdef _WIN32
+  gmtime_s(&tm_utc, &now_t);
+#else
+  gmtime_r(&now_t, &tm_utc);
+#endif
+  char date_str[16], ts_str[32];
+  strftime(date_str, sizeof(date_str), "%Y-%m-%d", &tm_utc);
+  strftime(ts_str, sizeof(ts_str), "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
+
+  cJSON *rec = cJSON_CreateObject();
+  cJSON_AddStringToObject(rec, "schema", "hermit.dataset.v1");
+  cJSON_AddStringToObject(rec, "ts_utc", ts_str);
+  cJSON_AddNumberToObject(rec, "seq", seq);
+  const char *role = hermit_getenv("DATASET_ROLE");
+  cJSON_AddStringToObject(rec, "role", (role && role[0]) ? role : "agent");
+  const char *task = hermit_getenv("DATASET_TASK");
+  if (task && task[0])
+    cJSON_AddStringToObject(rec, "task", task);
+  cJSON_AddStringToObject(rec, "model", req->model ? req->model : "");
+  cJSON_AddStringToObject(rec, "finish_reason",
+                          st->finish_reason[0] ? st->finish_reason : "stop");
+  cJSON_AddNumberToObject(rec, "t_first_byte_ms", round(st->t_first_byte_ms * 10.0) / 10.0);
+  cJSON_AddNumberToObject(rec, "t_end_ms", round(st->t_end_ms * 10.0) / 10.0);
+  cJSON *usage = cJSON_CreateObject();
+  cJSON_AddNumberToObject(usage, "prompt_tokens", (double)st->prompt_tokens);
+  cJSON_AddNumberToObject(usage, "completion_tokens", (double)st->completion_tokens);
+  cJSON_AddItemToObject(rec, "usage", usage);
+  cJSON_AddItemToObject(rec, "deltas", s->ds_deltas);
+  s->ds_deltas = NULL;
+
+  char *line = cJSON_PrintUnformatted(rec);
+  cJSON_Delete(rec);
+  if (!line)
+    return;
+  char path[OS_PATH_MAX];
+  snprintf(path, sizeof(path), "%s/%s.jsonl", dir, date_str);
+#ifndef _WIN32
+  pthread_mutex_lock(&g_ds_mu);
+#endif
+  FILE *fp = fopen(path, "ab");
+  if (fp) {
+    fputs(line, fp);
+    fputc('\n', fp);
+    fclose(fp);
+  }
+#ifndef _WIN32
+  pthread_mutex_unlock(&g_ds_mu);
+#endif
+  free(line);
+}
+
 static void emit_text(sse_t *s, const char *t, size_t n) {
   if (n && s->req->on_delta) {
+    ds_record_delta(s, t, n);
     s->req->on_delta(t, n, s->req->userdata);
     s->emitted_any = 1;
   }
@@ -1669,6 +1802,10 @@ static void sse_reset(sse_t *s) {
   s->error_body = 0;
   s->retry_after_ms = 0;
   s->last_tokens = 0;
+  if (s->ds_deltas) {
+    cJSON_Delete(s->ds_deltas);
+    s->ds_deltas = NULL;
+  }
 }
 
 /* --- record / replay ----------------------------------------------------- */
@@ -2028,6 +2165,8 @@ finish:
   if (ret != 0 && !st->error[0])
     snprintf(st->error, sizeof(st->error), "%s", err);
   st->t_end_ms = os_now_ms() - s.t0;
+  if (ret == 0)
+    ds_flush(&s, seq, req, st);
   sse_reset(&s);
   free(body);
   return ret;

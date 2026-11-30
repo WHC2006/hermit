@@ -4,6 +4,7 @@
 #include "tui_internal.h"
 
 #include "cst_clipboard.h"
+#include "cst_exa.h"
 #include "cst_hermit_glyph.h"
 #include "cst_ext.h"
 #include "cst_forge.h"
@@ -351,6 +352,107 @@ static void cmd_key(tui_t *t, char *arg, int *quit) {
   }
   snprintf(cfg->api_key, sizeof(cfg->api_key), "%s", key);
   memset(key, 0, sizeof(key));
+}
+
+/* Verify, then persist, an Exa key. On failure *err says why (no key in it). */
+static int exa_store(tui_t *t, char *key, char *err, size_t err_sz) {
+  set_status(t, "testing the exa key…");
+  draw_status_f(t);
+  int rc = cst_exa_verify(key, err, err_sz);
+  if (rc == 0 && cst_exa_save_key(key) != 0)
+    snprintf(err, err_sz, "could not write the credentials file");
+  memset(key, 0, strlen(key));
+  set_status(t, "");
+  return rc;
+}
+
+/* /exa — the neural search key. It is not a chat provider: it belongs to the
+ * web_search tool, survives /provider switches, and lives in the same
+ * credentials file as the provider keys. */
+static void cmd_exa(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  char verb[16] = "";
+  if (arg && arg[0])
+    sscanf(arg, "%15s", verb);
+  char key[512];
+  const char *from = NULL;
+  int have = cst_exa_key(key, sizeof(key), &from) == 0;
+  char err[256];
+  err[0] = 0;
+
+  if (!verb[0] || strcmp(verb, "status") == 0) {
+    if (have) {
+      /* Never echo the key: its length and origin are enough to recognise it. */
+      push_system_line(t, "Exa search: configured (%zu chars, %s) — "
+                          "web_search uses it before any provider API",
+                       strlen(key), from ? from : "saved");
+      push_system_line(t, "  /exa set  replace the key · /exa test  try one "
+                          "query · /exa clear  forget it");
+    } else {
+      push_system_line(t, "Exa search: not configured — web_search falls back "
+                          "to the Kimi or DeepSeek provider's own search");
+      push_system_line(t, "  /exa set  paste an Exa key "
+                          "(https://dashboard.exa.ai/api-keys)");
+    }
+    memset(key, 0, sizeof(key));
+    return;
+  }
+
+  if (strcmp(verb, "clear") == 0 || strcmp(verb, "off") == 0) {
+    memset(key, 0, sizeof(key));
+    if (cst_exa_clear_key() != 0) {
+      push_system_line(t, "(could not rewrite the credentials file)");
+      return;
+    }
+    push_system_line(t, "(exa key removed; EXA_API_KEY in the environment, if "
+                        "set, still applies)");
+    return;
+  }
+
+  if (strcmp(verb, "test") == 0) {
+    if (!have) {
+      push_system_line(t, "(no exa key: /exa set first)");
+      return;
+    }
+    set_status(t, "testing the exa key…");
+    draw_status_f(t);
+    int rc = cst_exa_verify(key, err, sizeof(err));
+    memset(key, 0, sizeof(key));
+    set_status(t, "");
+    if (rc == 0)
+      push_system_line(t, "(exa answered: the key works)");
+    else
+      push_system_line(t, "(exa rejected the request: %s)", err);
+    return;
+  }
+
+  if (strcmp(verb, "set") == 0 || strcmp(verb, "key") == 0) {
+    char dir[512] = "the config directory";
+    os_config_dir(dir, sizeof(dir));
+    char hint[700];
+    snprintf(hint, sizeof(hint),
+             "dashboard.exa.ai/api-keys · saved to %.400s/credentials (only "
+             "you can read it) · used by web_search",
+             dir);
+    if (secret_input_run(t, "Exa API key", hint, key, sizeof(key)) != 0) {
+      push_system_line(t, "(exa key unchanged)");
+      return;
+    }
+  } else if (arg && arg[0] && strstr(arg, verb) == arg) {
+    /* "/exa <key>" with no verb: the argument is the key itself. */
+    snprintf(key, sizeof(key), "%s", arg);
+  } else {
+    push_system_line(t, "Usage: /exa [status | set | test | clear]");
+    return;
+  }
+
+  if (exa_store(t, key, err, sizeof(err)) != 0) {
+    push_system_line(t, "(exa rejected that key: %s)", err);
+    return;
+  }
+  push_system_line(t, "(exa key saved and verified: web_search now uses Exa)");
+  push_system_line(t, "  the tool description already tells the model when to "
+                      "search; /tools off web_search disables it");
 }
 
 static void cmd_effort(tui_t *t, char *arg, int *quit) {
@@ -1910,6 +2012,8 @@ static const slash_cmd_t SLASH[] = {
      cmd_provider},
     {"key", "apikey", "", "enter or replace the provider's API key", 0,
      cmd_key},
+    {"exa", "", "[status|set|test|clear]", "Exa neural search key for web_search",
+     1, cmd_exa},
     {"effort", "think", "[none|low|medium|high|xhigh|max]", "reasoning effort",
      0,
      cmd_effort},

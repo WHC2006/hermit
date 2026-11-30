@@ -137,6 +137,7 @@ set(CST_CORE_SOURCES
   src/tools/fs_tools.c
   src/tools/agent_tools.c
   src/tools/web.c
+  src/exa.c
   src/tools/session_tools.c
   src/tools/math_tools.c
   src/tools/refactor.c
@@ -511,7 +512,7 @@ endforeach()
 set(_CST_CORE_TESTS test_llm_body test_llm_retry test_prefix_stable test_sse_decode
     test_apply_patch test_session_roundtrip test_store test_attach
     test_artifacts
-    test_shell test_diff test_tools_fs test_tools_ext test_refactor
+    test_shell test_diff test_tools_fs test_tools_ext test_exa test_refactor
     test_registry
     test_undo test_config test_ctx_budget test_models test_model_registry
     test_provider_switch

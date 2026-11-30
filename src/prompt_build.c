@@ -470,6 +470,18 @@ static void put_tool_use(cst_buf_t *b, const cst_agent_config_t *cfg) {
     cst_buf_puts(b, "- Use web_fetch for pages the user points you to; say so "
                     "when a page could not be fetched instead of guessing its "
                     "content.\n");
+  if (tool_on(cfg, "web_search"))
+    cst_buf_puts(b, "- Search the web when the answer depends on something "
+                    "you cannot know from the workspace: current library "
+                    "versions or changelogs, an API or error message you are "
+                    "unsure of, an upstream bug, a fact dated after training. "
+                    "Prefer one good query over many; read the hits and say "
+                    "which URL each claim came from.\n"
+                    "- web_search goes through Exa when that key is set "
+                    "(`/exa`), which returns page text rather than snippets: "
+                    "quote or cite what came back instead of paraphrasing from "
+                    "memory. Search is not a licence to invent — if the hits "
+                    "do not settle the question, say they do not.\n");
   cst_buf_puts(b, "- When a call fails, read the error and change approach "
                   "instead of repeating the same call.\n"
                   "- Across turns: keep the goal, reuse prior tool evidence, "

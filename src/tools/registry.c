@@ -260,12 +260,13 @@ static const cst_tool_def_t TOOLS[] = {
       {"kind", S, 0, "status|agenda|result|handover|note (default status)"}},
      CST_TP_META, 0, cst_tool_parliament_note, NULL, NO_DYN, NO_META},
     {"web_search",
-     "Search the live web through the current Kimi or DeepSeek provider and "
-     "return titles, URLs and snippets. Use web_fetch to read a result.",
+     "Search the live web and return titles, URLs and snippets or page text. "
+     "Uses Exa when its key is configured (/exa), otherwise the current Kimi "
+     "or DeepSeek provider. Use web_fetch to read a result in full.",
      NULL,
      {{"query", S, 1, "search query"},
       {"count", I, 0, "number of results (default 5, max 20)"},
-      {"include_content", B, 0, "include provider-returned page content"}},
+      {"include_content", B, 0, "include page text, not just highlights"}},
      CST_TP_NET, 0, cst_tool_web_search, NULL, NO_DYN, NO_META},
     {"web_fetch",
      "Fetch an http(s) URL (docs, issues, APIs) and return its text; HTML "

@@ -57,6 +57,8 @@ int main(void) {
   need(solo, "Across turns", "multi-turn reuse");
   need(solo, "do not restart exploration from scratch", "continue context");
   need(solo, "Task control:", "solo task path");
+  need(solo, "goes through Exa", "web_search names the Exa backend");
+  need(solo, "which URL each claim came from", "search results must be cited");
   EXPECT(solo && !strstr(solo, "Parliament control:"), "solo not parliament");
   free(solo);
 

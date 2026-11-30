@@ -25,7 +25,7 @@ Hermit 在本机运行，通过 OpenAI 兼容接口连接模型，并把当前�
 | 产物 | `hermit` 可执行文件（静态链接的发布构建约 3.3 MiB）；`libcstcore.a` 约 6.3 MiB |
 | 外部依赖 | 4 个 C 库，均以源码形式内置于 `vendor/`：cJSON、Monocypher、sashidown、tre-regex |
 | 内置工具 | 28 个，另有运行期注册的子 agent、后台作业、skill 与 MCP 通道 |
-| 测试 | 57 个测试二进制，加 260 条数学评测用例，`make check` 一次执行 |
+| 测试 | 58 个测试二进制，加 260 条数学评测用例，`make check` 一次执行 |
 | 支持平台 | Linux（glibc / musl）、macOS、Windows、Android（APK 与 Termux） |
 
 ---
@@ -50,6 +50,16 @@ OpenAI 兼容端点，接受 `google` 别名；切换 provider 只需改变 base
 文件写入与命令执行经 `sandbox_exec.c` 实施限制：Linux 使用 Landlock 与 seccomp，
 macOS 使用 seatbelt（sandbox-exec），Windows 使用 low-integrity token。沙箱默认
 开启，属于强制机制，而非对模型的提示约束。
+
+### Exa 联网搜索
+
+`web_search` 默认走 **Exa**（`exa.c`）：一个神经检索 key 与对话 provider 解耦，
+`/exa` 配置（粘贴后先真打一次 API 验证再落盘，0600），`/exa status|test|clear`
+管理。回复里给的是页面 highlights 或正文（`include_content=true`，每页最多 2400
+字符），比 provider 自带的搜索片段更适合引用。没有 Exa key 时行为不变，回落到
+Kimi/DeepSeek 的官方搜索；其它 provider 下会明确报出两条修复路径。系统提示词另
+写明何时该搜（版本、变更日志、拿不准的 API/报错、训练期之后的事实）、一次好查询
+优于多次，以及必须标明每条结论来自哪个 URL。
 
 ### 可自证的数学内核
 
@@ -134,7 +144,7 @@ curl -fsSL https://git.whcself.xyz/WHC/Hermit/raw/branch/main/scripts/bootstrap_
 
 ```bash
 ./scripts/bootstrap_linux.sh .
-hermit --version      # hermit 1.2.6
+hermit --version      # hermit 1.2.8
 hermit-update         # 升级
 ```
 
@@ -176,7 +186,7 @@ spec 的完整字段见 [docs/forge.md](docs/forge.md)。
 
 ### 在手机上锻造
 
-安装 `dist/hermit-1.2.6-arm64-v8a.apk`。手机环境没有 adb，也没有 `dist/`
+安装 `dist/hermit-1.2.8-arm64-v8a.apk`。手机环境没有 adb，也没有 `dist/`
 目录，因此外壳模板作为 asset 打包在 APK 内，首次启动时解压到私有目录；安装通过
 Android 的 `PackageInstaller` 会话完成，会弹出系统确认框。
 
@@ -233,7 +243,7 @@ Linux 包另附一份 `cst-agent-*` 同名别名，供仍按旧名取包的脚�
 ```
 src/                引擎（agent_loop、llm_*、tools/、sandbox*、session、realm 等）
 include/            公共头文件（cst_agent.h 为主契约）
-tests/              57 个测试二进制，math_eval/ 为 260 条评测用例
+tests/              58 个测试二进制，math_eval/ 为 260 条评测用例
 fixtures/           e2e 任务（各含 TASK.md 与 check.sh，判分独立于实现）
 scripts/            bootstrap、打包、CI、e2e 与跑分脚本
 web/                内建 Web 前端（无构建步骤）

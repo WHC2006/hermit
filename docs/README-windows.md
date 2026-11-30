@@ -59,7 +59,7 @@ hermit
 
 ```bat
 hermit-update                 :: 最新版
-hermit-update -Version 1.2.6  :: 指定版本
+hermit-update -Version 1.2.8  :: 指定版本
 ```
 
 正在运行的 `hermit.exe` 不会挡住升级：旧文件会先改名为 `.old`，下次升级时删掉。
@@ -68,7 +68,7 @@ hermit-update -Version 1.2.6  :: 指定版本
 
 | 参数 | 环境变量 | 作用 |
 |---|---|---|
-| `-Version 1.2.6` | `HERMIT_VERSION` / `CST_VERSION` | 指定版本，默认最新 |
+| `-Version 1.2.8` | `HERMIT_VERSION` / `CST_VERSION` | 指定版本，默认最新 |
 | `-Prefix D:\tools\hermit` | `HERMIT_PREFIX` / `CST_PREFIX` | 安装目录 |
 | `-Zip FILE` | | 用本地 zip，不联网 |
 | `-NoPath` | | 不改用户 PATH |

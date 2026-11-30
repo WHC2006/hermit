@@ -126,6 +126,24 @@ provider 只跟着换 host/path，scheme 留在 http。而切换到本身就在 
 
 当 provider 为 Kimi 或 DeepSeek 时，`web_search` 和 `web_fetch` 使用对应的官方联网 Search/Fetch API；其它 provider 使用通用 URL 抓取。
 
+### Exa 搜索（`/exa`）
+
+配置了 Exa key 后，`web_search` **优先走 Exa**，与当前对话 provider 无关：Exa 返回的是页面正文
+（默认给每页 3 句 highlights，`include_content=true` 时给最多 2400 字符正文），比 provider 的
+搜索片段更适合引用。没有 Exa key 时行为不变，回落到 Kimi/DeepSeek 官方搜索；其它 provider 下
+`web_search` 会明确报错并指出 `/exa` 与 `kimi` 两条修复路径。
+
+```bash
+/exa            # 状态：是否已配置（只报长度与来源，从不回显 key）
+/exa set        # 交互式粘贴（不回显），先真打一次 API 验证，成功才写盘
+/exa test       # 用已保存的 key 试搜索一次
+/exa clear      # 删除 exa.api_key 行，其它 provider key 不受影响
+```
+
+key 与 provider key 同文件：`<config>/hermit/credentials` 里的 `exa.api_key=...`（0600）。
+它不是 provider，所以切换 `/provider` 不会影响它。环境变量 `EXA_API_KEY`、
+`HERMIT_EXA_API_KEY`、`CST_EXA_API_KEY` 可作为回落（优先级依次降低，saved key 最高）。
+
 `kimi-code` 使用 Kimi Code 的 OpenAI-compatible API。它和按量计费的 `kimi` 开放平台使用不同的 Base URL 与 API Key，不能混用。
 
 key 按 provider 保存在 credentials 文件（权限 0600），每行 `<provider>.api_key=...`；

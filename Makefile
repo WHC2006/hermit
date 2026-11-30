@@ -136,6 +136,7 @@ CORE_SRC = \
 	src/tools/fs_tools.c \
 	src/tools/agent_tools.c \
 	src/tools/web.c \
+	src/exa.c \
 	src/tools/session_tools.c \
 	src/tools/refactor.c \
 	src/tools/math_tools.c \
@@ -216,6 +217,7 @@ TESTS = \
 	tests/test_diff \
 	tests/test_tools_fs \
 	tests/test_tools_ext \
+	tests/test_exa \
 	tests/test_refactor \
 	tests/test_math_kernel \
 	tests/i128_equiv \

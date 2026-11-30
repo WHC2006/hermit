@@ -57,7 +57,7 @@ APPIMAGETOOL=/path/to/appimagetool \
 验证：
 
 ```sh
-./dist/Hermit-*-x86_64.AppImage --version          # hermit 1.2.6
+./dist/Hermit-*-x86_64.AppImage --version          # hermit 1.2.8
 ./dist/Hermit-*-x86_64.AppImage --web --web-port 0 --workspace /tmp/ws
 ```
 
@@ -153,7 +153,7 @@ HTTP。
 联想 TB711FU（arm64-v8a，Android 17 / SDK 37）：
 
 ```sh
-adb install -r dist/hermit-1.2.6-arm64-v8a.apk
+adb install -r dist/hermit-1.2.8-arm64-v8a.apk
 adb logcat -s Hermit:I
 ```
 
