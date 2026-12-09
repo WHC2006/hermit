@@ -374,9 +374,14 @@ int cst_runtime_jobs_pending(cst_runtime_t *r) {
   pthread_mutex_unlock(&r->mu); return n;
 }
 /* Jobs blocking `resource`, with the names the caller needs to act on them:
- * "job-3-7(shell,running,45s), job-3-9(worker,queued)" -- a bare "busy" left
- * the model with no way to find the owner, so a stuck job blocked every later
- * write with an error nobody could resolve. dst may be NULL (count only). */
+ * "job-3-7(shell,running,45s)" -- a bare "busy" left the model with no way to
+ * find the owner, so a stuck job blocked every later write with an error
+ * nobody could resolve. dst may be NULL (count only).
+ *
+ * A queued job is not an owner: it holds nothing yet, job_main() has not even
+ * started, and it is waiting for the resource too. Counting it deadlocked the
+ * whole tool layer -- the queued job could not run while another job held the
+ * resource, and the gate refused every new call because of the queued one. */
 static int owners_locked(cst_runtime_t *r, const char *resource, char *dst,
                          size_t dst_sz) {
   int n = 0;
@@ -385,6 +390,7 @@ static int owners_locked(cst_runtime_t *r, const char *resource, char *dst,
   for (int i = 0; i < JOBS; i++) {
     job_t *j = &r->jobs[i];
     if (!j->created || j->finished || !j->resource[0]) continue;
+    if (!strcmp(j->status, "queued")) continue;
     if (strcmp(j->resource, "*") && strcmp(j->resource, resource)) continue;
     n++;
     if (!dst || !dst_sz || n > 4) continue;

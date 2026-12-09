@@ -246,6 +246,36 @@ int main(void) {
     assert(s && strstr(s, "\"status\":\"cancelled\""));
     free(s);
   }
+  /* A queued job is not a resource owner: it holds nothing yet and is waiting
+   * for the same resource. Counting it as the owner both lied and deadlocked
+   * the tool layer -- the queued job could not run while another job held the
+   * resource, and every new call was refused because of the queued one. */
+  {
+    char holder[64], queued[64], owners[512];
+    assert(!cst_job_start(r, "read", "owner-test", 1, hung_work, NULL, NULL,
+                          holder, sizeof(holder)));
+    for (int i = 0; i < 200; i++) {
+      s = cst_job_read(r, holder, 1);
+      int running = s && strstr(s, "\"status\":\"running\"");
+      free(s);
+      if (running)
+        break;
+      struct timespec nap = {0, 5 * 1000 * 1000};
+      nanosleep(&nap, NULL);
+    }
+    assert(!cst_job_start(r, "read", "owner-test", 1, hung_work, NULL, NULL,
+                          queued, sizeof(queued)));
+    s = cst_job_read(r, queued, 0);
+    assert(s && strstr(s, "\"status\":\"queued\""));
+    free(s);
+    assert(cst_runtime_resource_owners(r, "owner-test", owners,
+                                       sizeof(owners)) == 1);
+    assert(strstr(owners, holder) && !strstr(owners, queued));
+    assert(!cst_job_cancel(r, holder, 1, "test"));
+    assert(!cst_job_cancel(r, queued, 1, "test"));
+    s = cst_job_read(r, queued, 5000); free(s);
+    s = cst_job_read(r, holder, 5000); free(s);
+  }
   cst_runtime_close(r);
   assert(cst_worktree_path_allowed("[\"src\"]", "src/core.c"));
   assert(!cst_worktree_path_allowed("[\"src\"]", "other.c"));
