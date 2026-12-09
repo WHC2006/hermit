@@ -41,6 +41,10 @@ int cst_job_cancel(cst_runtime_t *r, const char *id, int force, const char *sour
 int cst_runtime_jobs_pending(cst_runtime_t *r);
 int cst_runtime_current_jobs_pending(cst_runtime_t *r);
 int cst_runtime_resource_busy(cst_runtime_t *r, const char *resource);
+/* Same test, but names the blocking jobs ("job-3-7(shell,running,45s), …") so
+ * a refusal can tell the model what to inspect or cancel. */
+int cst_runtime_resource_owners(cst_runtime_t *r, const char *resource,
+                                char *dst, size_t dst_sz);
 int cst_runtime_wait(cst_runtime_t *r, int timeout_ms);
 /* Drain finished-job reports for the agent loop (destructive). */
 int cst_runtime_take_completions(cst_runtime_t *r, cst_job_completion_t *out,

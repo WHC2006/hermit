@@ -1216,7 +1216,14 @@ static int async_worker_tool(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c
                             "use parliament_note and Realm peer seats");
   if (strcmp(c->name, "worker_start")) {
     const char *wt = arg(c, "worktree"); int code;
-    if (wt && cst_runtime_resource_busy(cfg->runtime, wt)) return out_text(out, 1, "error: worker is still using this worktree; wait before review/integration");
+    char owners[512], busy[768];
+    if (wt && cst_runtime_resource_owners(cfg->runtime, wt, owners, sizeof(owners))) {
+      snprintf(busy, sizeof(busy),
+               "error: worker is still using this worktree (%s); read it with "
+               "job_read, or job_cancel it (a second job_cancel frees a hung "
+               "one) before review/integration", owners);
+      return out_text(out, 1, busy);
+    }
     char *text = wt ? cst_worktree_diff(ctx->workspace_root, wt, !strcmp(c->name, "worker_integrate"), &code) : NULL;
     if (!text) return out_text(out, 1, "error: worktree is required");
     out->out = text; out->out_len = strlen(text); out->exit_code = code; return 0;

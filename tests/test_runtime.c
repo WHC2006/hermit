@@ -195,6 +195,17 @@ int main(void) {
     assert(s && strstr(s, "running_protected"));
     free(s);
     assert(cst_runtime_resource_busy(r, "hung-resource"));
+    /* The refusal has to name the owner, or the model cannot free it. */
+    {
+      char owners[512];
+      assert(cst_runtime_resource_owners(r, "hung-resource", owners,
+                                         sizeof(owners)) >= 1);
+      assert(strstr(owners, hung) && strstr(owners, "external") &&
+             strstr(owners, "running"));
+      assert(!cst_runtime_resource_owners(r, "no-such-resource", owners,
+                                          sizeof(owners)));
+      assert(!owners[0]);
+    }
     /* Second cancel: the job did not stop, so it is hung -- release it. */
     assert(!cst_job_cancel(r, hung, 0, "user"));
     s = cst_job_read(r, hung, 5000);

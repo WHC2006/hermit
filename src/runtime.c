@@ -369,15 +369,44 @@ int cst_runtime_jobs_pending(cst_runtime_t *r) {
   for (int i = 0; i < JOBS; i++) n += r->jobs[i].created && !r->jobs[i].finished;
   pthread_mutex_unlock(&r->mu); return n;
 }
-int cst_runtime_resource_busy(cst_runtime_t *r, const char *resource) {
-  if (!r) return 0;
-  pthread_mutex_lock(&r->mu); int busy = 0;
+/* Jobs blocking `resource`, with the names the caller needs to act on them:
+ * "job-3-7(shell,running,45s), job-3-9(worker,queued)" -- a bare "busy" left
+ * the model with no way to find the owner, so a stuck job blocked every later
+ * write with an error nobody could resolve. dst may be NULL (count only). */
+static int owners_locked(cst_runtime_t *r, const char *resource, char *dst,
+                         size_t dst_sz) {
+  int n = 0;
+  if (dst && dst_sz) dst[0] = 0;
+  if (!resource) return 0;
   for (int i = 0; i < JOBS; i++) {
     job_t *j = &r->jobs[i];
-    if (j->created && !j->finished && j->resource[0] &&
-        (!strcmp(j->resource, "*") || !strcmp(j->resource, resource))) busy = 1;
+    if (!j->created || j->finished || !j->resource[0]) continue;
+    if (strcmp(j->resource, "*") && strcmp(j->resource, resource)) continue;
+    n++;
+    if (!dst || !dst_sz || n > 4) continue;
+    size_t used = strlen(dst);
+    if (used + 80 > dst_sz) continue;
+    char age[32] = "";
+    if (j->started_ms > 0)
+      snprintf(age, sizeof(age), ",%lds",
+               (long)((os_now_ms() - j->started_ms) / 1000));
+    snprintf(dst + used, dst_sz - used, "%s%s(%s,%s%s)", used ? ", " : "",
+             j->id, j->kind, j->status, age);
   }
+  return n;
+}
+int cst_runtime_resource_busy(cst_runtime_t *r, const char *resource) {
+  if (!r) return 0;
+  pthread_mutex_lock(&r->mu); int busy = owners_locked(r, resource, NULL, 0) > 0;
   pthread_mutex_unlock(&r->mu); return busy;
+}
+int cst_runtime_resource_owners(cst_runtime_t *r, const char *resource,
+                                char *dst, size_t dst_sz) {
+  if (dst && dst_sz) dst[0] = 0;
+  if (!r) return 0;
+  pthread_mutex_lock(&r->mu);
+  int n = owners_locked(r, resource, dst, dst_sz);
+  pthread_mutex_unlock(&r->mu); return n;
 }
 int cst_runtime_current_jobs_pending(cst_runtime_t *r) {
   if (!r) return 0;

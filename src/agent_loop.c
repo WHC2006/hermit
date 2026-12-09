@@ -556,10 +556,20 @@ static void exec_begin(turn_t *t, pcall_t *pc, exec_t *x) {
   const cst_tool_def_t *def = cst_tool_find(c->name);
   x->def = def;
   if (!a->cfg.depth && def &&
-      (def->perm == CST_TP_WRITE || def->perm == CST_TP_SHELL || !strcmp(c->name, "download")) &&
-      cst_runtime_resource_busy(a->cfg.runtime, a->cfg.workspace_root)) {
-    const char *message = "error: a job owns this workspace or an external resource; wait for the job before taking over";
-    set_output(pc, message, strlen(message), 1); pc->status = PC_DENIED; return;
+      (def->perm == CST_TP_WRITE || def->perm == CST_TP_SHELL || !strcmp(c->name, "download"))) {
+    /* Name the owners: a refusal that only says "busy" leaves no way out, and
+     * a stuck job then blocks every later write for the rest of the session. */
+    char owners[512], message[1024];
+    if (cst_runtime_resource_owners(a->cfg.runtime, a->cfg.workspace_root, owners,
+                                    sizeof(owners))) {
+      snprintf(message, sizeof(message),
+               "error: a job owns this workspace or an external resource: %s. "
+               "Inspect it with job_read (with ms), or release it with job_cancel; "
+               "a job that ignores the first cancel accepts a second, which is "
+               "how a hung one is freed. Then retry.",
+               owners);
+      set_output(pc, message, strlen(message), 1); pc->status = PC_DENIED; return;
+    }
   }
   if (!cst_runtime_check(a->cfg.runtime, t->revision,
                          def && (def->perm == CST_TP_WRITE || def->perm == CST_TP_SHELL || !strcmp(c->name, "download")),
