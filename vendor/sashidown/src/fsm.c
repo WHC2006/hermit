@@ -20,7 +20,7 @@ const uint8_t CH_JSON_ESCAPE[256] = {
 /* Inline special + HTML escape; combine with (c & 0x80) in the scan loop. */
 const uint8_t CH_SCAN_STOP[256] = {
     ['*'] = 1, ['_'] = 1, ['`'] = 1, ['$'] = 1, ['!'] = 1, ['['] = 1,
-    ['&'] = 1, ['<'] = 1, ['>'] = 1, ['\\'] = 1, ['~'] = 1,
+    ['&'] = 1, ['<'] = 1, ['>'] = 1, ['\\'] = 1, ['~'] = 1, ['"'] = 1,
 };
 
 void fsm_write_begin(sashidown_ctx_t *ctx)

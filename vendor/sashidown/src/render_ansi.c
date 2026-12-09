@@ -602,7 +602,8 @@ static int sashidown_render_ansi_theme(sashidown_ctx_t *ctx, const char *input, 
         case LK_OL: {
             int num = 0;
             size_t cs = li.content_start;
-            block_is_ol(input, len, pos, &cs, &num);
+            char delim = '.';
+            block_is_ol(input, len, pos, &cs, &num, &delim);
             if (env.ul) env.ul = 0;
             env.ol = 1;
             char buf[32];

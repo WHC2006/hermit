@@ -1,4 +1,9 @@
 #include "render_json.h"
+/* Structured (JSON) rendering for a client that wants blocks and inline runs
+ * rather than HTML.  Like the terminal renderer it is a *presentation* of the
+ * flat block loop: no container frames, so nesting arrives as a sibling and a
+ * lazy continuation line as a top-level paragraph.  The contract-bearing
+ * renderer is render.c's HTML path; see the note at the top of render_ansi.c. */
 #include "block_scan.h"
 #include "table_stats.h"
 #include "fsm.h"
@@ -165,6 +170,34 @@ static void json_flush_text(sashidown_ctx_t *ctx, json_env_t *env,
     *text_start = i;
 }
 
+/* Same flanking rule as the ANSI presentation path: `_` needs a non-word
+   neighbour on the side it faces, `*` may pair intraword. */
+static int json_word_byte(unsigned char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+           (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80;
+}
+
+static int json_space_byte(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+static int json_delim_ok(const char *s, size_t i, size_t end, size_t run,
+                         int underscore, int opening)
+{
+    unsigned char prev = i ? (unsigned char)s[i - 1] : 0;
+    unsigned char next = i + run < end ? (unsigned char)s[i + run] : 0;
+    if (opening) {
+        if (next == 0 || json_space_byte(next))
+            return 0;
+        return underscore ? !json_word_byte(prev) : 1;
+    }
+    if (prev == 0 || json_space_byte(prev))
+        return 0;
+    return underscore ? !json_word_byte(next) : 1;
+}
+
 static void json_render_inline(sashidown_ctx_t *ctx, json_env_t *env,
                                const char *input, size_t len,
                                size_t start, size_t end)
@@ -277,12 +310,14 @@ static void json_render_inline(sashidown_ctx_t *ctx, json_env_t *env,
         }
 
         if ((ch == '*' || ch == '_') && i + 1 < end && input[i + 1] == (char)ch) {
-            json_flush_text(ctx, env, input, &text_start, i);
-            json_event_simple(ctx, env, st.bold ? "strong_off" : "strong_on");
-            st.bold = !st.bold;
-            i += 2;
-            text_start = i;
-            continue;
+            if (json_delim_ok(input, i, end, 2, ch == '_', !st.bold)) {
+                json_flush_text(ctx, env, input, &text_start, i);
+                json_event_simple(ctx, env, st.bold ? "strong_off" : "strong_on");
+                st.bold = !st.bold;
+                i += 2;
+                text_start = i;
+                continue;
+            }
         }
 
         if (ch == '~' && i + 1 < end && input[i + 1] == '~') {
@@ -295,12 +330,14 @@ static void json_render_inline(sashidown_ctx_t *ctx, json_env_t *env,
         }
 
         if (ch == '*' || ch == '_') {
-            json_flush_text(ctx, env, input, &text_start, i);
-            json_event_simple(ctx, env, st.italic ? "emph_off" : "emph_on");
-            st.italic = !st.italic;
-            i++;
-            text_start = i;
-            continue;
+            if (json_delim_ok(input, i, end, 1, ch == '_', !st.italic)) {
+                json_flush_text(ctx, env, input, &text_start, i);
+                json_event_simple(ctx, env, st.italic ? "emph_off" : "emph_on");
+                st.italic = !st.italic;
+                i++;
+                text_start = i;
+                continue;
+            }
         }
 
         if (ch == '`') {
