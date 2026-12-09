@@ -489,6 +489,8 @@ install: hermit
 	else \
 	  echo "warning: res/hermit-icons.ttf missing (run: make hermit-font)" >&2; \
 	fi
+	@install -d "$(DESTDIR)$(PREFIX)/share/doc/hermit"
+	@install -m 0644 LICENSE "$(DESTDIR)$(PREFIX)/share/doc/hermit/LICENSE"
 	@if [ -d res/hermit-frames ]; then \
 	  install -d "$(DESTDIR)$(PREFIX)/share/hermit/frames"; \
 	  cp -a res/hermit-frames/. "$(DESTDIR)$(PREFIX)/share/hermit/frames/"; \
@@ -560,6 +562,7 @@ uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/share/hermit/hermit-icons.ttf"
 	rm -f "$(DESTDIR)$(PREFIX)/share/fonts/hermit/hermit-icons.ttf"
 	rm -rf "$(DESTDIR)$(PREFIX)/share/hermit/frames"
+	rm -f "$(DESTDIR)$(PREFIX)/share/doc/hermit/LICENSE"
 	rm -f "$(DESTDIR)$(PREFIX)/share/applications/hermit.desktop"
 	rm -f "$(DESTDIR)$(PREFIX)/share/applications/hermit-tui.desktop"
 	rm -f "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/hermit.svg"

@@ -21,7 +21,7 @@ make -j$(nproc) && ./hermit
 | 当前版本 | 1.2.17（`include/cst_version.h`） |
 | 最近发布 | [v1.2.17](https://git.whcself.xyz/WHC/Hermit/releases/tag/v1.2.17) |
 | 仓库 | <https://git.whcself.xyz/WHC/Hermit> |
-| 许可证 | 仓库目前不含 `LICENSE` 文件；在补上之前，版权归作者所有，不构成开源授权 |
+| 许可证 | Mozilla Public License 2.0（见 [LICENSE](LICENSE)） |
 | 成熟度 | 功能完整、主要路径有测试覆盖；已知缺陷按 `docs/review-2026-11.md` 逐条跟踪，其中若干条尚未修复 |
 
 发布产物（每个文件附同名 `.sha256`）：
@@ -351,8 +351,38 @@ examples/forge/     可直接锻造的 spec 示例
 
 ## 13. 许可与反馈
 
-仓库目前没有许可证文件，使用、修改与再分发前请先与作者联系。问题与缺陷请提交到
-<https://git.whcself.xyz/WHC/Hermit/issues>，安全相关问题请勿公开披露细节。
+Hermit 以 [Mozilla Public License 2.0](LICENSE) 发布。要点：
+
+- **按文件生效的弱著佐权**。修改过的 MPL 覆盖文件在分发时必须继续以 MPL-2.0
+  提供源码；未修改的文件与新增文件不受此约束。
+- **可用于更大的作品**。MPL 允许与采用其它许可证的代码组合成一个程序，组合
+  程序整体可以按其它条款分发，但 MPL 覆盖部分仍受 MPL 约束。
+- **分发二进制即需提供源码**。发布构建、APK 或安装包时，须同时提供对应源码，
+  本仓库的 tag 即可满足这一条（发布资产与源码 tag 一一对应）。
+- **商标与专利**。许可证不授予项目名称与图标的使用权；贡献者就其必要专利授予
+  许可，该许可随许可证终止而失效。
+- **提交贡献**。向本仓库提交补丁即表示同意按 MPL-2.0 授权该贡献（inbound =
+  outbound）。
+
+### 第三方组件
+
+项目源码树内含以下第三方代码，各自保留原许可证，MPL-2.0 不覆盖它们：
+
+| 组件 | 位置 | 许可证 |
+|---|---|---|
+| cJSON | `vendor/cjson` | MIT |
+| Monocypher | `vendor/monocypher` | BSD-2-Clause 或 CC0（二选一） |
+| musl 正则（tre 派生） | `vendor/tre-regex` | MIT |
+| Lua 5.4.7 | `third_party/lua` | MIT |
+| sashidown | `vendor/sashidown` | 维护者的独立项目，随仓库内嵌；树内未附独立许可证文件 |
+
+Windows 包另附 `LICENSE.WebView2.txt` 与 `LICENSE.busybox`，对应 WebView2 运行时
+加载器与 busybox-w32。
+
+### 反馈
+
+缺陷与功能请求提交到 <https://git.whcself.xyz/WHC/Hermit/issues>。安全相关问题请
+勿在公开 issue 中披露细节。
 
 ---
 

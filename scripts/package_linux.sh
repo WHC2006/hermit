@@ -57,6 +57,7 @@ mkdir -p "$rel"
 cp -f hermit "$rel/hermit"
 "${T}strip" "$rel/hermit"
 cp -f README.md "$rel/README.md"
+cp -f LICENSE "$rel/LICENSE"
 echo "$ver" >"$rel/VERSION"
 # Ship icon font + animation frames with the release tarball.
 if [[ ! -f res/hermit-icons.ttf ]]; then

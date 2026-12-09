@@ -36,6 +36,7 @@ cp -f "$ROOT/third_party/webview2/LICENSE.txt" "$REL/LICENSE.WebView2.txt"
 cp -f "$BB" "$REL/busybox.exe"
 cp -f "$ROOT/third_party/busybox/LICENSE.busybox" "$REL/"
 cp -f "$ROOT/docs/README-windows.md" "$REL/README.md"
+cp -f "$ROOT/LICENSE" "$REL/LICENSE.txt"
 cp -f "$ROOT/scripts/windows/hermit-update.cmd" "$ROOT/scripts/install_windows.ps1" "$REL/"
 echo "$ver" >"$REL/VERSION"
 

@@ -81,6 +81,7 @@ echo "    $(du -h "$WORK/libhermit.so" | cut -f1)"
 echo "==> page assets"
 rm -rf "$WORK/assets"
 mkdir -p "$WORK/assets/web"
+cp "$ROOT/LICENSE" "$WORK/assets/LICENSE.txt"
 # The same directory the engine embeds for --web: one front end, two hosts.
 cp "$ROOT"/web/*.html "$ROOT"/web/*.js "$ROOT"/web/*.css "$WORK/assets/web/"
 echo "    $(ls "$WORK/assets/web" | wc -l) files, $(du -sh "$WORK/assets/web" | cut -f1)"

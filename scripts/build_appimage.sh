@@ -73,9 +73,10 @@ trap 'rm -rf "$WORK"' EXIT INT TERM
 APPDIR="$WORK/Hermit.AppDir"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
          "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
-         "$APPDIR/usr/share/metainfo"
+         "$APPDIR/usr/share/metainfo" "$APPDIR/usr/share/doc/hermit"
 
 cp "$BIN" "$APPDIR/usr/bin/hermit"
+cp "$ROOT/LICENSE" "$APPDIR/usr/share/doc/hermit/LICENSE"
 chmod 755 "$APPDIR/usr/bin/hermit"
 if [ -n "$APP_BIN" ]; then
   cp "$APP_BIN" "$APPDIR/usr/bin/hermit-app"
