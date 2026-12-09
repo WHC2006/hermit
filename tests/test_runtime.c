@@ -228,6 +228,19 @@ int main(void) {
     }
     assert(cst_runtime_current_jobs_pending(r)); /* still running... */
     assert(waited < 1500);                       /* ...and we came back anyway */
+    /* A running job reports its age (/task state and the visible-idle UI need
+     * it to tell a slow job from a stuck one). */
+    int saw_running_ms = 0;
+    for (int i = 0; i < 200 && !saw_running_ms; i++) {
+      s = cst_job_read(r, slow, 1);
+      saw_running_ms = s && strstr(s, "\"running_ms\"");
+      free(s);
+      if (!saw_running_ms) {
+        struct timespec nap = {0, 5 * 1000 * 1000};
+        nanosleep(&nap, NULL);
+      }
+    }
+    assert(saw_running_ms);
     assert(!cst_job_cancel(r, slow, 1, "test"));
     s = cst_job_read(r, slow, 5000);
     assert(s && strstr(s, "\"status\":\"cancelled\""));

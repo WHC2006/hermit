@@ -140,6 +140,10 @@ static cJSON *job_json(job_t *j) {
   if (j->started_ms > 0 && j->finished_ms >= j->started_ms)
     cJSON_AddNumberToObject(o, "duration_ms",
                             (double)(j->finished_ms - j->started_ms));
+  /* A job that is still running has no duration yet, and that is exactly the
+   * number someone staring at a stuck job needs. */
+  else if (j->started_ms > 0)
+    cJSON_AddNumberToObject(o, "running_ms", os_now_ms() - j->started_ms);
   const char *out = j->output ? j->output : j->live.buf ? j->live.buf : "";
   size_t full = strlen(out);
   size_t len = full;

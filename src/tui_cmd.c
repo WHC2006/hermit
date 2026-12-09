@@ -3,6 +3,7 @@
 
 #include "tui_internal.h"
 
+#include "cJSON.h"
 #include "cst_clipboard.h"
 #include "cst_exa.h"
 #include "cst_hermit_glyph.h"
@@ -1619,21 +1620,76 @@ static void show_subagent(tui_t *t, const char *pid,
   cst_session_close(s);
 }
 
+static const char *job_str(const cJSON *o, const char *key) {
+  const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
+  return cJSON_IsString(v) ? v->valuestring : "";
+}
+static int job_num(const cJSON *o, const char *key) {
+  const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
+  return cJSON_IsNumber(v) ? v->valueint : 0;
+}
+/* The raw state blob is unreadable at the height of a stuck job, which is
+ * exactly when someone reaches for /task state: show a table instead, with the
+ * ids /task cancel takes and the age that says which job is the stuck one. */
+static void task_print_state(tui_t *t, cst_runtime_t *rt) {
+  char *s = cst_runtime_json(rt);
+  cJSON *o = s ? cJSON_Parse(s) : NULL;
+  if (!o) { push_system_line(t, "%s", s ? s : "{}"); free(s); return; }
+  const cJSON *jobs = cJSON_GetObjectItemCaseSensitive(o, "jobs");
+  const cJSON *j;
+  int live = 0, done = 0, total = 0;
+  cJSON_ArrayForEach(j, jobs) {
+    const char *st = job_str(j, "status");
+    total++;
+    if (!strcmp(st, "queued") || !strncmp(st, "running", 7)) live++; else done++;
+  }
+  push_system_line(t, "task: %s · revision %d · %d job(s): %d running, %d finished%s%s",
+                   job_str(o, "status"), job_num(o, "revision"), total, live, done,
+                   job_num(o, "read_only") ? " · read-only" : "",
+                   job_num(o, "paused") ? " · paused" : "");
+  if (!total) { push_system_line(t, "  no jobs yet"); }
+  int shown = 0;
+  cJSON_ArrayForEach(j, jobs) {
+    const char *st = job_str(j, "status");
+    if (++shown > 12) { push_system_line(t, "  … %d more (see /task json)", total - 12); break; }
+    char when[64];
+    if (!strcmp(st, "queued"))
+      snprintf(when, sizeof(when), "waiting");
+    else if (!strncmp(st, "running", 7))
+      snprintf(when, sizeof(when), "%lds in", (long)(job_num(j, "running_ms") / 1000));
+    else
+      snprintf(when, sizeof(when), "%lds, exit %d",
+               (long)(job_num(j, "duration_ms") / 1000), job_num(j, "exit_code"));
+    const char *res = job_str(j, "resource");
+    push_system_line(t, "  %-12s %-7s %-16s %-12s%s%s", job_str(j, "job_id"),
+                     job_str(j, "kind"), st, when, res[0] ? " · " : "", res);
+  }
+  if (live)
+    push_system_line(t, "  free a stuck job: /task cancel ID (a second cancel "
+                        "is accepted once the first one did not stop it)");
+  cJSON_Delete(o); free(s);
+}
 static void cmd_task(tui_t *t, char *arg, int *quit) {
   (void)quit;
-  if (!arg || !*arg || !strcmp(arg, "state")) {
-    char *s = cst_runtime_json(cst_agent_config(t->agent)->runtime);
+  cst_runtime_t *rt = cst_agent_config(t->agent)->runtime;
+  if (!arg || !*arg || !strcmp(arg, "state")) { task_print_state(t, rt); return; }
+  if (!strcmp(arg, "json")) {
+    char *s = cst_runtime_json(rt);
     push_system_line(t, "%s", s ? s : "{}"); free(s); return;
   }
   if (!strncmp(arg, "cancel ", 7) || !strncmp(arg, "force ", 6)) {
     int force = !strncmp(arg, "force ", 6);
-    int rc = cst_job_cancel(cst_agent_config(t->agent)->runtime, arg + (force ? 6 : 7), force, "user");
-    push_system_line(t, "%s", rc ? "active job not found" : "job cancellation requested"); return;
+    int rc = cst_job_cancel(rt, arg + (force ? 6 : 7), force, "user");
+    push_system_line(t, "%s", rc ? "active job not found"
+                                : force ? "job cancellation forced"
+                                        : "job cancellation requested; cancel "
+                                          "again to free a job that ignores it");
+    return;
   }
   int ro = !strcmp(arg, "readonly") ? 1 : !strcmp(arg, "write") ? 0 : -1;
   int delegate = !strcmp(arg, "direct") ? 0 : !strcmp(arg, "auto") ? 1 : -1;
   int paused = !strcmp(arg, "pause") ? 1 : !strcmp(arg, "resume") ? 0 : -1;
-  if (ro < 0 && delegate < 0 && paused < 0) { push_system_line(t, "Use /task state|readonly|write|direct|auto|pause|resume|cancel ID|force ID"); return; }
+  if (ro < 0 && delegate < 0 && paused < 0) { push_system_line(t, "Use /task state|json|readonly|write|direct|auto|pause|resume|cancel ID|force ID"); return; }
   cst_agent_control(t->agent, ro, delegate, paused);
   push_system_line(t, "Task controls updated; stale actions will not execute.");
 }
@@ -2065,7 +2121,7 @@ static const slash_cmd_t SLASH[] = {
     {"mcp", "", "[reload]", "MCP servers and their state", 0, cmd_mcp},
     {"agents", "", "", "sub-agent roles and this session's runs", 0,
      cmd_agents},
-    {"task", "jobs", "[state|readonly|write|direct|auto|pause|resume]", "task controls and jobs", 1, cmd_task},
+    {"task", "jobs", "[state|json|readonly|write|direct|auto|pause|resume]", "task controls and jobs", 1, cmd_task},
     {"skill", "", "<name> [task]", "run a task with a skill loaded", 0,
      cmd_skill},
     {"web", "", "", "start the HTTP/SSE API in the background (127.0.0.1:8787)", 1,
