@@ -42,6 +42,7 @@ vendor/sashidown/src/*.o
 vendor/sashidown/libsashidown.a
 vendor/sashidown/libsashidown-*.a
 vendor/sashidown/libsashidown-mingw.a
+vendor/sashidown/.cc
 .gen/
 .build-tmp/
 

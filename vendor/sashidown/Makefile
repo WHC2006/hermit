@@ -13,7 +13,12 @@ LIB = libsashidown.a
 all: $(LIB)
 $(LIB): $(OBJS)
 	$(AR) rcs $@ $(OBJS)
+	@# Which compiler built this archive. The parent build reads .cc and
+	@# rebuilds from scratch when $(CC) changes: an archive from a cross
+	@# build (static musl, mingw) cannot be linked on the host, and ld only
+	@# says "skipping incompatible libsashidown.a".
+	@printf '%s\n' "$(CC)" > .cc
 src/%.o: src/%.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
 clean:
-	rm -f $(OBJS) $(LIB)
+	rm -f $(OBJS) $(LIB) .cc

@@ -268,7 +268,8 @@ TEST_OS_SRC = src/os_compat.c src/os_win.c src/util.c
 # hermit_getenv is in os_compat.c (HERMIT_/CST_ dual env).
 
 .PHONY: all clean check demo test-math-eval sashidown-lib cmake-gcc cmake-clang asan install \
-	uninstall install-service help hermit-font cst-agent
+	uninstall install-service help hermit-font cst-agent FORCE
+FORCE:
 
 # The first target in this file is the static pattern rule for the vendored
 # .o files, which would otherwise become the default goal: a bare `make`
@@ -308,9 +309,22 @@ cmake-clang:
 	cmake -B build-clang -DCMAKE_C_COMPILER=clang -DCST_BUILD_TUI=ON
 	cmake --build build-clang -j
 
+# One archive per compiler. The release lines build this sub-library with a
+# cross compiler (static musl, mingw UCRT); coming back to a host build the
+# leftover archive fails as
+#   ld: skipping incompatible libsashidown.a / cannot find -lsashidown
+# an error that never names the real cause. The stamp records who built it and
+# a different $(CC) clears the sub-library first.
+SD_STAMP := $(SD_DIR)/.cc
+$(SD_STAMP): FORCE
+	@printf '%s\n' "$(CC)" > $@.new
+	@if cmp -s $@.new $@; then rm -f $@.new; else \
+	  mv -f $@.new $@; echo "sashidown: rebuilding for $(CC)"; \
+	  $(MAKE) -C $(SD_DIR) clean >/dev/null; fi
+
 # Always ask the sub-make; it no-ops when libsashidown.a is current.
-sashidown-lib:
-	$(MAKE) -C $(SD_DIR) libsashidown.a
+sashidown-lib: $(SD_STAMP)
+	$(MAKE) -C $(SD_DIR) CC="$(CC)" libsashidown.a
 
 hermit: $(OBJ) sashidown-lib
 	$(CC) $(CFLAGS) -o $@ $(OBJ) $(LDFLAGS) $(LDLIBS)
@@ -421,6 +435,9 @@ demo: hermit
 clean:
 	rm -f $(OBJ) $(DEPFILES) hermit cst-agent $(CST_CORE_LIB) $(TESTS) \
 		.gen/models_builtin.inc .gen/web_assets.inc
+	@# The vendored static library is built by whichever compiler ran last:
+	# leaving a musl/mingw archive behind breaks the next host link.
+	-@$(MAKE) -C $(SD_DIR) clean >/dev/null 2>&1 || true
 
 # Absolute checkout path for hermit-update (survives cd). Override with HERMIT_SRC.
 HERMIT_SRC ?= $(abspath .)
