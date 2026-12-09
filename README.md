@@ -18,29 +18,32 @@ make -j$(nproc) && ./hermit
 
 | 项 | 值 |
 |---|---|
-| 当前版本 | 1.2.17（`include/cst_version.h`） |
-| 最近发布 | [v1.2.17](https://git.whcself.xyz/WHC/Hermit/releases/tag/v1.2.17) |
+| 当前版本 | 1.2.18（`include/cst_version.h`） |
+| 最近发布 | [v1.2.18](https://git.whcself.xyz/WHC/Hermit/releases/tag/v1.2.18) |
 | 仓库 | <https://git.whcself.xyz/WHC/Hermit> |
 | 许可证 | Mozilla Public License 2.0（见 [LICENSE](LICENSE)） |
 | 成熟度 | 功能完整、主要路径有测试覆盖；已知缺陷按 `docs/review-2026-11.md` 逐条跟踪，其中若干条尚未修复 |
 
 发布产物（每个文件附同名 `.sha256`）：
 
-| 文件 | 平台 | 大小（1.2.17） |
+| 文件 | 平台 | 大小（1.2.18） |
 |---|---|---|
-| `hermit-1.2.17-linux-x86_64.tar.gz` | Linux x86_64（musl 静态链接） | 1.7 MiB |
-| `hermit-1.2.17-linux-x86.tar.gz` | Linux i686（musl 静态链接） | 1.8 MiB |
-| `hermit-1.2.17-linux-aarch64.tar.gz` | Linux aarch64（musl 静态链接） | 1.7 MiB |
-| `Hermit-1.2.17-x86_64.AppImage` | Linux x86_64 桌面应用（WebKitGTK 窗口） | 4.4 MiB |
-| `hermit-1.2.17-windows-x86_64.zip` | Windows x86_64 便携包（含 busybox-w32） | 1.9 MiB |
-| `hermit-1.2.17-windows-x86_64-setup.exe` | Windows x86_64 安装包（NSIS） | 1.7 MiB |
-| `hermit-1.2.17-arm64-v8a.apk` | Android arm64-v8a | 1.5 MiB |
+| `hermit-<ver>-linux-x86_64.tar.gz` | Linux x86_64（musl 静态链接） | 1.7 MiB |
+| `hermit-<ver>-linux-x86.tar.gz` | Linux i686（musl 静态链接） | 1.8 MiB |
+| `hermit-<ver>-linux-aarch64.tar.gz` | Linux aarch64（musl 静态链接） | 1.7 MiB |
+| `Hermit-<ver>-x86_64.AppImage` | Linux x86_64 桌面应用（WebKitGTK 窗口） | 3.4 MiB |
+| `hermit-<ver>-windows-x86_64.zip` | Windows x86_64 便携包（含 busybox-w32） | 1.9 MiB |
+| `hermit-<ver>-windows-x86_64-setup.exe` | Windows x86_64 安装包（NSIS） | 1.7 MiB |
+| `hermit-<ver>-arm64-v8a.apk` | Android arm64-v8a | 1.5 MiB |
+
+`<ver>` 即当前版本号。每个包都带 `LICENSE`（Windows 包内为 `LICENSE.txt`），
+Linux 包另含图标字体与动画帧。
 
 解包后的单个可执行文件为 3,627,976 字节（3.46 MiB），静态链接 curl、ncursesw
 与 musl libc。校验方式：
 
 ```bash
-sha256sum -c hermit-1.2.17-linux-x86_64.tar.gz.sha256
+sha256sum -c hermit-1.2.18-linux-x86_64.tar.gz.sha256
 ```
 
 ---

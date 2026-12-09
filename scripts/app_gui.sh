@@ -72,8 +72,13 @@ int main(void) {
 }
 C
   # shellcheck disable=SC2086
-  if "$CC" "${CC_ARGS[@]}" $cf -o "$tmp/probe" "$tmp/probe.c" $lf >/dev/null 2>&1; then
-    emit "-DCST_APP_GUI $cf" "$lf"
+  # A system library whose own dependencies are temporarily inconsistent (a
+  # distribution upgrading libjxl under webkit2gtk, say) still leaves the ABI
+  # we need intact, so unresolved symbols inside a DSO do not fail the probe:
+  # the window simply refuses to open until the system is consistent again.
+  if "$CC" "${CC_ARGS[@]}" $cf -o "$tmp/probe" "$tmp/probe.c" $lf \
+      -Wl,--allow-shlib-undefined >/dev/null 2>&1; then
+    emit "-DCST_APP_GUI $cf" "$lf -Wl,--allow-shlib-undefined"
   fi
 done
 
