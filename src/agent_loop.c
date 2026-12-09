@@ -58,6 +58,57 @@ static int par_max_cap(void) {
 
 /* --- agent --------------------------------------------------------------- */
 
+/* How long one turn sits on its running jobs before handing the decision back
+ * to the model. A job whose child wedged on its own pipe, or a protected cancel
+ * the resource owner never answers, otherwise blocks the turn — and with it the
+ * whole UI — forever: nothing in the runtime is time-bounded by itself. */
+#define JOB_WAIT_DEFAULT_MS 60000
+#define JOB_WAIT_MIN_MS 200
+#define JOB_WAIT_MAX_MS 600000
+static int job_wait_budget_ms(void) {
+  const char *e = hermit_getenv("JOB_WAIT_MS");
+  int n = e && e[0] ? atoi(e) : JOB_WAIT_DEFAULT_MS;
+  if (n < JOB_WAIT_MIN_MS)
+    n = JOB_WAIT_MIN_MS;
+  if (n > JOB_WAIT_MAX_MS)
+    n = JOB_WAIT_MAX_MS;
+  return n;
+}
+
+/* "job-3-7(run_shell,running), …" for the still-running current-revision jobs.
+ * Returns how many were listed, or 0 when the state cannot be read. */
+static int pending_job_list(cst_runtime_t *rt, char *dst, size_t dst_sz) {
+  int shown = 0;
+  dst[0] = 0;
+  char *state = cst_runtime_json(rt);
+  cJSON *json = state ? cJSON_Parse(state) : NULL;
+  const cJSON *job;
+  unsigned long rev = cst_runtime_revision(rt);
+  cJSON_ArrayForEach(job, cJSON_GetObjectItemCaseSensitive(json, "jobs")) {
+    const cJSON *revision = cJSON_GetObjectItemCaseSensitive(job, "revision");
+    const cJSON *status = cJSON_GetObjectItemCaseSensitive(job, "status");
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(job, "job_id");
+    const cJSON *kind = cJSON_GetObjectItemCaseSensitive(job, "kind");
+    if (!cJSON_IsNumber(revision) || (unsigned long)revision->valuedouble != rev ||
+        !cJSON_IsString(status) ||
+        (strcmp(status->valuestring, "queued") &&
+         strncmp(status->valuestring, "running", 7)) ||
+        !cJSON_IsString(id))
+      continue;
+    if (shown >= 8 || strlen(dst) + 96 > dst_sz)
+      break;
+    if (shown)
+      strncat(dst, ", ", dst_sz - strlen(dst) - 1);
+    const char *k = cJSON_IsString(kind) ? kind->valuestring : "job";
+    snprintf(dst + strlen(dst), dst_sz - strlen(dst), "%s(%s,%s)", id->valuestring,
+             k, status->valuestring);
+    shown++;
+  }
+  cJSON_Delete(json);
+  free(state);
+  return shown;
+}
+
 static double rel_ms(const turn_t *t) { return os_now_ms() - t->t0; }
 
 static void hook_status(const turn_t *t, const char *msg) {
@@ -2168,6 +2219,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
   cst_agent_pending_clear(a); /* the images now live in the session */
 
   int empty_retries = 0, ctl_retries = 0, tools_ran = 0, completion_repairs = 0;
+  int job_wait_timeouts = 0;
   const char *nudge = NULL;
   int rc = -1;
   int step = 0;
@@ -2463,9 +2515,51 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
       if (!a->cfg.depth && cst_runtime_current_jobs_pending(a->cfg.runtime)) {
         append_reply(&t, body, NULL, meta_json("progress", proto));
         hook_status(&t, "waiting for jobs; new instructions can interrupt");
-        while (!a->cancel && cst_runtime_current_jobs_pending(a->cfg.runtime)) cst_runtime_wait(a->cfg.runtime, 100);
+        /* Bounded wait (JOB_WAIT_MS, default 60 s): a job that never finishes
+         * must not own the turn. On the deadline the model gets the pending ids
+         * back and has to decide (job_read / job_cancel / finish partial); a
+         * second deadline stops waiting altogether so the UI always comes back. */
+        const int budget = job_wait_budget_ms();
+        const double until = os_now_ms() + budget;
+        while (!a->cancel && cst_runtime_current_jobs_pending(a->cfg.runtime)) {
+          double left = until - os_now_ms();
+          if (left <= 0)
+            break;
+          cst_runtime_wait(a->cfg.runtime, left > 100 ? 100 : (int)left);
+        }
+        int still = a->cancel ? 0 : cst_runtime_current_jobs_pending(a->cfg.runtime);
         turn_free(&t);
         if (a->cancel) { snprintf(err, err_sz, "interrupted by task control"); break; }
+        if (still > 0) {
+          char ids[640], note[1200];
+          int listed = pending_job_list(a->cfg.runtime, ids, sizeof(ids));
+          int give_up = ++job_wait_timeouts >= 2;
+          if (give_up)
+            snprintf(note, sizeof(note),
+                     "[cst] %d job(s) still running after another %ds (%s). The "
+                     "turn stops waiting and reports partial; inspect them with "
+                     "task_state / job_read, or job_cancel.",
+                     still, budget / 1000, listed ? ids : "see task_state");
+          else
+            snprintf(note, sizeof(note),
+                     "[cst] %d job(s) are still running after %ds: %s. Do not "
+                     "start another long wait: call job_read (with a timeout) to "
+                     "collect what they have, job_cancel to release a wedged one, "
+                     "or answer now and finish partial.",
+                     still, budget / 1000, listed ? ids : "see task_state");
+          append_msg(a, CST_ROLE_USER, note, NULL, NULL, NULL,
+                     meta_json("job_wait_timeout", proto));
+          if (!give_up) {
+            hook_status(&t, "jobs still running — asking model to decide");
+            continue;
+          }
+          char ignored[256];
+          cst_runtime_finish(a->cfg.runtime, "partial", body, 0, ignored,
+                             sizeof(ignored));
+          hook_status(&t, "jobs still running — reported partial");
+          rc = 0;
+          break;
+        }
         inject_job_completions(a, proto);
         char *state = cst_runtime_json(a->cfg.runtime);
         cJSON *json = state ? cJSON_Parse(state) : NULL;

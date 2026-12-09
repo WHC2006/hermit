@@ -2,6 +2,7 @@
 #include "cst_runtime.h"
 #include "cst_worktree.h"
 #include "cst_test_util.h"
+#include "os_compat.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -200,6 +201,26 @@ int main(void) {
     assert(s && strstr(s, "\"status\":\"cancelled\""));
     free(s);
     assert(!cst_runtime_resource_busy(r, "hung-resource"));
+  }
+  /* cst_runtime_wait() has to be a timed wait, never a completion wait: the
+   * agent loop's bounded job-wait (JOB_WAIT_MS) loops on it with a deadline of
+   * its own. If the runtime blocked until the job finished, a wedged job would
+   * own the turn forever again -- the whole UI hung behind it. */
+  {
+    char slow[64];
+    assert(!cst_job_start(r, "read", "", 1, hung_work, NULL, NULL, slow,
+                          sizeof(slow)));
+    double t0 = os_now_ms(), waited = 0;
+    for (int i = 0; i < 10 && cst_runtime_current_jobs_pending(r); i++) {
+      cst_runtime_wait(r, 20);
+      waited = os_now_ms() - t0;
+    }
+    assert(cst_runtime_current_jobs_pending(r)); /* still running... */
+    assert(waited < 1500);                       /* ...and we came back anyway */
+    assert(!cst_job_cancel(r, slow, 1, "test"));
+    s = cst_job_read(r, slow, 5000);
+    assert(s && strstr(s, "\"status\":\"cancelled\""));
+    free(s);
   }
   cst_runtime_close(r);
   assert(cst_worktree_path_allowed("[\"src\"]", "src/core.c"));
