@@ -3113,9 +3113,19 @@ static int wui_listen(wui_t *w, const cst_webui_opts_t *opts, char *url,
                lerr[0] ? lerr : "unknown error");
     return -1;
   }
-  snprintf(url, url_sz, "http://%s:%d/%s",
-           strcmp(w->host, "0.0.0.0") == 0 ? "127.0.0.1" : w->host,
-           cst_http_port(w->srv), w->need_auth ? "" : "");
+  /* With a token the page has to learn it somehow: api.js reads it from the
+   * URL fragment (a fragment never reaches the server) and keeps it in
+   * localStorage. Without this the desktop window -- and anything else using
+   * the returned URL -- loaded the page and then got 401 on every /api call
+   * whenever the server bound a non-loopback host or a token was set. */
+  if (w->need_auth)
+    snprintf(url, url_sz, "http://%s:%d/#token=%s",
+             strcmp(w->host, "0.0.0.0") == 0 ? "127.0.0.1" : w->host,
+             cst_http_port(w->srv), w->token);
+  else
+    snprintf(url, url_sz, "http://%s:%d/",
+             strcmp(w->host, "0.0.0.0") == 0 ? "127.0.0.1" : w->host,
+             cst_http_port(w->srv));
   wui_emit_state(w);
   return 0;
 }
@@ -3213,15 +3223,10 @@ int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
   }
   fprintf(stderr, "webui: %s\n", url);
   if (w->need_auth)
-    fprintf(stderr, "webui: token %s  (append #token=%s to the URL)\n", w->token,
-            w->token);
+    fprintf(stderr, "webui: token %s  (the URL above carries it)\n", w->token);
   fflush(stderr);
-  if (opts->open_browser) {
-    char full[sizeof(url) + 80];
-    snprintf(full, sizeof(full), "%s%s%s", url, w->need_auth ? "#token=" : "",
-             w->need_auth ? w->token : "");
-    open_browser(full);
-  }
+  if (opts->open_browser)
+    open_browser(url);
 
   if (opts->prompt && opts->prompt[0]) {
     char err2[256] = "";
@@ -3270,10 +3275,21 @@ size_t cst_webui_poll(cst_webui_ctx_t *w_, unsigned long long *cursor,
     const char *frame = w->ring[q % WUI_RING].frame;
     if (!frame)
       continue;
+    /* Only whole frames, and the cursor moves only past what was copied: a
+     * frame cut in half is not an SSE event for the host, and the rest of it
+     * would be lost for good because the cursor had already passed it. */
+    size_t flen = strlen(frame);
+    if (b.len + flen + 1 > out_sz - 1) {
+      if (b.len == 0) {
+        /* A single frame bigger than the host buffer: skip it rather than
+         * wedge the stream on it forever. */
+        *cursor = q;
+        continue;
+      }
+      break;
+    }
     cst_buf_printf(&b, "%s", frame);
     *cursor = q;
-    if (b.len + 4096 > out_sz)
-      break;
   }
   pthread_mutex_unlock(&w->mu);
   size_t n = 0;

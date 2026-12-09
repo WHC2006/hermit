@@ -27,7 +27,9 @@ struct cst_http_server {
   int accept_started;
   pthread_mutex_t mu;
   pthread_cond_t cv;
-  int stopping;
+  /* Written by cst_http_stop() under mu, read by every connection thread
+   * without it: volatile keeps the loop from caching a stale value. */
+  volatile int stopping;
   int nconn;
   cst_http_conn_t *conns_first;
   cst_http_opts_t o;
@@ -127,6 +129,11 @@ static char *rd_body(cst_http_conn_t *c, size_t n, int timeout_ms) {
   char *buf = malloc(n + 1);
   if (!buf)
     return NULL;
+  /* One deadline for the whole body, like the header path: a client that
+   * trickles a byte per timeout window would otherwise hold a connection
+   * thread for as long as it likes (32 of those exhaust the server, and the
+   * public "/" route needs no token). */
+  double deadline = timeout_ms > 0 ? os_now_ms() + timeout_ms : 0;
   size_t got = 0;
   while (got < n) {
     if (c->rpos < c->rlen) {
@@ -138,7 +145,16 @@ static char *rd_body(cst_http_conn_t *c, size_t n, int timeout_ms) {
       got += take;
       continue;
     }
-    long r = os_net_recv(c->sock, c->rbuf, sizeof(c->rbuf), timeout_ms);
+    int left = timeout_ms;
+    if (deadline > 0) {
+      double rest = deadline - os_now_ms();
+      if (rest <= 0) {
+        free(buf);
+        return NULL;
+      }
+      left = rest > timeout_ms ? timeout_ms : (int)rest + 1;
+    }
+    long r = os_net_recv(c->sock, c->rbuf, sizeof(c->rbuf), left);
     if (r <= 0) {
       free(buf);
       return NULL;

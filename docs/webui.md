@@ -47,11 +47,15 @@ hermit --web -p "看看这个仓库有什么问题"
 
 ```
 webui: http://127.0.0.1:8787/
-webui: token 3f9a…  (append #token=3f9a… to the URL)
+webui: http://127.0.0.1:8787/#token=3f9a…        ← 需要 token 时 URL 自带
+webui: token 3f9a…  (the URL above carries it)
 ```
 
-带 token 时把 `#token=…` 贴到浏览器地址栏后面即可（`#` 之后不会发给服务器，
-页面会用 `?token=` 再请求一次）。
+需要 token 时（`--web-token`，或 `--web-host` 绑了非 loopback 地址自动生成），
+启动日志里那条 URL 已经带上 `#token=…`，直接打开即可：`#` 之后不会发给服务器，
+页面读到后存进 `localStorage` 再以 `Authorization: Bearer` 发请求。`--app`
+窗口用的是同一个 URL，所以窗口里也不会出现「页面能打开、每个 /api 都 401」。
+同一台机器的其它浏览器手工访问时，把 `#token=…` 贴到地址栏即可。
 
 环境变量：`CST_WEB_PORT`、`CST_WEB_HOST`、`CST_WEB_TOKEN`、`CST_WEB_ROOT`。
 

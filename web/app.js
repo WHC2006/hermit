@@ -133,13 +133,44 @@ function toggleTheme() {
 
 const opts = () => ({ busy: state.busy, thinking: state.showThinking, details: state.showDetails });
 
+/* A block does not always paint exactly one DOM child: a user message with
+ * attachments is a fragment (attachment row + bubble). Addressing nodes by
+ * block index (dom.thread.children[i]) therefore replaced the wrong node as
+ * soon as one such block was in the thread -- the next tool update landed on
+ * the previous message and the answer bubble disappeared until a full paint.
+ * Every top-level node remembers the block it came from instead. */
+const nodeBlock = new WeakMap();
+function markBlock(node, b) {
+  if (!node || !b) return;
+  if (node.nodeType === 11) {
+    for (const n of node.childNodes) nodeBlock.set(n, b);
+  } else {
+    nodeBlock.set(node, b);
+  }
+}
+
+/** Replace every DOM node of `b` with `next`. False when the block is not on
+ *  screen yet (the caller then repaints). */
+function replaceBlockNodes(b, next) {
+  const old = [];
+  for (const n of dom.thread.children) if (nodeBlock.get(n) === b) old.push(n);
+  if (!old.length) return false;
+  const fresh = next.nodeType === 11 ? [...next.childNodes] : [next];
+  markBlock(next, b); /* before the nodes move out of the fragment */
+  for (const n of fresh) old[0].before(n);
+  for (const n of old) n.remove();
+  return true;
+}
+
 /** Repaint the whole thread (history rebuild, or a state change that
  *  affects every block). Cheap enough for a few hundred blocks. */
 function paint() {
   const frag = document.createDocumentFragment();
   for (const b of tr.blocks) {
     try {
-      frag.append(renderBlock(b, opts()));
+      const node = renderBlock(b, opts());
+      markBlock(node, b);
+      frag.append(node);
     } catch (e) {
       console.error("render", b, e);
     }
@@ -155,6 +186,7 @@ function paint() {
 /** Append one block without touching the rest (the streaming path). */
 function appendBlock(b) {
   const node = renderBlock(b, opts());
+  markBlock(node, b);
   dom.thread.append(node);
   dom.empty.hidden = true;
   if (state.stickBottom) scrollToBottom();
@@ -165,15 +197,7 @@ function appendBlock(b) {
 function repaintBlock(index) {
   const b = tr.blocks[index];
   if (!b) return;
-  const node = dom.thread.children[index];
-  if (!node) return paint();
-  const next = renderBlock(b, opts());
-  if (next.nodeType === 11) {
-    // fragment: user with attachments
-    node.replaceWith(...next.childNodes);
-  } else {
-    node.replaceWith(next);
-  }
+  if (!replaceBlockNodes(b, renderBlock(b, opts()))) paint();
 }
 
 function scrollToBottom(force) {
@@ -576,23 +600,19 @@ function handleEvent(ev) {
 function repaintLastProc() {
   let i = tr.blocks.length - 1;
   while (i >= 0 && tr.blocks[i].kind !== "proc") i--;
-  if (i < 0) {
-    paint();
-    return;
-  }
-  const node = dom.thread.children[i];
-  if (!node) {
-    paint();
-    return;
-  }
-  const next = renderBlock(tr.blocks[i], opts());
-  node.replaceWith(next);
+  if (i < 0) return paint();
+  const b = tr.blocks[i];
+  if (!replaceBlockNodes(b, renderBlock(b, opts()))) return paint();
   if (state.stickBottom) scrollToBottom();
 }
 
 /* ── permission & question sheets ─────────────────────────────────── */
 
 function closeSheet() {
+  /* The permission countdown re-arms itself through state.pending: without
+   * clearing it here the timer survives the sheet, throws on the null and, if
+   * another sheet opened meanwhile, writes its countdown into that one. */
+  if (state.pending && state.pending.timer) clearTimeout(state.pending.timer);
   state.pending = null;
   dom.layer.hidden = true;
   dom.sheetPreview.hidden = true;
@@ -611,6 +631,7 @@ function startTimer(seconds) {
   dom.sheetTimer.hidden = false;
   const deadline = Date.now() + seconds * 1000;
   const tick = () => {
+    if (!state.pending) return; /* the sheet closed under us */
     const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
     dom.sheetTimer.textContent = `${left} 秒后按拒绝处理`;
     if (left <= 0) {
@@ -742,6 +763,9 @@ function promptSheet(title, { value = "", placeholder = "", ok = "确定", note 
     };
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
+        /* Committing an IME candidate is also Enter: without this a Chinese
+         * name typed into the sheet closed it half-composed. */
+        if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
         take();
       }

@@ -79,6 +79,8 @@ class NativeEventStream {
     this.onClose = onClose;
     this.stopped = false;
     this.live = false;
+    this.lastSeq = 0;
+    this.tail = ""; /* a frame split across two polls */
   }
   start() {
     this.stopped = false;
@@ -111,14 +113,19 @@ class NativeEventStream {
     if (this.timer) clearTimeout(this.timer);
   }
   feed(text) {
-    for (const chunk of text.split("\n\n")) {
+    const parts = (this.tail + text).split("\n\n");
+    /* poll() hands over whole frames, but a bridge that truncates at its own
+     * buffer boundary would leave a half frame: keep it for the next call
+     * instead of parsing (and dropping) it now. */
+    this.tail = parts.pop() || "";
+    for (const chunk of parts) {
       if (!chunk.trim()) continue;
       let data = [];
       for (const line of chunk.split("\n")) {
         if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
         else if (line.startsWith("id:")) {
           const n = Number(line.slice(3).trim());
-          if (Number.isFinite(n)) this.lastSeq = n;
+          if (Number.isFinite(n) && n > this.lastSeq) this.lastSeq = n;
         }
       }
       if (!data.length) continue;
@@ -128,7 +135,10 @@ class NativeEventStream {
       } catch {
         continue;
       }
-      if (typeof ev.seq === "number") this.lastSeq = ev.seq;
+      /* The cursor lives in the engine (JNI), so a poll never replays a frame
+       * and there is nothing to dedupe here; lastSeq is kept only to know
+       * where the stream is. */
+      if (typeof ev.seq === "number" && ev.seq > this.lastSeq) this.lastSeq = ev.seq;
       if (this.onEvent) this.onEvent(ev);
     }
   }
