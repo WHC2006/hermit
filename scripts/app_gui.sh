@@ -19,6 +19,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WHAT="${1:-available}"
 CC="${CC:-cc}"
+# Clang-based cross builds (the NDK) only get the right target from
+# CMAKE_C_COMPILER_TARGET; without it the probe compiles and links against the
+# build machine's GTK and the real link then fails on aarch64.
+CC_ARGS=()
+[[ -n "${CC_TARGET:-}" ]] && CC_ARGS+=("--target=$CC_TARGET")
 
 emit() { # emit <cflags> <libs>
   case "$WHAT" in
@@ -37,7 +42,7 @@ unavailable() {
   exit 0
 }
 
-HOST="$($CC -dumpmachine 2>/dev/null || echo unknown)"
+HOST="$("$CC" "${CC_ARGS[@]}" -dumpmachine 2>/dev/null || echo unknown)"
 case "$HOST" in
 *-mingw32* | *-windows*)
   WV2="$ROOT/third_party/webview2"
@@ -67,7 +72,7 @@ int main(void) {
 }
 C
   # shellcheck disable=SC2086
-  if "$CC" $cf -o "$tmp/probe" "$tmp/probe.c" $lf >/dev/null 2>&1; then
+  if "$CC" "${CC_ARGS[@]}" $cf -o "$tmp/probe" "$tmp/probe.c" $lf >/dev/null 2>&1; then
     emit "-DCST_APP_GUI $cf" "$lf"
   fi
 done

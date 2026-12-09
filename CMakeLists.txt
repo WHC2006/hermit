@@ -285,12 +285,17 @@ find_program(CST_BASH bash)
 if(CST_BASH)
   # The probe must ask the *target* compiler, not the host cc: a cross build
   # for Windows would otherwise probe the build machine's GTK and link it
-  # into a PE file.
-  execute_process(COMMAND "${CMAKE_COMMAND}" -E env "CC=${CMAKE_C_COMPILER}"
+  # into a PE file -- and clang (the NDK) reaches the same host GTK unless it
+  # is given the target triple.
+  set(_app_env "CC=${CMAKE_C_COMPILER}")
+  if(CMAKE_C_COMPILER_TARGET)
+    list(APPEND _app_env "CC_TARGET=${CMAKE_C_COMPILER_TARGET}")
+  endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${_app_env}
       "${CST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/app_gui.sh" cflags
     OUTPUT_VARIABLE _app_cf OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_QUIET RESULT_VARIABLE _app_rc)
-  execute_process(COMMAND "${CMAKE_COMMAND}" -E env "CC=${CMAKE_C_COMPILER}"
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${_app_env}
       "${CST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/app_gui.sh" libs
     OUTPUT_VARIABLE _app_lf OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_QUIET)
