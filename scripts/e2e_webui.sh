@@ -109,6 +109,14 @@ grep -q '"rc":0' "$EVENTS" || fail "the turn did not end with rc=0"
 curl -fsS --max-time 5 "$BASE/api/session" > "$WORK/session.json" || fail "GET /api/session"
 grep -q '"role":"assistant"' "$WORK/session.json" || fail "no assistant message stored"
 curl -fsS --max-time 5 "$BASE/api/sessions" | grep -q '"sessions":' || fail "GET /api/sessions"
+# the snapshot a page resumes from: which session, up to which event, busy or not
+sid_of() { grep -o '"session":"[^"]*"' "$1" | head -1 | sed 's/^"session":"//;s/"$//'; }
+SID="$(sid_of "$WORK/session.json")"
+[ -n "$SID" ] || fail "the session snapshot has no session id"
+grep -q '"seq":[0-9]' "$WORK/session.json" || fail "the session snapshot has no seq"
+grep -q '"busy":false' "$WORK/session.json" || fail "the finished turn is still busy in the snapshot"
+[ "$SID" = "$(sid_of "$WORK/state.json")" ] ||
+  fail "the snapshot and the state name different sessions"
 
 # 5. a second turn while the first is running is refused with 409
 curl -s -o /dev/null -w '' --max-time 5 -X POST -H 'Content-Type: application/json' \

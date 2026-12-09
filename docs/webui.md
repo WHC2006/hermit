@@ -90,11 +90,17 @@ GET /api/events?since=<seq>      →  text/event-stream (chunked)
 ```
 
 * 每条事件都有 `id: <seq>`（单调递增）与 `data: {"type":…,"seq":…, …}`。
-* 断线重连带上 `since=<最后收到的 seq>`（浏览器用 `Last-Event-ID` 也行），
-  服务端保留最近 2000 条，超出后从可用的最老一条开始；比当前 seq 还大（服务端重启过）
-  就当作新连接。
+* 断线重连带上 `since=<最后收到的 seq>`（浏览器用 `Last-Event-ID` 也行）。服务端保留
+  最近 2000 条；比当前 seq 还大（服务端重启过）就当作新连接。
+* **落后到环外**（`since` 比可用的最老一条还旧）：服务端不静默跳过头，而是先发一条
+  `resync` 事件，再从最老一条继续。客户端收到它应当重新拉一次 `/api/session`——丢掉的
+  那几百条事件无法逐条补，只有快照能把转录补齐。
 * 新连接（不带 `since`）只收之后的事件；但若有尚未回答的 `permission`/`ask_user`，
-  会从那条事件开始补发，刷新页面不会丢掉正在等的问题。
+  会从那条事件开始补发，刷新页面不会丢掉正在等的问题（快照里的 `pending` 也带着它，
+  见 `/api/session`）。
+* 页面自己是这样接的：**先订阅、再取快照**。取快照期间送到的事件先缓冲，快照落地后只
+  回放 `seq` 大于快照 `seq` 的那几条——所以"半路刷新"看到的是完整的一轮（问题 + 已经
+  流出来的回答），而不是从回答中间开始。
 * 心跳是 SSE 注释 `: ping`（每秒一次，客户端忽略）。
 * `state` 事件在状态变化时整份重发，客户端可以直接替换本地状态。
 
@@ -114,6 +120,7 @@ GET /api/events?since=<seq>      →  text/event-stream (chunked)
 | `permission_done` | `id`,`answer` | 问题已结束（超时/取消也会发） |
 | `ask_user` | `id`,`question`,`options[]` | 需要回答 |
 | `session` | `id` | 切换/新建了会话，客户端应重新拉 `/api/session` |
+| `resync` | `reason` | `lag`：客户端的游标落到了事件环外，必须重新拉 `/api/session`；没有 `seq`/`id` |
 | `turn_begin` | `text` | 一轮开始（用户提示原文）；对应 `on_turn_begin` |
 | `turn_end` | `rc`,`error` | 本轮结束（`rc=0` 正常，非 0 见 `error`）；对应 `on_turn_end` |
 | `error` | `kind`,`message` | 结构化错误（`turn` / `cancel` / …）；对应 `on_error`，常在 `turn_end` 之前 |
@@ -142,7 +149,7 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/state` | 上面那份快照 |
-| GET | `/api/session?from=N` | 会话消息（`{messages:[…]}`，形状与转录 `.agent/sessions/<id>/session.jsonl` 的行一致，另加的字段见下） |
+| GET | `/api/session?from=N` | 一份可续接的快照：`{session,seq,busy,live?,pending?,messages:[…]}`。`messages` 与转录 `.agent/sessions/<id>/session.jsonl` 的行同形（另加的字段见下）；`session` 是这份快照属于哪个会话，`seq` 是它对应的事件号（客户端从 `seq+1` 接着收事件，就不会缺也不会重复），`busy` 表示有一轮在跑 |
 | GET | `/api/sessions` | `{current, sessions:[{id,title,messages,mtime}]}` |
 | POST | `/api/sessions/new` | `{}` → `{id}` |
 | POST | `/api/sessions/switch` | `{"id":"…"}` |
@@ -209,7 +216,6 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 `POST /api/workers/cancel` 在轮次进行中也能用。
 
 `/api/session` 的每条消息在会话文件的字段之外还带：
-
 | 字段 | 出现在 | 说明 |
 |---|---|---|
 | `html` | assistant | 已消毒的 Markdown 渲染结果（文本协议时只渲染说明文字，不含调用帧） |
@@ -218,6 +224,16 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 | `tool_result` | 工具结果 | `true`；原生协议 role 是 `tool`，文本协议 role 是 `user`（凭 `tool_call_id` 区分） |
 | `out`,`exit`,`truncated` | 工具结果 | 去掉 `[tool …]` / `result … end` 外框后的输出（截到 32 KiB，按字符边界）与退出码 |
 | `note` | 引擎插入的提示 | `true`；如中途切换计划模式时的 `[cst] …` 说明，不是用户说的话 |
+
+快照本身还有两个"半路"字段：
+
+* `live` 只在有一轮在跑时出现：`{"prompt":"…","html":"…"}`。`prompt` 是本轮的提问原文
+  （引擎先宣布一轮开始、随后才把消息写进会话，快照可能正好卡在中间），`html` 是这一段
+  **还没落盘**的回答——会话只在一轮结束时才收下整条消息，所以半路刷新时它只能从这里来。
+  文字一旦写进会话，`live.html` 就为空（否则历史里一份、尾巴里又一份）。
+* `pending` 只在有未回答的 `permission`/`ask_user` 时出现，内容与那条事件相同（带
+  `type`/`seq`，可以直接喂给事件处理函数）：新打开的页面从事件环的头部开始，看不到
+  已经发出去的那条问题，靠它把弹层补上。
 
 客户端据此在刷新后重建"本轮工具调用"列表：`calls` 建行，`tool_call_id` 相同的结果填进去。
 
@@ -260,6 +276,12 @@ api("/api/turn", {"text": "hello"})           # 之后读 /api/events 收流
 | `render.js` | DOM 渲染。**整个客户端唯一的 `innerHTML`** 在 `bot` 分支，输入是引擎已消毒的 HTML |
 | `commands.js` | `/` 命令表。纯数据（名字、参数、帮助、`run`），`/` 菜单、命令面板和提交时的解析读同一份，所以命令不会只存在于一处 |
 | `app.js` | 装配：状态、事件分发、composer、审批、抽屉、主题、提供商/API key、运行设置/权限/扩展/工作区四个面板、命令执行、附件、消息操作、会话行菜单 |
+
+转录的实时更新走两条路，都不重排整段：回答的 HTML 按块追加（`streamHtml()` 只把已闭合的
+顶层节点 `insertAdjacentHTML` 进去，末尾那个还没写完的元素按自身起点重绘，纯文本直接追加到
+当前打开的标签里），过程块按块替换。所以一次回答不会每来一个 chunk 就把整段重新解析一遍
+（那是 O(n²)），也不会把读者选中的文字清掉；`paint()` 只在历史重建和状态变化时跑，并且
+不强制滚到底——只有加载快照、新开一轮才把视图拉到最下面。
 
 提供商与 API key 弹窗（右上角齿轮，或首次启动自动弹出）是页面里唯一能配置
 凭据的地方：列出所有提供商与是否已有 key（`GET /api/providers`，**从不含 key 本身**），
@@ -474,6 +496,10 @@ sh scripts/e2e_webui.sh tests/fixtures/sse/deepseek-ctl-heredoc ctl-heredoc
 11. `⋯` → 任务：三只开关勾上立刻回一句；后台任务卡显示 kind/状态/输出，运行中有「停止」；
     隔离编辑 worker 的卡片有「预览改动」「集成到工作区」，冲突时在同一张卡的输出框里显示原因。
 12. 一轮还在跑时在输入框里再发一句 → 走插话（引擎按新指令继续），页面不报错、输入框清空。
+13. 一轮跑到一半时刷新页面 → 提问气泡和已经流出来的回答都在（不是从回答中间开始），
+    后面继续追加的 chunk 接得上；刷新时若有个权限/问题弹窗等着回答，它照样弹出来并能回答。
+14. 往上翻着看历史时回答继续流 → 视图不被拽回底部，选中的文字也不消失；
+    这一轮结束（`turn_end` 重绘）也不会跳回底部。
 
 ## 限制与已知问题
 
@@ -481,5 +507,6 @@ sh scripts/e2e_webui.sh tests/fixtures/sse/deepseek-ctl-heredoc ctl-heredoc
   **二选一**（`--web` 时不启动 TUI），同进程并存留待后续的 hooks 分发层。
 * 一个会话文件只能由一个进程写：不要同时用 TUI 打开 WebUI 正在用的那个 workspace。
 * 没有 WebSocket；服务端→客户端用 SSE，客户端→服务端用 POST。够用且穿透代理更容易。
-* 事件环只有 2000 条：断线太久（超过这个窗口）的客户端会从当前可用的最老事件开始，
-  这时应当重新拉一次 `/api/session`。
+* 事件环只有 2000 条：断线太久（超过这个窗口）的客户端会收到一条 `resync` 事件，
+  这时应当重新拉一次 `/api/session`（页面自己就是这么做的；不处理的客户端会从可用的
+  最老一条接着收，中间的几千条就永远看不到了）。

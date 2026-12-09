@@ -69,6 +69,9 @@ const dom = {
 
 const state = {
   snapshot: null,
+  /* The session the transcript on screen was built from; a `state` event
+   * naming another one means someone else switched it. */
+  viewSession: null,
   sessions: [],
   filter: "",
   busy: false,
@@ -159,17 +162,132 @@ function replaceBlockNodes(b, next) {
   markBlock(next, b); /* before the nodes move out of the fragment */
   for (const n of fresh) old[0].before(n);
   for (const n of old) n.remove();
+  if (b.kind === "bot" && next.nodeType !== 11) settleStream(b, next);
   return true;
 }
 
+/* ── streaming HTML ─────────────────────────────────────────────────
+ *
+ * A chunk arrives as sanitized HTML that is usually one tag or one text run
+ * (sashidown flushes as it parses), so it rarely ends on an element
+ * boundary: `<ul>`, `<li>`, `alpha`, `</li>`, … Re-parsing the whole bubble
+ * for each of those was O(n²) per turn and threw away whatever the reader had
+ * selected. Complete top-level nodes are appended as they arrive; the one
+ * unfinished element at the end is re-rendered from its own start, so the
+ * tree stays correct without touching the settled part. */
+
+const VOID_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input",
+  "link", "meta", "param", "source", "track", "wbr",
+]);
+const TAG_RE = /<(\/?)([a-zA-Z][\w:-]*)((?:'[^']*'|"[^"]*"|[^>"'])*)>/g;
+
+/** Nesting left by `html` when it starts at `depth`, and the offset where the
+ *  last still-open top-level element begins (-1 when the fragment closes
+ *  everything it opened). */
+function scanTags(html, depth) {
+  let d = depth;
+  let tail = -1;
+  let tags = 0;
+  TAG_RE.lastIndex = 0;
+  for (let m; (m = TAG_RE.exec(html)); ) {
+    tags++;
+    if (VOID_TAGS.has(m[2].toLowerCase())) continue;
+    if (m[1]) {
+      if (d > 0) d--;
+      continue;
+    }
+    if (/\/\s*$/.test(m[3])) continue; /* self-closing */
+    if (d === 0) tail = m.index;
+    d++;
+  }
+  return { depth: d, tail: d > 0 ? tail : -1, tags };
+}
+
+/** Record where the unfinished element of a freshly rendered block starts. */
+function settleStream(b, node) {
+  const r = scanTags(b.html || "", 0);
+  b.depth = r.depth;
+  b.tailStart = r.tail >= 0 ? r.tail : 0;
+  b.tailNode = r.tail >= 0 ? node.lastChild : null;
+  b.tailElem = r.tail >= 0 ? openTail(node) : null;
+}
+
+/** The deepest element on the last branch: while the tail is open, that is
+ *  the element the next text belongs to. */
+function openTail(node) {
+  let el = node;
+  while (el.lastElementChild) el = el.lastElementChild;
+  return el;
+}
+
+/** Re-render the unfinished tail of `b` inside `node`. */
+function repaintTail(b, node) {
+  for (let n = b.tailNode; n && n.parentNode === node; ) {
+    const next = n.nextSibling;
+    n.remove();
+    n = next;
+  }
+  b.tailNode = null;
+  b.tailElem = null;
+  const tpl = document.createElement("template");
+  tpl.innerHTML = (b.html || "").slice(b.tailStart || 0);
+  /* The nodes are the engine's sanitized HTML: the same innerHTML path
+   * renderBlock() takes, just for one element instead of the whole bubble. */
+  const first = tpl.content.firstChild;
+  node.append(tpl.content);
+  if (b.depth > 0) {
+    b.tailNode = first;
+    b.tailElem = openTail(node);
+  }
+}
+
+function streamHtml(b, node, chunk) {
+  const start = (b.html || "").length;
+  b.html = (b.html || "") + chunk;
+  if (!b.depth) {
+    const r = scanTags(chunk, 0);
+    if (r.depth === 0) {
+      node.insertAdjacentHTML("beforeend", chunk);
+      b.tailNode = null;
+      b.tailElem = null;
+      return;
+    }
+    b.depth = r.depth;
+    b.tailStart = start + r.tail;
+    b.tailNode = null;
+  } else {
+    const r = scanTags(chunk, b.depth);
+    b.depth = r.depth;
+    if (r.tags === 0 && b.tailElem) {
+      /* Pure text inside the element that is still being written: it can be
+       * appended where it belongs, so the element (and any selection the
+       * reader made in it) is not replaced for every token. */
+      b.tailElem.append(document.createTextNode(chunk));
+      return;
+    }
+  }
+  repaintTail(b, node);
+}
+
+/** The node a block is currently painted as, or null when it is not on
+ *  screen (the caller then repaints). */
+function nodeOf(b) {
+  for (const n of dom.thread.children) if (nodeBlock.get(n) === b) return n;
+  return null;
+}
+
 /** Repaint the whole thread (history rebuild, or a state change that
- *  affects every block). Cheap enough for a few hundred blocks. */
-function paint() {
+ *  affects every block). Cheap enough for a few hundred blocks. `stick`
+ *  forces the view to the bottom; without it a reader who scrolled up stays
+ *  where they are, because turn_end, /details and /thinking all come here. */
+function paint(stick) {
   const frag = document.createDocumentFragment();
   for (const b of tr.blocks) {
     try {
       const node = renderBlock(b, opts());
       markBlock(node, b);
+      if (b.kind === "bot" && node.nodeType !== 11) settleStream(b, node);
       frag.append(node);
     } catch (e) {
       console.error("render", b, e);
@@ -178,15 +296,18 @@ function paint() {
   dom.thread.replaceChildren(frag);
   dom.empty.hidden = tr.blocks.length > 0;
   /* The action bar lives inside the last answer, so a full repaint has to
-   * put it back (a streaming chunk's innerHTML= would drop it too). */
+   * put it back (the streaming path drops it too, since it rewrites the
+   * bubble's tail). */
   parkActionsOnLast();
-  scrollToBottom(true);
+  if (stick) scrollToBottom(true);
+  else scrollToBottom();
 }
 
 /** Append one block without touching the rest (the streaming path). */
 function appendBlock(b) {
   const node = renderBlock(b, opts());
   markBlock(node, b);
+  if (b.kind === "bot" && node.nodeType !== 11) settleStream(b, node);
   dom.thread.append(node);
   dom.empty.hidden = true;
   if (state.stickBottom) scrollToBottom();
@@ -414,7 +535,7 @@ async function deleteSession(s) {
     await api.deleteSession(s.id);
     toast("已删除");
     await loadSessions();
-    if (state.snapshot && state.snapshot.session === s.id) await loadHistory();
+    if (state.snapshot && state.snapshot.session === s.id) await resync();
   } catch (e) {
     toast("删除失败：" + e.message);
   }
@@ -439,7 +560,7 @@ async function switchSession(id) {
   try {
     await api.switchSession(id);
     await loadSessions();
-    await loadHistory();
+    await resync();
     closeDrawers();
   } catch (e) {
     toast("切换会话失败：" + e.message);
@@ -450,7 +571,10 @@ async function newSession() {
   try {
     await api.newSession();
     tr.reset();
-    paint();
+    state.viewSession = null;
+    state.busy = false;
+    paint(true);
+    await resync(); /* the new session's id, and any question still open */
     await loadSessions();
     closeDrawers();
     dom.input.focus();
@@ -470,17 +594,81 @@ async function renameSession(s) {
   }
 }
 
-/* ── history ──────────────────────────────────────────────────────── */
+/* ── snapshot ─────────────────────────────────────────────────────────
+ *
+ * The transcript is only ever built from a snapshot plus the events that
+ * follow it. Neither half is enough on its own: the event ring starts where
+ * the page connected (a refresh mid-turn would show the answer from its
+ * middle, with no question above it), and history alone has no streaming
+ * answer and no open permission sheet. So one function takes the snapshot,
+ * renders it — running turn included — and then replays only the events the
+ * snapshot does not already contain, judged by its `seq`.
+ */
 
-async function loadHistory() {
-  try {
-    const r = await api.session(0);
-    tr.fromHistory((r && r.messages) || []);
-    paint();
-    parkActionsOnLast();
-  } catch (e) {
-    toast("读取会话失败：" + e.message);
+const sync = { active: false, again: false, buf: [] };
+
+function applySnapshot(r) {
+  tr.fromHistory((r && r.messages) || []);
+  state.viewSession = (r && r.session) || state.viewSession;
+  const live = (r && r.live) || null;
+  if (live && live.prompt) {
+    /* The engine announces a turn before it appends the user message, so the
+     * snapshot can be busy with the prompt still missing from the history;
+     * when it did make it, the same words are already the last thing the user
+     * said and a second bubble would be a duplicate. */
+    let last = null;
+    for (let i = tr.blocks.length - 1; i >= 0 && !last; i--) {
+      if (tr.blocks[i].kind === "user") last = tr.blocks[i];
+    }
+    if (!last || last.text !== live.prompt) {
+      tr.push({ kind: "user", id: "u" + Date.now(), text: live.prompt });
+    }
   }
+  if (live && live.html) tr.pushBot(live.html, "");
+  state.busy = !!(r && r.busy);
+  setSendMode(state.busy ? "stop" : "send");
+  paint(true);
+  parkActionsOnLast();
+}
+
+/** Take a snapshot of the session and continue from it. */
+async function resync() {
+  if (sync.active) {
+    sync.again = true;
+    return;
+  }
+  sync.active = true;
+  for (;;) {
+    sync.again = false;
+    sync.buf = [];
+    let r = null;
+    try {
+      r = await api.session(0);
+    } catch (e) {
+      toast("读取会话失败：" + e.message);
+      break;
+    }
+    applySnapshot(r);
+    const seq = Number(r && r.seq) || 0;
+    const buf = sync.buf;
+    sync.buf = [];
+    /* Stop buffering before the replay: a handler may ask for another
+     * snapshot, and that one must be able to start right away. */
+    sync.active = false;
+    /* A question that is still open survived the snapshot: reopen it unless
+     * the sheet is already showing that one (a second open would restart the
+     * countdown). */
+    if (r && r.pending && !(state.pending && state.pending.id === r.pending.id))
+      handleEvent(r.pending);
+    for (const ev of buf) {
+      if (typeof ev.seq === "number" && ev.seq <= seq) continue;
+      handleEvent(ev);
+    }
+    if (!sync.again) break;
+    sync.active = true;
+  }
+  sync.active = false;
+  sync.buf = [];
 }
 
 /* ── event stream ─────────────────────────────────────────────────── */
@@ -492,11 +680,22 @@ function setConn(state_) {
 }
 
 function handleEvent(ev) {
+  if (sync.active) {
+    /* Buffered until the snapshot it must be applied on top of has arrived. */
+    sync.buf.push(ev);
+    return;
+  }
   switch (ev.type) {
-    case "state":
+    case "state": {
+      const shown = state.viewSession;
       applyState(ev);
       paintSessions();
+      /* The TUI (or another page) can switch sessions under us. Without this
+       * the shell would follow while the transcript kept the old session, and
+       * the next delta would be appended to it. */
+      if (shown && ev.session && ev.session !== shown) resync();
       break;
+    }
 
     case "status":
       dom.hintStatus.textContent = ev.message || "";
@@ -508,18 +707,21 @@ function handleEvent(ev) {
       tr.push({ kind: "user", id: "u" + Date.now(), text: ev.text || "" });
       state.busy = true;
       setSendMode("stop");
-      paint();
+      state.stickBottom = true; /* the user just sent it */
+      paint(true);
       break;
 
     case "assistant_html": {
       const last = tr.blocks[tr.blocks.length - 1];
       if (last && last.kind === "bot" && last.streaming) {
-        last.html += ev.text || "";
-        const node = dom.thread.lastElementChild;
+        const node = nodeOf(last);
         if (node && node.classList.contains("turn-bot")) {
-          node.innerHTML = last.html;
+          streamHtml(last, node, ev.text || "");
           if (state.stickBottom) scrollToBottom();
-        } else paint();
+        } else {
+          last.html += ev.text || "";
+          paint();
+        }
       } else {
         tr.appendHtml(ev.text || "");
         appendBlock(tr.blocks[tr.blocks.length - 1]);
@@ -571,6 +773,11 @@ function handleEvent(ev) {
 
     case "session":
       loadSessions();
+      break;
+
+    case "resync":
+      /* The stream lost the cursor: only a snapshot can rebuild the thread. */
+      resync();
       break;
 
     case "turn_end": {
@@ -1569,7 +1776,7 @@ async function openWorkspace() {
       toast("已切换到 " + path);
       applyState(await api.state());
       await loadSessions();
-      await loadHistory();
+      await resync();
       refreshFileList();
     } catch (e) {
       toast("切换失败：" + e.message);
@@ -2913,13 +3120,17 @@ dom.lightbox.addEventListener("click", () => {
     else toast("连不上引擎：" + e.message);
   }
   await loadSessions();
-  await loadHistory();
-
+  /* Subscribe before taking the snapshot: the stream starts at the engine's
+   * head, and everything it delivers while the snapshot is in flight is
+   * buffered and applied only if the snapshot does not already have it. The
+   * other order loses whatever happened in between -- half a running answer,
+   * its question, and all of the beginning of the turn. */
   openEventStream({
     onEvent: handleEvent,
     onOpen: () => setConn("open"),
     onClose: () => setConn("retry"),
   });
+  await resync();
 
   /* No setConn("retry") here: openEventStream() has already reported the
    * stream's real state. Overwriting it pinned the dot on "重连中…" forever

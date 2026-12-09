@@ -154,13 +154,19 @@ try:
     code, ex = call(base, "/api/extensions")
     check(code == 200 and ex.get("enabled") is True and ex.get("trusted") is False,
           "extensions: enabled, not trusted (%s)" % code)
-    names = [s["name"] for s in ex.get("skills", [])]
-    check(names == ["demo"] and ex["skills"][0].get("desc") == "演示用的 skill"
-          and ex["skills"][0].get("source") == "workspace", "the workspace skill is listed (%s)" % ex.get("skills"))
+    # Built-in skills (forge, …) are listed too, so the assertions are about
+    # the workspace's own entries rather than about the whole list.
+    ws_skills = [s for s in ex.get("skills", []) if s.get("source") == "workspace"]
+    names = [s["name"] for s in ws_skills]
+    check(names == ["demo"] and ws_skills[0].get("desc") == "演示用的 skill",
+          "the workspace skill is listed (%s)" % ex.get("skills"))
     roles = [r["name"] for r in ex.get("roles", [])]
     check("explore" in roles and all(r.get("source") for r in ex["roles"]), "built-in roles are listed (%s)" % roles)
     check(ex.get("mcp") == [] and ex.get("plugins") == [] and ex.get("runs") == [], "no MCP, plugins or runs")
-    check(ex.get("task_tool") is True and "1 skill" in ex.get("report", ""), "task tool on, report %r" % ex.get("report"))
+    report = ex.get("report", "")
+    check(ex.get("task_tool") is True and report.split()[:1] in (["1"], ["2"])
+          and "skill" in report,
+          "task tool on, report %r" % report)
 
     # 3. /skill
     code, d = turn(base, "/api/skill", {"name": "demo", "task": "做点事"})
@@ -192,8 +198,12 @@ try:
     check(call(base, "/api/extensions/trust", {"on": "yes"})[0] == 400, "trust needs a bool")
     skill(ws, "zeta", "第二个", "ZETA")
     code, d = call(base, "/api/extensions/reload", {})
-    check(code == 200 and "2 skills" in d.get("report", ""), "reload sees the new skill (%s)" % d)
-    check([s["name"] for s in call(base, "/api/extensions")[1]["skills"]] == ["demo", "zeta"], "both listed")
+    report = d.get("report", "")
+    check(code == 200 and report.split()[:1] in (["2"], ["3"]) and "skill" in report,
+          "reload sees the new skill (%s)" % d)
+    listed = call(base, "/api/extensions")[1]["skills"]
+    check([s["name"] for s in listed if s.get("source") == "workspace"] == ["demo", "zeta"],
+          "both listed")
 
     # 5b. worker routing and budgets (.agent/workers.json)
     code, w = call(base, "/api/workers/config")
@@ -252,8 +262,12 @@ try:
     skill(ws2, "other", "另一个工作区的", "OTHER")
     code, _ = call(base, "/api/workspace", {"path": ws2})
     ex = call(base, "/api/extensions")[1]
-    check(code == 200 and [s["name"] for s in ex.get("skills", [])] == ["other"]
-          and ex.get("report") == "1 skill", "a workspace switch reloads the extensions (%s)" % ex.get("report"))
+    # built-in skills are listed alongside the workspace's own
+    own = [s["name"] for s in ex.get("skills", []) if s.get("source") == "workspace"]
+    report = ex.get("report", "")
+    check(code == 200 and own == ["other"] and report.split()[:1] in (["1"], ["2"])
+          and "skill" in report,
+          "a workspace switch reloads the extensions (%s)" % report)
     code, d = turn(base, "/api/skill", {"name": "other"})
     check(code == 202 and "OTHER" in SEEN[-1], "and its skill runs")
     shutil.rmtree(ws2, ignore_errors=True)

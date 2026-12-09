@@ -137,6 +137,16 @@ try:
     # a page opened now must still see the open question
     b = Sse(base)
     check(bool(wait(lambda: b.events("ask_user"), 5)), "a late page gets the open question")
+    # ... and a page that rebuilds its transcript from the snapshot gets it
+    # there too, without depending on the event replay above
+    snap = json.loads(urllib.request.urlopen(base + "/api/session", timeout=5).read())
+    pend = snap.get("pending") or {}
+    check(bool(ask) and pend.get("id") == ask[0]["id"] and pend.get("type") == "ask_user",
+          "the snapshot carries the open question (%s)" % pend.get("type"))
+    check(snap.get("busy") is True and isinstance(snap.get("seq"), int) and snap["seq"] > 0
+          and bool(snap.get("session")),
+          "the snapshot has session/seq/busy (%s/%s/%s)" % (snap.get("session"),
+                                                           snap.get("seq"), snap.get("busy")))
     # reconnect with Last-Event-ID: nothing before that id is resent
     last = a.ids()[-1]
     c = Sse(base, last_id=last - 1)

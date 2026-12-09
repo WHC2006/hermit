@@ -46,6 +46,11 @@
 
 #define WUI_RING 2000
 #define WUI_TOOL_OUT 32768
+/* Sent to a client whose cursor fell out of the ring. The transcript can only
+ * be rebuilt from a snapshot, so the client re-fetches /api/session and drops
+ * the events it has seen up to the snapshot's seq. */
+#define WUI_RESYNC_FRAME \
+  "event: resync\ndata: {\"type\":\"resync\",\"reason\":\"lag\"}\n\n"
 #define WUI_ASK_MAX 1024
 
 typedef struct {
@@ -65,6 +70,7 @@ typedef struct wui_sse {
   struct cst_webui_ctx *w;
   cst_http_conn_t *c;
   uint64_t cursor;
+  int resync; /* the gap could not be replayed: start from a snapshot */
   pthread_mutex_t mu;
   pthread_cond_t cv;
   int closed;
@@ -109,6 +115,14 @@ typedef struct cst_webui_ctx {
   int perm_active, perm_answer;
   uint64_t ask_id;
   int ask_active, ask_rc; /* ask_rc: 0 pending, 1 answered, -1 dismissed */
+  /* Snapshot for a client that arrives mid-turn or mid-question. The session
+   * only gets a message when its step ends, so the answer still streaming
+   * lives here; the open question likewise, because a fresh client starts at
+   * the head of the ring and would never see that event. */
+  cst_buf_t live_html;
+  int live_msgs; /* session length the live tail started at */
+  char *turn_prompt; /* this turn's user text, already on screen */
+  char *pending_json;
   uint64_t pending_seq; /* event of the open permission/ask_user, 0 = none */
   char ask_ans[WUI_ASK_MAX];
 
@@ -159,9 +173,43 @@ static uint64_t wui_emit(wui_t *w, const char *type, cJSON *data) {
   return seq;
 }
 
-static void wui_set_pending(wui_t *w, uint64_t seq) {
+/* An open question is remembered twice: as its own event payload (a client
+ * that only reads the stream is pointed back at it, see h_events) and as the
+ * snapshot's `pending`, so a page that loads mid-question can answer it
+ * without depending on a replay. */
+static uint64_t wui_emit_pending(wui_t *w, const char *type, cJSON *o) {
+  /* The snapshot copy gets the same `type`/`seq` the event carries, so a page
+   * can feed it to the same handler as a streamed question. */
+  cJSON *copy = o ? cJSON_Duplicate(o, 1) : NULL;
+  uint64_t seq = wui_emit(w, type, o);
+  if (copy) {
+    cJSON_AddStringToObject(copy, "type", type);
+    cJSON_AddNumberToObject(copy, "seq", (double)seq);
+  }
+  char *js = copy ? cJSON_PrintUnformatted(copy) : NULL;
+  cJSON_Delete(copy);
   pthread_mutex_lock(&w->mu);
+  free(w->pending_json);
+  w->pending_json = js;
   w->pending_seq = seq;
+  pthread_mutex_unlock(&w->mu);
+  return seq;
+}
+
+static void wui_clear_pending_locked(wui_t *w) {
+  free(w->pending_json);
+  w->pending_json = NULL;
+  w->pending_seq = 0;
+}
+
+/* Prose that is still streaming, for the snapshot. `live_html` holds the
+ * assistant's HTML, `live_msgs` the session length it started at: a step that
+ * ended committed its message, and the same text would then appear twice
+ * (once from the history, once from this tail). */
+static void wui_live_reset(wui_t *w) {
+  pthread_mutex_lock(&w->mu);
+  w->live_html.len = 0;
+  w->live_msgs = cst_session_count(cst_agent_session(w->agent));
   pthread_mutex_unlock(&w->mu);
 }
 
@@ -285,7 +333,8 @@ static cJSON *wui_state_new(wui_t *w) {
     static const char *const caps[] = {
         "assistant_delta", "think_delta", "assistant_html", "status", "tool",
         "tool_result",     "todo",        "permission",     "ask_user",
-        "state",           "turn_begin",  "turn_end",       "error"};
+        "state",           "turn_begin",  "turn_end",       "error",
+        "session",         "resync"};
     cJSON *cap = cJSON_AddArrayToObject(o, "capabilities");
     for (size_t i = 0; cap && i < sizeof(caps) / sizeof(caps[0]); i++)
       cJSON_AddItemToArray(cap, cJSON_CreateString(caps[i]));
@@ -572,9 +621,28 @@ static char *wui_session_json(wui_t *w, int from) {
   cst_session_t *s = cst_agent_session(w->agent);
   if (!s)
     return NULL;
+  /* A snapshot and the events after it have to meet exactly once: the seq is
+   * read before the messages, so a client that resumes at seq+1 can only miss
+   * state that this snapshot does not have yet (it then applies that event
+   * twice at worst, never zero times). `live` is the answer still streaming
+   * (the session only gets it when its step ends) and `pending` is the
+   * permission/ask_user a freshly opened page must still be able to answer. */
+  pthread_mutex_lock(&w->mu);
+  uint64_t seq = w->seq;
+  int busy = w->busy;
+  int live_msgs = w->live_msgs;
+  char *prompt = w->turn_prompt ? strdup(w->turn_prompt) : NULL;
+  char *live = w->live_html.len ? strdup(w->live_html.buf) : NULL;
+  char *pending_json = w->pending_json ? strdup(w->pending_json) : NULL;
+  pthread_mutex_unlock(&w->mu);
+
   cJSON *root = cJSON_CreateObject();
-  if (!root)
+  if (!root) {
+    free(prompt);
+    free(live);
+    free(pending_json);
     return NULL;
+  }
   cJSON *arr = cJSON_AddArrayToObject(root, "messages");
   cst_session_lock(s);
   int n = cst_session_count(s);
@@ -589,6 +657,32 @@ static char *wui_session_json(wui_t *w, int from) {
       cJSON_Delete(j);
   }
   cst_session_unlock(s);
+
+  char sid[128] = "";
+  cst_agent_session_id(w->agent, sid, sizeof(sid));
+  cJSON_AddStringToObject(root, "session", sid);
+  cJSON_AddNumberToObject(root, "seq", (double)seq);
+  cJSON_AddBoolToObject(root, "busy", busy);
+  /* The step's message was committed after all: the history has it. */
+  if (live && n != live_msgs)
+    live[0] = 0;
+  if (busy && (live || prompt)) {
+    cJSON *lv = cJSON_AddObjectToObject(root, "live");
+    if (lv) {
+      if (live && live[0])
+        cJSON_AddStringToObject(lv, "html", live);
+      if (prompt)
+        cJSON_AddStringToObject(lv, "prompt", prompt);
+    }
+  }
+  free(prompt);
+  free(live);
+  if (pending_json) {
+    cJSON *pj = cJSON_Parse(pending_json);
+    if (pj)
+      cJSON_AddItemToObject(root, "pending", pj);
+    free(pending_json);
+  }
   char *out = cJSON_PrintUnformatted(root);
   cJSON_Delete(root);
   return out;
@@ -598,8 +692,21 @@ static char *wui_session_json(wui_t *w, int from) {
 
 static int wui_md_emit(const char *html, size_t len, void *ud) {
   wui_t *w = ud;
-  if (len)
+  if (len) {
+    /* Kept for the snapshot: a page that loads in the middle of this answer
+     * rebuilds the bubble from here instead of starting mid-paragraph. Only
+     * the current step's prose, though -- once the session grew, the text is
+     * committed and a tail on top of it would repeat it. */
+    int n = cst_session_count(cst_agent_session(w->agent));
+    pthread_mutex_lock(&w->mu);
+    if (n != w->live_msgs) {
+      w->live_html.len = 0;
+      w->live_msgs = n;
+    }
+    cst_buf_append(&w->live_html, html, len);
+    pthread_mutex_unlock(&w->mu);
     wui_emit_text(w, "assistant_html", html, len);
+  }
   return 0;
 }
 
@@ -608,11 +715,22 @@ static void on_status(const char *msg, void *ud) {
 }
 
 static void on_turn_begin(const char *user_text, void *ud) {
+  wui_t *w = ud;
   cJSON *o = cJSON_CreateObject();
   if (!o)
     return;
+  /* The engine announces the turn before it appends the message, so the
+   * snapshot carries the prompt: a page that opens in between would otherwise
+   * show an answer without its question. */
+  char *p = strdup(user_text ? user_text : "");
+  pthread_mutex_lock(&w->mu);
+  free(w->turn_prompt);
+  w->turn_prompt = p;
+  w->live_html.len = 0;
+  w->live_msgs = cst_session_count(cst_agent_session(w->agent));
+  pthread_mutex_unlock(&w->mu);
   cJSON_AddStringToObject(o, "text", user_text ? user_text : "");
-  wui_emit((wui_t *)ud, "turn_begin", o);
+  wui_emit(w, "turn_begin", o);
 }
 
 static void on_turn_end_hook(int rc, const char *err, void *ud) {
@@ -627,6 +745,11 @@ static void on_turn_end_hook(int rc, const char *err, void *ud) {
     cst_web_md_finish(md);
     cst_web_md_free(md);
   }
+  wui_live_reset(w);
+  pthread_mutex_lock(&w->mu);
+  free(w->turn_prompt);
+  w->turn_prompt = NULL;
+  pthread_mutex_unlock(&w->mu);
   cJSON *o = cJSON_CreateObject();
   if (o) {
     cJSON_AddNumberToObject(o, "rc", rc);
@@ -737,7 +860,7 @@ static int wui_wait_permission(wui_t *w, const char *tool, const char *detail,
                                                    strlen(CST_PERM_SANDBOX)) ==
                                                0);
     cJSON_AddNumberToObject(o, "timeout", timeout);
-    wui_set_pending(w, wui_emit(w, "permission", o));
+    wui_emit_pending(w, "permission", o);
   }
   int answer = CST_PERM_DENY;
   struct timespec deadline;
@@ -759,7 +882,7 @@ static int wui_wait_permission(wui_t *w, const char *tool, const char *detail,
     }
   }
   w->perm_active = 0;
-  w->pending_seq = 0;
+  wui_clear_pending_locked(w);
   pthread_mutex_unlock(&w->mu);
   cJSON *e = cJSON_CreateObject();
   if (e) {
@@ -805,7 +928,7 @@ static int on_ask_user(const char *question, const char *options, char *ans,
       }
       p = nl ? nl + 1 : NULL;
     }
-    wui_set_pending(w, wui_emit(w, "ask_user", o));
+    wui_emit_pending(w, "ask_user", o);
   }
   int timeout = has_client ? 600 : 3;
   int rc = -1;
@@ -829,7 +952,7 @@ static int on_ask_user(const char *question, const char *options, char *ans,
     }
   }
   w->ask_active = 0;
-  w->pending_seq = 0;
+  wui_clear_pending_locked(w);
   pthread_mutex_unlock(&w->mu);
   return rc;
 }
@@ -1001,15 +1124,20 @@ static int h_events(cst_http_conn_t *c, void *ud) {
   pthread_cond_init(&s.cv, NULL);
   pthread_mutex_lock(&w->mu);
   /* 0 = a fresh client wants new events only; past the head = ids from an
-   * earlier server process */
+   * earlier server process. A page re-reads the transcript from a snapshot
+   * (see /api/session), so nothing else has to be replayed. */
   if (s.cursor == 0 || s.cursor > w->seq) {
     s.cursor = w->seq;
-    /* a page opened while a question waits must still get to answer it */
+    /* ... except a question that is still waiting for an answer: a client
+     * that only reads the stream would otherwise never see it. */
     if (w->pending_seq && w->pending_seq <= w->seq)
       s.cursor = w->pending_seq - 1;
+  } else if (s.cursor < wui_first_seq(w) - 1) {
+    /* Too far behind to be caught up frame by frame: the client is told to
+     * take a fresh snapshot instead of silently losing the gap. */
+    s.cursor = wui_first_seq(w) - 1;
+    s.resync = 1;
   }
-  if (s.cursor < wui_first_seq(w) - 1)
-    s.cursor = wui_first_seq(w) - 1; /* too far behind: resume at the head */
   s.next = w->subs;
   w->subs = &s;
   pthread_mutex_unlock(&w->mu);
@@ -1018,6 +1146,8 @@ static int h_events(cst_http_conn_t *c, void *ud) {
     goto done;
   }
   cst_http_stream_write(c, ": cst-agent webui\n\n", 19);
+  if (s.resync)
+    cst_http_stream_write(c, WUI_RESYNC_FRAME, strlen(WUI_RESYNC_FRAME));
   for (;;) {
     if ((w->srv && cst_http_stopping(w->srv)) || w->stopping || s.closed)
       break;
@@ -3073,6 +3203,9 @@ static void wui_free(wui_t *w) {
     return;
   for (int i = 0; i < WUI_RING; i++)
     free(w->ring[i].frame);
+  cst_buf_free(&w->live_html);
+  free(w->turn_prompt);
+  free(w->pending_json);
   if (w->md)
     cst_web_md_free(w->md);
   pthread_mutex_destroy(&w->upd_mu);
@@ -3261,14 +3394,20 @@ size_t cst_webui_poll(cst_webui_ctx_t *w_, unsigned long long *cursor,
   pthread_mutex_lock(&w->mu);
   uint64_t last = w->seq;
   uint64_t first = wui_first_seq(w);
-  /* An embedded host has no reconnect to preserve: 0 means "everything you
-   * have", a cursor past the head means "start at the head". */
+  /* An embedded host restarts its page from a snapshot too, so 0 means "new
+   * events only" (same rule as a fresh SSE client) and a cursor past the head
+   * means "start at the head". */
+  int resync = 0;
   if (*cursor == 0)
-    *cursor = first - 1;
+    *cursor = last;
   else if (*cursor > last)
     *cursor = last;
-  if (*cursor < first - 1)
+  else if (*cursor < first - 1) {
     *cursor = first - 1;
+    resync = 1;
+  }
+  if (resync)
+    cst_buf_puts(&b, WUI_RESYNC_FRAME);
   for (uint64_t q = *cursor + 1; q <= last; q++) {
     if (q < first)
       continue;

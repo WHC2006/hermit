@@ -3,7 +3,7 @@
 
 #define CST_VERSION_MAJOR 1
 #define CST_VERSION_MINOR 2
-#define CST_VERSION_PATCH 16
+#define CST_VERSION_PATCH 17
 
 #define CST_VERSION_STR_(x) #x
 #define CST_VERSION_STR(x) CST_VERSION_STR_(x)

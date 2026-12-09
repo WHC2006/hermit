@@ -152,10 +152,18 @@ int main(void) {
 
   unsigned long long cursor = 0;
   char ev[65536];
+  /* A fresh host is not handed the backlog: like the browser page it takes
+   * /api/state and /api/session for its snapshot and follows from there. */
+  EXPECT(cst_webui_poll(w, &cursor, ev, sizeof(ev)) == 0,
+         "a fresh poll has no backlog");
+  EXPECT(cursor > 0, "and moves the cursor to the head");
+  EXPECT(call(w, "POST", "/api/config", "{\"approval\":\"auto\"}", &r) == 0,
+         "POST /api/config");
+  EXPECT(r.status == 200, "the change is accepted");
+  cst_webui_response_free(&r);
   size_t n = cst_webui_poll(w, &cursor, ev, sizeof(ev));
-  EXPECT(n > 0, "opening the session queued a state event");
-  EXPECT(strstr(ev, "event: state") != NULL, "the first event is a state");
-  EXPECT(cursor > 0, "the cursor advanced");
+  EXPECT(n > 0 && strstr(ev, "event: state") != NULL,
+         "a state change reaches the host");
   /* nothing new right away */
   unsigned long long c2 = cursor;
   EXPECT(cst_webui_poll(w, &c2, ev, sizeof(ev)) == 0, "and then it is idle");
