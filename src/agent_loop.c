@@ -2738,8 +2738,25 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *text,
     char ignored[256];
     char *state = cst_runtime_json(a->cfg.runtime); cJSON *j = state ? cJSON_Parse(state) : NULL;
     const cJSON *status = cJSON_GetObjectItemCaseSensitive(j, "status");
-    if (!cJSON_IsString(status) || !strcmp(status->valuestring, "running") || !strcmp(status->valuestring, "idle"))
-      cst_runtime_finish(a->cfg.runtime, rc ? "partial" : "completed", rc && err ? err : "", 0, ignored, sizeof(ignored));
+    if (!cJSON_IsString(status) || !strcmp(status->valuestring, "running") || !strcmp(status->valuestring, "idle")) {
+      if (cst_runtime_finish(a->cfg.runtime, rc ? "partial" : "completed", rc && err ? err : "", 0, ignored, sizeof(ignored))) {
+        /* The turn is over but its completion claim was refused -- most often
+         * because a background job it started is still running. Leaving the
+         * runtime at "running" made the task look active forever (and every
+         * later turn inherited a stale task). Report partial with the reason
+         * instead: the jobs keep running and stay readable through task_state. */
+        int pending = cst_runtime_jobs_pending(a->cfg.runtime);
+        char why[256];
+        if (pending)
+          snprintf(why, sizeof(why),
+                   "turn ended with %d background job(s) still running", pending);
+        else
+          snprintf(why, sizeof(why), "%s", ignored);
+        char note[256];
+        cst_runtime_finish(a->cfg.runtime, "partial",
+                           rc && err && err[0] ? err : why, 0, note, sizeof(note));
+      }
+    }
     cJSON_Delete(j); free(state);
   }
   if (rc != 0 && hooks && hooks->on_error && err && err[0]) {
