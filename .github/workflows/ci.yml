@@ -1,0 +1,98 @@
+name: ci
+
+# Build and test every push and pull request. The release pipeline lives in
+# release.yml and only runs for v* tags.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3 \
+            libcurl4-openssl-dev libncurses-dev ncurses-term
+
+      - name: Cache object files
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: ccache-${{ runner.os }}-
+
+      - name: Build (gcc)
+        run: |
+          make -j"$(nproc)" hermit
+          ./hermit --version
+
+      - name: Unit tests
+        run: make check
+
+      - name: Smoke test
+        run: |
+          ./hermit --help
+          ./hermit --workspace "$PWD" --list-sessions
+          ./hermit --demo-ctl --workspace .
+
+      - name: WebUI end-to-end (recorded stream, no API key)
+        run: sh scripts/e2e_webui.sh
+
+  cmake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libcurl4-openssl-dev libncurses-dev ncurses-term
+
+      - name: Configure and build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  tcc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config python3 curl ca-certificates \
+            libcurl4-openssl-dev libncurses-dev
+
+      - name: Build TinyCC
+        run: bash scripts/ci_tcc.sh
+
+      - name: Build and test with TinyCC
+        run: |
+          make CC=tcc AR=ar CFLAGS="-std=c11 -Wall -O2 -g" -j"$(nproc)" hermit
+          make CC=tcc AR=ar CFLAGS="-std=c11 -Wall -O2 -g" check
+          ./hermit --version

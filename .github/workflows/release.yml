@@ -1,0 +1,308 @@
+name: release
+
+# Seven artifacts per release, each with a .sha256 sidecar:
+#   hermit-<ver>-linux-{x86_64,x86,aarch64}.tar.gz   static musl
+#   hermit-<ver>-windows-x86_64{,-setup.exe}         mingw UCRT + NSIS
+#   Hermit-<ver>-x86_64.AppImage                     static binary + WebKitGTK window
+#   hermit-<ver>-arm64-v8a.apk                       JNI engine + assets
+#
+# Pushing a v* tag builds all of them and attaches the set to the GitHub
+# release of the same name. workflow_dispatch builds without publishing.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, x86, aarch64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3 perl \
+            curl ca-certificates xz-utils bzip2 file ncurses-bin ncurses-term
+          if [ "${{ matrix.arch }}" = aarch64 ]; then
+            sudo apt-get install -y --no-install-recommends qemu-user-static
+          fi
+
+      - name: Cache musl toolchain and third-party prefix
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/toolchains
+            third_party/prefix-linux-${{ matrix.arch }}
+            third_party/src
+          key: linux-${{ matrix.arch }}-tp-v1-${{ hashFiles('scripts/build_third_party_linux.sh', 'scripts/ci_linux_toolchain.sh') }}
+          restore-keys: linux-${{ matrix.arch }}-tp-v1-
+
+      - name: Build static package
+        env:
+          CST_LINUX_CHECK: ${{ matrix.arch == 'aarch64' && '0' || '1' }}
+        run: bash scripts/package_linux.sh ${{ matrix.arch }}
+
+      - name: Smoke test
+        run: |
+          d=$(ls -d dist/hermit-*-linux-${{ matrix.arch }})
+          file "$d/hermit"
+          run=""
+          [ "${{ matrix.arch }}" = aarch64 ] && run=qemu-aarch64-static
+          $run "$d/hermit" --version
+          $run "$d/hermit" --help >/dev/null
+          $run "$d/hermit" --workspace "$PWD" --list-sessions
+          cat dist/hermit-*-linux-${{ matrix.arch }}.tar.gz.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/hermit-*-linux-${{ matrix.arch }}.tar.gz*
+          if-no-files-found: error
+
+  windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container: debian:trixie
+    steps:
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential cmake ninja-build make \
+            pkg-config python3 perl zip unzip xz-utils patch file \
+            gcc-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64 nsis
+
+      - uses: actions/checkout@v4
+
+      - name: Cache mingw third-party
+        uses: actions/cache@v4
+        with:
+          path: |
+            third_party/prefix-mingw-x86_64
+            third_party/src
+            third_party/busybox
+          key: win-tp-v1-${{ hashFiles('scripts/build_third_party_mingw.sh', 'scripts/bootstrap_windows.sh') }}
+          restore-keys: win-tp-v1-
+
+      - name: Cross-build zip and installer
+        env:
+          CST_WIN_CFLAGS: -Wall -Wextra -Werror
+        run: bash scripts/ci_windows_cross.sh
+
+      - name: Verify
+        run: |
+          ls -lah dist/windows-x86_64/
+          file dist/windows-x86_64/hermit.exe dist/hermit-*-windows-x86_64-setup.exe
+          cat dist/hermit-*-windows-x86_64.zip.sha256
+          cat dist/hermit-*-windows-x86_64-setup.exe.sha256
+          unzip -l dist/hermit-*-windows-x86_64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/hermit-*-windows-x86_64.zip*
+            dist/hermit-*-windows-x86_64-setup.exe*
+          if-no-files-found: error
+
+  appimage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host tools and WebKitGTK headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3 perl \
+            curl ca-certificates xz-utils bzip2 file ncurses-bin ncurses-term \
+            libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Cache musl toolchain and third-party prefix
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/toolchains
+            third_party/prefix-linux-x86_64
+            third_party/src
+          key: linux-x86_64-tp-v1-${{ hashFiles('scripts/build_third_party_linux.sh', 'scripts/ci_linux_toolchain.sh') }}
+          restore-keys: linux-x86_64-tp-v1-
+
+      - name: Static fallback binary
+        run: bash scripts/package_linux.sh x86_64
+
+      - name: Window binary (WebKitGTK)
+        run: |
+          cmake -B build-linux-gui -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            2>&1 | tee /tmp/configure.log
+          grep -q "native window enabled" /tmp/configure.log || {
+            echo "the probe did not find WebKitGTK; refusing to ship a windowless AppImage" >&2
+            exit 1
+          }
+          cmake --build build-linux-gui -j"$(nproc)" --target cst-agent
+
+      - name: appimagetool and runtime
+        run: |
+          mkdir -p "$HOME/appimage"
+          cd "$HOME/appimage"
+          curl -fsSL -o appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool.AppImage
+          ./appimagetool.AppImage --appimage-extract >/dev/null
+          curl -fsSL -o runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          ls -l squashfs-root/AppRun runtime-x86_64
+
+      - name: Build AppImage
+        run: |
+          HERMIT_BIN="$(ls -d dist/hermit-*-linux-x86_64)/hermit" \
+          HERMIT_APP_BIN="$PWD/build-linux-gui/hermit" \
+          APPIMAGETOOL="$HOME/appimage/squashfs-root/AppRun" \
+          APPIMAGE_RUNTIME="$HOME/appimage/runtime-x86_64" \
+            bash scripts/build_appimage.sh
+
+      - name: Verify AppImage
+        run: |
+          img=$(ls dist/Hermit-*.AppImage)
+          chmod +x "$img"
+          "./$img" --appimage-extract >/dev/null
+          test -x squashfs-root/usr/bin/hermit
+          test -x squashfs-root/usr/bin/hermit-app
+          test -f squashfs-root/usr/share/doc/hermit/LICENSE
+          squashfs-root/usr/bin/hermit --version
+          sq=$(cat "$img.sha256")
+          echo "$sq"
+          ( cd dist && sha256sum -c "$(basename "$img").sha256" )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: dist/Hermit-*.AppImage*
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ABI: arm64-v8a
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Android SDK and NDK
+        run: |
+          if [ ! -d "$ANDROID_HOME" ]; then
+            echo "no Android SDK at $ANDROID_HOME" >&2
+            exit 1
+          fi
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/cmdline-tools/bin:$ANDROID_HOME/platform-tools:$PATH"
+          command -v sdkmanager >/dev/null || {
+            echo "sdkmanager not found under $ANDROID_HOME" >&2
+            ls "$ANDROID_HOME" >&2
+            exit 1
+          }
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sudo=""
+          [ -w "$ANDROID_HOME" ] || sudo="sudo"
+          $sudo sdkmanager --install "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          ndk=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)
+          if [ -z "$ndk" ]; then
+            $sudo sdkmanager --install "ndk;27.2.12479018" >/dev/null
+            ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
+          fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "ndk: $ndk"
+
+      - name: Java
+        run: |
+          java -version
+          javac -version
+
+      - name: Cache Android third-party prefix
+        uses: actions/cache@v4
+        with:
+          path: |
+            third_party/prefix-android-${{ env.ABI }}
+            third_party/src
+          key: android-${{ env.ABI }}-tp-v1-${{ hashFiles('scripts/build_third_party_android.sh') }}
+          restore-keys: android-${{ env.ABI }}-tp-v1-
+
+      - name: Build static dependencies
+        run: bash scripts/build_third_party_android.sh "$ABI" all
+
+      - name: Build engine for the device
+        run: bash scripts/build_android.sh "$ABI"
+
+      - name: Build, sign and verify the APK
+        run: |
+          bash scripts/build_apk.sh --abi "$ABI"
+          apk=$(ls dist/hermit-*-"$ABI".apk)
+          build_tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$build_tools/apksigner" verify --print-certs "$apk" | head -5
+          "$build_tools/aapt2" dump badging "$apk" | head -2
+          ( cd dist && sha256sum "$(basename "$apk")" > "$(basename "$apk").sha256" )
+          cat "$apk.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: |
+            dist/hermit-*-${{ env.ABI }}.apk
+            dist/hermit-*-${{ env.ABI }}.apk.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, windows, appimage, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Check the set is complete
+        run: |
+          ls -lah dist
+          for f in dist/*.tar.gz dist/*.zip dist/*-setup.exe dist/*.AppImage dist/*.apk; do
+            test -f "$f.sha256" || { echo "missing sidecar for $f" >&2; exit 1; }
+            ( cd dist && sha256sum -c "$(basename "$f").sha256" )
+          done
+          echo "files: $(ls dist | wc -l)"
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          notes="Hermit $TAG. Static Linux tarballs (x86_64, x86, aarch64),
+          Windows zip and NSIS installer, an AppImage that opens a WebKitGTK
+          window, and the arm64-v8a APK. Every artifact has a .sha256 sidecar."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "Hermit ${TAG#v}" \
+              --notes "$notes" \
+              --verify-tag
+          fi
+          gh release view "$TAG" --json assets --jq '.assets[].name' | sort
