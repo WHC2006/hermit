@@ -348,6 +348,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Job-level so the step's `if:` can see it: a step's own `env:` is not part
+    # of the `env` context its condition is evaluated against.
+    env:
+      GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
@@ -395,7 +399,6 @@ jobs:
       - name: Mirror to Gitea
         if: ${{ env.GITEA_TOKEN != '' }}
         env:
-          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
           CST_GITEA: https://git.whcself.xyz
           CST_REPO: WHC/Hermit
         run: |

@@ -103,3 +103,51 @@ jobs:
           make CC=tcc AR=ar CFLAGS="-std=c11 -Wall -O2 -g" -j"$(nproc)" hermit
           make CC=tcc AR=ar CFLAGS="-std=c11 -Wall -O2 -g" check
           ./hermit --version
+
+  # The release workflow mirrors a published tag to the Gitea remote, and that
+  # step only runs when the repository has a GITEA_TOKEN secret. This job says
+  # whether the secret is there and whether it can actually write; it uploads
+  # nothing and stays green (just skipping) when the secret is absent, so forks
+  # and mirrors are unaffected.
+  gitea-secret:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+      CST_GITEA: https://git.whcself.xyz
+      CST_REPO: WHC/Hermit
+    steps:
+      - name: The secret exists
+        run: |
+          if [ -z "$GITEA_TOKEN" ]; then
+            echo "no GITEA_TOKEN secret: the release mirror will be skipped"
+            exit 0
+          fi
+          echo "GITEA_TOKEN is set (${#GITEA_TOKEN} characters)"
+
+      - name: It authenticates against the mirror
+        if: env.GITEA_TOKEN != ''
+        run: |
+          code=$(printf 'Authorization: token %s\n' "$GITEA_TOKEN" |
+            curl -sS -o /tmp/user.json -w '%{http_code}' -H @- \
+              "$CST_GITEA/api/v1/user")
+          [ "$code" = 200 ] || {
+            echo "::error::$CST_GITEA/api/v1/user returned HTTP $code"
+            head -c 400 /tmp/user.json
+            exit 1
+          }
+          python3 -c 'import json; d=json.load(open("/tmp/user.json")); print("token belongs to", d.get("login"))'
+
+      - name: It may write the repository
+        if: env.GITEA_TOKEN != ''
+        run: |
+          printf 'Authorization: token %s\n' "$GITEA_TOKEN" |
+            curl -sS -H @- "$CST_GITEA/api/v1/repos/$CST_REPO" -o /tmp/repo.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open("/tmp/repo.json"))
+          perms = d.get("permissions") or {}
+          print("repo", d.get("full_name"), "permissions", perms)
+          if not perms.get("push"):
+              raise SystemExit("::error::the GITEA_TOKEN cannot push to this repository")
+          PY
