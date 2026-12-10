@@ -30,7 +30,10 @@
 
 #include <ctype.h>
 #include <stdio.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <io.h> /* _close: mcp.c does the same for its stderr log */
+#define close _close
+#else
 #include <unistd.h>
 #endif
 #include <stdlib.h>
@@ -121,13 +124,15 @@ static int on_path(const char *cmd) {
   const char *env = getenv("PATH");
   if (!env || !env[0])
     return 0;
-  char dir[OS_PATH_MAX], full[OS_PATH_MAX];
+  char dir[OS_PATH_MAX], full[OS_PATH_MAX + 16];
   size_t dl = 0;
   for (const char *p = env;; p++) {
     if (*p == ':' || *p == 0) {
       if (dl > 0) {
         dir[dl] = 0;
 #ifdef _WIN32
+        /* Room for ".exe" past the longest directory: the truncation warning
+         * this used to raise was the difference between building and not. */
         snprintf(full, sizeof(full), "%s\\%s.exe", dir, cmd);
         if (os_stat(full, &(os_stat_t){0}) == 0)
           return 1;
