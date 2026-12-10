@@ -128,6 +128,14 @@ for f in "${files[@]}"; do
     api DELETE "/releases/$id/assets/$aid" >/dev/null
   done
   echo "==> upload $name"
-  api POST "/releases/$id/assets?name=$name" -F "attachment=@$f" >/dev/null
+  # A runner uploading to a distant mirror spends most of its time waiting
+  # (~90 s per file, the 100-byte .sha256 included), so a single stuck request
+  # must fail and be retried rather than sit until the job timeout. The
+  # elapsed time is printed because "upload x" with no follow-up line is how
+  # this looked when the job was cancelled mid-way.
+  t0=$(date +%s)
+  api POST "/releases/$id/assets?name=$name" -F "attachment=@$f" \
+    --max-time 300 --retry 2 --retry-delay 5 >/dev/null
+  echo "    $name: $(( $(date +%s) - t0 ))s"
 done
 echo "$SERVER/$REPO/releases/tag/$tag"

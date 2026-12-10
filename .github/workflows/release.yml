@@ -347,7 +347,10 @@ jobs:
     needs: [linux, windows, appimage, android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The Gitea mirror moves 14 assets to a distant host and that leg alone
+    # took 20 minutes on the v1.2.25 run -- the old 20-minute limit cancelled
+    # the job with the APK still queued.
+    timeout-minutes: 45
     # Job-level so the step's `if:` can see it: a step's own `env:` is not part
     # of the `env` context its condition is evaluated against.
     env:
