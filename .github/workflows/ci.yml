@@ -64,13 +64,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config \
+            build-essential cmake ninja-build pkg-config python3 perl \
             libcurl4-openssl-dev libncurses-dev ncurses-term
 
       - name: Configure and build
+        # The build log is echoed into ::error:: annotations so a failure is
+        # readable without repository admin rights (the log download endpoint
+        # needs them).
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build -j"$(nproc)"
+          set -o pipefail
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release 2>&1 | tee /tmp/cfg.log
+          if ! cmake --build build -j"$(nproc)" 2>&1 | tee /tmp/build.log; then
+            grep -h -m5 -E "error:|FAILED:|undefined reference" /tmp/cfg.log /tmp/build.log |
+              sed 's/^/::error::/' || true
+            echo "--- last 60 lines"
+            tail -60 /tmp/build.log
+            exit 1
+          fi
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
