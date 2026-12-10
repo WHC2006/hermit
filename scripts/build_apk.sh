@@ -107,7 +107,7 @@ echo "==> forge shell template"
 SHELL_APK="$ROOT/dist/forge-shell-$ABI.apk"
 if [[ ! -f "$SHELL_APK" ]]; then
   echo "    building $SHELL_APK"
-  sh "$ROOT/scripts/build_shell.sh" "$ABI" >/dev/null
+  bash "$ROOT/scripts/build_shell.sh" "$ABI" >/dev/null
 fi
 mkdir -p "$WORK/assets/forge"
 cp "$SHELL_APK" "$WORK/assets/forge/forge-shell.apk"
