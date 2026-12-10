@@ -1211,7 +1211,7 @@ async function openSettings() {
   steps.type = "number";
   steps.min = "1";
   steps.max = "1000";
-  steps.value = String(s.max_steps || 30);
+  steps.value = String(s.max_steps || 100);
   steps.addEventListener("change", () => apply({ max_steps: Number(steps.value) }, "步数上限：" + steps.value));
   const stepWrap = el("label", "setup-field");
   stepWrap.append(el("span", "setup-label", "单轮最多几步"), steps);

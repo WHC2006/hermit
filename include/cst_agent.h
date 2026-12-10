@@ -12,7 +12,7 @@ extern "C" {
 
 #define CST_AGENT_MAX_MSG 256
 #define CST_AGENT_MAX_CONTENT (512 * 1024)
-#define CST_DEFAULT_MAX_STEPS 30
+#define CST_DEFAULT_MAX_STEPS 100
 /* math mode derives, then re-checks: a proof that needs 15 tool calls to
  * verify has no room left in the default budget. */
 #define CST_DEFAULT_MAX_STEPS_MATH 80

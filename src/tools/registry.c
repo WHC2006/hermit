@@ -11,6 +11,7 @@
 
 #include "cJSON.h"
 #include "cst_clipboard.h"
+#include "cst_lsp.h"
 #include "cst_parliament.h"
 #include "cst_runtime.h"
 #include "cst_tools.h"
@@ -28,6 +29,10 @@ static int run_write_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
 static int run_apply_patch(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                            cst_tool_result_t *r) {
   return cst_tool_apply_patch(ctx->workspace_root, c, r);
+}
+static int run_lsp(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                   cst_tool_result_t *r) {
+  return cst_tool_lsp(ctx, c, r);
 }
 static int run_shell(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                      cst_tool_result_t *r) {
@@ -348,6 +353,22 @@ static const cst_tool_def_t TOOLS[] = {
      {{"text", S, 1, "text to put on the clipboard"}},
      CST_TP_WRITE, 0, cst_tool_clipboard_write, cst_preview_clipboard_write,
      NO_DYN, "write", CST_PLAT_DESKTOP, cst_clipboard_available},
+    {"lsp",
+     "Ask this machine's language server about one file: `diagnostics` "
+     "(errors and warnings the compiler sees), `hover` (the type and docs of "
+     "the symbol at line/column), `definition` (where it is defined) or "
+     "`symbols` (the file's outline). Uses clangd, gopls, pylsp, "
+     "rust-analyzer, typescript-language-server, lua-language-server or "
+     "bash-language-server -- whichever is on PATH for that file's extension. "
+     "Nothing is installed. Prefer this over guessing when a compiler error "
+     "would answer the question.",
+     NULL,
+     {{"action", S, 1, "diagnostics | hover | definition | symbols"},
+      {"path", S, 1, "file path"},
+      {"line", I, 0, "1-based line (hover and definition)"},
+      {"column", I, 0, "1-based column (hover and definition)"}},
+     CST_TP_READ, 0, run_lsp, NULL, NO_DYN, "read", CST_PLAT_DESKTOP,
+     cst_lsp_available},
 };
 #define NTOOLS ((int)(sizeof(TOOLS) / sizeof(TOOLS[0])))
 

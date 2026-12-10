@@ -28,6 +28,13 @@ int tool_is_binary(const char *s, size_t n);
 /* Workspace-relative display form of an absolute resolved path. */
 const char *tool_rel(const char *workspace_real, const char *full);
 
+/* The `lsp` tool (lsp_tool.c over src/lsp.c). */
+int cst_tool_lsp(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
+                 cst_tool_result_t *r);
+/* Append that file's diagnostics to an edit result; no-op without a server. */
+void cst_tool_lsp_annotate(const char *workspace, const char *path,
+                           cst_tool_result_t *r);
+
 int cst_tool_read_file2(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                         cst_tool_result_t *r);
 int cst_tool_list_dir(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,

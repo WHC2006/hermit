@@ -368,7 +368,13 @@ int cst_tool_write_file(const char *workspace_root, const ctl_tool_call_t *call,
   tool_append_diff(&b, path, oldc, olen, content, n);
   free(oldc);
   free(styled);
-  return tool_take_buf(r, &b, 0);
+  int rc = tool_take_buf(r, &b, 0);
+  /* The compiler's opinion of what was just written, when this machine has
+   * a language server for it: the edit already landed, so this can only add
+   * a note (never a failure). */
+  if (rc == 0)
+    cst_tool_lsp_annotate(workspace_root, path, r);
+  return rc;
 }
 
 int cst_tool_run_shell(const char *workspace_root, const ctl_tool_call_t *call,

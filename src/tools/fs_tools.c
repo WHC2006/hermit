@@ -643,7 +643,11 @@ int cst_tool_edit_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   tool_append_diff(&b, path, pl->oldc, pl->olen, pl->newc, pl->nlen);
   edit_free(pl);
   free(pl);
-  return tool_take_buf(r, &b, 0);
+  int rc = tool_take_buf(r, &b, 0);
+  /* Same note as write_file: what the language server thinks of the result. */
+  if (rc == 0)
+    cst_tool_lsp_annotate(ctx->workspace_root, path, r);
+  return rc;
 }
 
 int cst_preview_edit_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,

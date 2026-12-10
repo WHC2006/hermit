@@ -92,10 +92,16 @@ Cross builds: `scripts/package_linux.sh x86_64|x86|aarch64`,
   Landlock or seccomp (Linux), Seatbelt (macOS), a low-integrity token
   (Windows). If the capability probe fails, the status bar says `auto · rules`
   instead of pretending.
-- **28 built-in tools**, declared in one static table with a permission class
+- **29 built-in tools**, declared in one static table with a permission class
   each (`READ`/`WRITE`/`SHELL`/`NET`/`ASK`/`META`) that drives confirmation,
   `/undo` snapshots and concurrency. Sub-agents, jobs, skills and MCP tools are
   registered at run time.
+- **Edits check themselves.** After `write_file`/`edit_file`, the language server
+  that owns the file (clangd, gopls, pylsp, rust-analyzer, …) is asked once and
+  its diagnostics are appended to the tool result, so a typo is seen without a
+  separate build round. The `lsp` tool exposes the same server for `hover`,
+  `definition` and `symbols`; no server installed means one plain line, not a
+  hang (`HERMIT_LSP=0` switches it off).
 - **Sessions that survive.** Snapshot + event stream (`cst-webui/1`) so a
   refresh or reconnect resumes where it was; compaction keeps a structured
   summary and full tool output stays readable through `evidence_read`.

@@ -453,7 +453,7 @@ Esc 收起。`/usr/bin 是什么` 这种第一个词不是纯字母的照常当�
 Enter 打开命令面板而不是发出去。
 
 引擎的英文状态、错误和会话里的 `[cst]` 提示在页面上换成中文；一轮失败时（`turn_end.rc≠0`）
-显示可读的原因（比如"API key 无效或已过期（HTTP 401）"、"用满了 30 步上限"），不再是 `rc=-1`。
+显示可读的原因（比如"API key 无效或已过期（HTTP 401）"、"用满了 100 步上限"），不再是 `rc=-1`。
 
 TUI 里打 `/web` 会另起一个 WebUI 进程（`--web --workspace <当前目录> --new`），
 日志在 `<workspace>/.agent/webui.log`：TUI 不能被 `cst_webui_run()` 的阻塞循环占住，

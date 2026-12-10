@@ -217,7 +217,7 @@ export OPENAI_MODEL='your-model'
 | 变量 | 说明 |
 |---|---|
 | `CST_PROTOCOL` | 工具调用协议：`native-eos`（默认）/ `native-inc` / `ctl` / `ctl-heredoc` / `xml` |
-| `CST_MAX_STEPS` | 每个用户回合最多调用模型几次（默认 30） |
+| `CST_MAX_STEPS` | 每个用户回合最多调用模型几次（默认 100） |
 | `CST_TOOL_OUT_CAP` | 单个工具输出发给模型的字节上限（默认 16384） |
 | `CST_CTX_WINDOW` | 发给模型的最近非 system 消息条数（默认 80） |
 | `CST_SHELL_TIMEOUT` | `run_shell` 超时秒数（默认不限，Ctrl+C / 停止按钮仍可随时中断） |

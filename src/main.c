@@ -69,7 +69,7 @@ static void usage(const char *argv0) {
           "  -r, --protocol P      native-eos (default) | native-inc | ctl |\n"
           "                        ctl-heredoc | xml\n"
           "  -T, --tools PROFILE   default (all tools) | minimal (paper set)\n"
-          "  -n, --max-steps N     model calls per turn (30)\n"
+          "  -n, --max-steps N     model calls per turn (100)\n"
           "      --orchestrate     delegate edits and shell work to role workers\n"
           "      --no-orchestrate  override workspace orchestration setting\n"
           "      --realm-new       create Realm file keys (legacy/dev)\n"

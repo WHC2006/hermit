@@ -117,6 +117,26 @@ Windows 版在 UTF-8 ↔ UTF-16 边界做转换（`src/os_win.c`），带 manife
 shell 用 busybox-w32；Unix 侧 `os_compat.c` 吸收 POSIX 差异（`os_realpath`、`os_run_shell_c`、
 `os_path_norm_slashes`……）。业务代码里几乎没有平台分支。
 
+### 1.10 语言服务器：改完文件就自动诊断
+
+`lsp` 工具（`src/lsp.c`）直接在 stdio 上说 LSP 的 JSON-RPC：`Content-Length`
+分帧、`initialize` → `initialized` → `textDocument/didOpen` → 等
+`publishDiagnostics`，然后 `shutdown`/`exit`。服务器按扩展名和 `PATH` 探测
+（clangd / gopls / pylsp / rust-analyzer / typescript-language-server /
+lua-language-server / bash-language-server / cmake-language-server），没装就是
+一句"X 未安装"，不是静默跳过。
+
+**每一次调用起一个子进程，用完就收**——不常驻、不共享状态，因为树里任何地方都
+可能改文件，常驻进程的 `didChange` 同步比重新打开贵得多。`write_file`/`edit_file`
+成功后追加的几行诊断就是这个机制的全部收益：模型不必再花一轮去"跑个编译器看看"。
+诊断摘要行在最前（`3 diagnostics`），后面才是可 grep 的 `path:line:col: severity:
+message [source code]`，LSP 的 0 基行列在输出时改成 1 基。
+
+超时是硬的：每次读都有 deadline（默认 8 秒，`HERMIT_LSP_TIMEOUT_MS` 可调），
+服务器慢或沉默都不会拖住已经成功的编辑——自动标注只多一行说明，不改工具结果。
+`HERMIT_LSP=0` 整个关掉自动标注，`HERMIT_LSP_CMD` 强制指定命令行（测试用假服务器
+就是靠它跑在没装 clangd 的机器上）。
+
 ---
 
 ## 2. 架构
@@ -131,7 +151,7 @@ shell 用 busybox-w32；Unix 侧 `os_compat.c` 吸收 POSIX 差异（`os_realpat
         ┌────────────────────────┼──────────────────────────┐
         ▼                        ▼                          ▼
   llm_openai.c            tools/registry.c            runtime.c
-  (5 种协议)              (28 内置 + 动态注册)         (异步作业/证据)
+  (5 种协议)              (29 内置 + 动态注册)         (异步作业/证据)
         │                        │                          │
   llm_retry.c             ┌──────┴───────┐            subagent.c
   (429/TPM 节流)          ▼              ▼            + worktree.c

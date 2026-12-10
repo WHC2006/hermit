@@ -142,6 +142,8 @@ set(CST_CORE_SOURCES
   src/tools/math_tools.c
   src/tools/refactor.c
   src/tools/forge_tool.c
+  src/tools/lsp_tool.c
+  src/lsp.c
   src/tools/diff.c
   src/undo.c
   src/permissions.c
@@ -552,7 +554,7 @@ set(_CST_CORE_TESTS test_llm_body test_llm_retry test_prefix_stable test_sse_dec
     test_plugins test_plugin_hooks test_mcp test_subagent test_runtime test_realm test_discover
     test_peer_auth test_parliament test_lowil
     test_win_utf8 test_os_dir test_tmpdir
-    test_update
+    test_update test_lsp
     test_tool_meta test_embed)
 if(CST_BUILD_WEBUI)
   # test_webui drives the real server; the stub has nothing to test.

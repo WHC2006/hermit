@@ -142,6 +142,8 @@ CORE_SRC = \
 	src/tools/math_tools.c \
 	src/tools/forge_tool.c \
 	src/tools/diff.c \
+	src/tools/lsp_tool.c \
+	src/lsp.c \
 	src/undo.c \
 	src/permissions.c \
 	src/settings.c \
@@ -251,6 +253,7 @@ TESTS = \
 	tests/test_forge \
 	tests/test_forge_lua \
 	tests/test_update \
+	tests/test_lsp \
 	tests/test_os_dir \
 	tests/test_tmpdir
 # test_webui drives the real server; there is nothing to test with the stub.
