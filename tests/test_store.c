@@ -19,6 +19,7 @@
 #include "cst_test_util.h"
 #include "os_compat.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,21 @@ static void wfile(const char *path, const char *data) {
   }
   fputs(data, f);
   fclose(f);
+}
+
+/* Build a path this test then writes to. The buffers below are sized for the
+ * ids in use, so a short write is a bug in the test: stop rather than carry on
+ * with a truncated name (and the return value is checked, which also keeps
+ * -Wformat-truncation quiet about the unknown-length id). */
+static void pathf(char *out, size_t sz, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(out, sz, fmt, ap);
+  va_end(ap);
+  if (n < 0 || (size_t)n >= sz) {
+    fprintf(stderr, "test path does not fit: %s\n", out);
+    exit(1);
+  }
 }
 
 static int exists(const char *path) {
@@ -150,19 +166,19 @@ static void write_flat_session(const char *id, const char *title,
   char dir[1200], p[1200];
   snprintf(dir, sizeof(dir), "%s/.agent/sessions", g_ws);
   os_mkdir_p(dir, 0755);
-  snprintf(p, sizeof(p), "%s/%s.jsonl", dir, id);
+  pathf(p, sizeof(p), "%s/%s.jsonl", dir, id);
   wfile(p, first);
   if (title) {
-    snprintf(p, sizeof(p), "%s/%s.title", dir, id);
+    pathf(p, sizeof(p), "%s/%s.title", dir, id);
     wfile(p, title);
   }
   if (payload) {
-    snprintf(p, sizeof(p), "%s/attachments/%s", dir, id);
+    pathf(p, sizeof(p), "%s/attachments/%s", dir, id);
     os_mkdir_p(p, 0700);
-    snprintf(p, sizeof(p), "%s/attachments/%s/art-1.md", dir, id);
+    pathf(p, sizeof(p), "%s/attachments/%s/art-1.md", dir, id);
     wfile(p, payload);
   }
-  snprintf(path_out, path_sz, "%s/%s.jsonl", dir, id);
+  pathf(path_out, path_sz, "%s/%s.jsonl", dir, id);
 }
 
 static void test_old_store(void) {

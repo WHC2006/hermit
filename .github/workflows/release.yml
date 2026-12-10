@@ -96,7 +96,18 @@ jobs:
           d=$(ls -d dist/hermit-*-linux-${{ matrix.arch }})
           file "$d/hermit"
           run=""
-          [ "${{ matrix.arch }}" = aarch64 ] && run=qemu-aarch64-static
+          if [ "${{ matrix.arch }}" = aarch64 ]; then
+            # qemu-user-static installs qemu-aarch64-static, qemu-user only
+            # qemu-aarch64; either name runs the cross-built binary.
+            for q in qemu-aarch64-static qemu-aarch64; do
+              command -v "$q" >/dev/null 2>&1 && { run=$q; break; }
+            done
+            [ -n "$run" ] || {
+              echo "no qemu-aarch64 on PATH" >&2
+              ls /usr/bin/qemu-* >&2 || true
+              exit 1
+            }
+          fi
           $run "$d/hermit" --version
           $run "$d/hermit" --help >/dev/null
           $run "$d/hermit" --workspace "$PWD" --list-sessions
@@ -129,16 +140,19 @@ jobs:
       # it to the build as MINGW_HOST.
       - name: Pick the mingw prefix
         run: |
-          for c in x86_64-w64-mingw32-gcc x86_64-w64-mingw32-gcc-ucrt x86_64-w64-mingw32-gcc-posix; do
-            if command -v "$c" >/dev/null 2>&1; then
-              prefix=${c%-gcc*}
-              echo "MINGW_HOST=$prefix" >> "$GITHUB_ENV"
-              echo "using $c (MINGW_HOST=$prefix)"
+          # Debian trixie's binutils/gcc-mingw-w64-ucrt64 use the
+          # x86_64-w64-mingw32ucrt- prefix; plain x86_64-w64-mingw32- is what
+          # other distros install.
+          for p in x86_64-w64-mingw32ucrt x86_64-w64-mingw32; do
+            if command -v "$p-gcc" >/dev/null 2>&1; then
+              echo "MINGW_HOST=$p" >> "$GITHUB_ENV"
+              echo "using $p-gcc"
               exit 0
             fi
           done
-          echo "no x86_64-w64-mingw32 gcc found" >&2
-          ls /usr/bin/*mingw* >&2 || true
+          echo "no UCRT mingw gcc found" >&2
+          ls /usr/bin/*mingw* 2>/dev/null >&2 || true
+          ls /usr/bin/x86_64-w64-mingw32* 2>/dev/null >&2 || true
           exit 1
 
       - name: Cache mingw third-party
@@ -185,7 +199,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config python3 perl \
             curl ca-certificates xz-utils bzip2 file ncurses-bin ncurses-term \
-            libgtk-3-dev libwebkit2gtk-4.1-dev
+            libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libcurl4-openssl-dev libncurses-dev
 
       - name: Cache musl toolchain and third-party prefix
         uses: actions/cache@v4

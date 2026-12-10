@@ -19,9 +19,18 @@ CC=${CC:-cc}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-"$CC" -O2 -std=c11 -I"$ROOT/include" -DCST_FORCE_SOFT128 \
+# A cross compiler ($CC=...-musl-gcc when packaging) links against a loader the
+# host need not have, so the two binaries would build but not run. Probe once
+# and fall back to -static, which those toolchains ship a libc for.
+LDEXTRA=""
+printf 'int main(void){return 0;}\n' >"$TMP/probe.c"
+if ! "$CC" -o "$TMP/probe" "$TMP/probe.c" 2>/dev/null || ! "$TMP/probe" 2>/dev/null; then
+  LDEXTRA="-static"
+fi
+
+"$CC" -O2 -std=c11 $LDEXTRA -I"$ROOT/include" -DCST_FORCE_SOFT128 \
   -o "$TMP/soft" "$ROOT/tests/i128_dump.c" "$ROOT/src/cst_i128.c"
-"$CC" -O2 -std=c11 -I"$ROOT/include" \
+"$CC" -O2 -std=c11 $LDEXTRA -I"$ROOT/include" \
   -o "$TMP/ref" "$ROOT/tests/i128_dump.c" "$ROOT/src/cst_i128.c"
 
 # Vectors: mostly random 128-bit values, with a heavy bias toward the edges

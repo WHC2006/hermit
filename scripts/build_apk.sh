@@ -20,14 +20,24 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ABI=arm64-v8a
 DO_INSTALL=0
 DEBUG=0
-for a in "$@"; do
-  case "$a" in
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --install) DO_INSTALL=1 ;;
     --debug) DEBUG=1 ;;
-    arm64-v8a|x86_64) ABI="$a" ;;
+    --abi)
+      [[ $# -ge 2 ]] || { echo "usage: $0 [--debug] [--install] [--abi arm64-v8a|x86_64]" >&2; exit 1; }
+      ABI="$2"
+      shift
+      ;;
+    arm64-v8a|x86_64) ABI="$1" ;;
     *) echo "usage: $0 [--debug] [--install] [--abi arm64-v8a|x86_64]" >&2; exit 1 ;;
   esac
+  shift
 done
+case "$ABI" in
+  arm64-v8a|x86_64) ;;
+  *) echo "unknown abi: $ABI (arm64-v8a|x86_64)" >&2; exit 1 ;;
+esac
 
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
 NDK="${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* 2>/dev/null | tail -1)}"

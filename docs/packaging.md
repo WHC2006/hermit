@@ -12,6 +12,12 @@
 AppImage 与 APK 是**单文件双击即用**；Windows 的 zip 与 NSIS 安装包同理（解压或
 安装，然后双击菜单项）。Linux 的 tar.gz 是给脚本和服务器用的，静态、无依赖。
 
+每个产物都带 `LICENSE`（MPL-2.0），随二进制一起分发：tar.gz 与 zip 在包根
+（Linux 叫 `LICENSE`，Windows 叫 `LICENSE.txt`，同一目录还有
+`LICENSE.busybox`、`LICENSE.WebView2.txt`），NSIS 安装包把它装进
+`%LOCALAPPDATA%\Programs\hermit\LICENSE.txt`，AppImage 里是
+`usr/share/doc/hermit/LICENSE`，APK 里是 `assets/LICENSE.txt`。
+
 除 TUI 外，每个端都有一个自己的 app 形态：AppImage 的桌面项跑 `--app`
 （WebKitGTK 窗口）、Windows 开始菜单跑 `hermit.exe --app`（WebView2 窗口）、
 APK 是启动器图标（进程内 WebView）。它们共用同一张路由表和同一份前端。
