@@ -104,12 +104,20 @@ int main(void) {
   CHECK_TEXT(cst_math_simplify(k, "2x(x+1)"), "2*x^2 + 2*x");
   CHECK_TEXT(cst_math_simplify(k, "x(x+1)(x-1)"), "x^3 - x");
   CHECK_TEXT(cst_math_simplify(k, "a(b+c)"), "a*b + a*c");
-  CHECK_TEXT(cst_math_simplify(k, "f(x)"), "x*f"); /* canonical order */
+  /* Variables are ordered by NAME, so f comes before x. The old expectation
+   * `x*f` encoded the order of first appearance instead, which made one
+   * function print two ways depending on how it was written. */
+  CHECK_TEXT(cst_math_simplify(k, "f(x)"), "f*x");
+  /* the point of the name order: both spellings give the same text */
+  CHECK_TEXT(cst_math_simplify(k, "x*f"), "f*x");
+  CHECK_TEXT(cst_math_simplify(k, "u+v"), "u + v");
+  CHECK_TEXT(cst_math_simplify(k, "v+u"), "u + v");
   /* log and lg are the natural logarithm, as people write it */
   CHECK_TEXT(cst_math_simplify(k, "log(x)"), "ln(x)");
   CHECK_TEXT(cst_math_simplify(k, "lg(x)"), "ln(x)");
   /* a bare name is still a variable: no parens, no call */
-  CHECK_TEXT(cst_math_simplify(k, "x*foo"), "x*foo");
+  CHECK_TEXT(cst_math_simplify(k, "x*foo"), "foo*x");
+  CHECK_TEXT(cst_math_simplify(k, "foo*x"), "foo*x");
 
   /* ---- a radical is x^(1/2), not an opaque atom ----
    * Keeping sqrt(x) as a function atom made it a different symbol from
@@ -467,6 +475,11 @@ int main(void) {
   CHECK_TEXT(cst_math_to_latex(k, "1/(x+1)"), "\\frac{1}{x + 1}");
   CHECK_TEXT(cst_math_to_latex(k, "sqrt(x)"), "\\sqrt{x}");
   CHECK_TEXT(cst_math_to_latex(k, "abs(x)"), "\\left|x\\right|");
+  /* min and max are the |.| identities, so their LaTeX is the |.| form.
+   * Asserted here rather than in cases.txt because '|' is that file's field
+   * separator. */
+  CHECK_TEXT(cst_math_to_latex(k, "min(x,y)"),
+             "\\frac{1}{2}x + \\frac{1}{2}y - \\frac{1}{2}\\left|x - y\\right|");
   CHECK_TEXT(cst_math_to_latex(k, "exp(x)"), "e^{x}");
   CHECK_TEXT(cst_math_to_latex(k, "sin(x)"), "\\sin\\left(x\\right)");
   CHECK_TEXT(cst_math_to_latex(k, "asin(x)"), "\\arcsin\\left(x\\right)");

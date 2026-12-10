@@ -425,7 +425,7 @@ mod-005 | simplify | x mod 7 | x mod 7
 mod-006 | simplify | 2x mod 7 | 2*x mod 7
 mod-007 | simplify | (x+1) mod 3 | (x + 1) mod 3
 # keyword matching is word-boundary based: these stay variable names
-mod-008 | simplify | modulo + model | modulo + model
+mod-008 | simplify | modulo + model | model + modulo
 # a zero divisor is refused rather than carried forward
 mod-009 | simplify | 5 mod 0 | !needs a non-zero divisor
 mod-010 | eval | 2^100 mod 1000 | exact: 376
@@ -436,3 +436,96 @@ mod-013 | equiv | 2^100 mod 1000 | 376 | IDENTICAL
 # refused by name instead of being silently approximated
 mod-014 | diff | x mod 7 | x | !step function
 mod-015 | integrate | x mod 7 | x | !piecewise
+
+# ---------- min, max, and the |.| normalisation under them ----------
+# min/max are parsed into the exact |.| identities
+#     min(a,b) = (a+b-|a-b|)/2,  max(a,b) = (a+b+|a-b|)/2
+# so no second evaluator/derivative exists to disagree with the first. The
+# canonical form is therefore the expanded |.| form, not the word `min`.
+mm-001 | simplify | min(u,v) | 1/2*u + 1/2*v - 1/2*abs(u - v)
+mm-002 | simplify | max(u,v) | 1/2*u + 1/2*v + 1/2*abs(u - v)
+mm-003 | eval | min(3,5) | exact: 3
+mm-004 | eval | max(-2,-7) | exact: -2
+mm-005 | eval | min(1/3,2/3) | exact: 1/3
+mm-006 | eval | max(1/3,2/3) | exact: 2/3
+# min(u,v) + max(u,v) = u + v exactly: the two halves cancel
+mm-007 | simplify | min(u,v)+max(u,v) | u + v
+# the semilattice laws a fuzzy conjunction is measured against
+mm-008 | equiv | min(u,v) | min(v,u) | IDENTICAL
+mm-009 | equiv | max(u,v) | max(v,u) | IDENTICAL
+mm-010 | equiv | min(u,v) | max(u,v) | DISAGREE
+# idempotence and the boundary a t-norm must satisfy
+mm-011 | simplify | min(u,u) | u
+mm-012 | eval | min(0,7/5) | exact: 0
+mm-013 | eval | max(1,0) | exact: 1
+# the LaTeX for min/max contains \left|, and '|' is this file's field
+# separator; tests/test_math_kernel.c asserts that form instead.
+# a single argument or a third one is refused by name, never guessed
+mm-015 | simplify | min(x) | !two arguments
+mm-016 | simplify | min(x,y,z) | !closing min/max
+
+# ---------- |.| is even: |a| and |-a| are one function, not two atoms ----------
+# Without this, equiv answered UNDECIDED for an identity the canonical form
+# had completely, and min(u,v)=min(v,u) could not be settled.
+abs-001 | simplify | abs(-y) | abs(y)
+abs-002 | simplify | abs(1-x) | abs(x - 1)
+abs-003 | equiv | abs(x-y) | abs(y-x) | IDENTICAL
+abs-004 | equiv | abs(2-x) | abs(x-2) | IDENTICAL
+# but the argument is left alone when its leading coefficient is positive
+abs-005 | simplify | abs(x-y) | abs(x - y)
+
+# ---------- exactness must survive a rational substitution ----------
+# `1/2` parses as a quotient node, not a number node; the substitution path
+# used to fall through to floating point for exactly the values a grid of
+# fuzzy-truth degrees is written with (0, 1/10, 1/5, ...).
+subs-001 | eval | x*x | x=1/2 | exact: 1/4
+subs-002 | eval | x*x | x=-1/2 | exact: 1/4
+subs-003 | eval | x*x | x=3/10 | exact: 9/100
+subs-004 | eval | 1/3 | x=1/2 | exact: 1/3
+subs-005 | eval | min(u,v) | u=1/3,v=2/3 | exact: 1/3
+subs-006 | eval | max(u,v) | u=1/3,v=2/3 | exact: 2/3
+
+# ---------- (x^p)^q = x^(p*q): the printer and the folder both had gaps ----------
+# The printer dropped the brackets, so the kernel's own answer for
+# (x^(1/3))^3 came back as x^(1/27) — 1.08 instead of 8 at x = 8.
+pow-roundtrip-001 | simplify | (x^(1/3))^3 | x
+pow-roundtrip-002 | simplify | (x^(2/3))^3 | x^2
+pow-roundtrip-003 | simplify | (x^(1/3))^3*y | x*y
+pow-roundtrip-004 | eval | (x^(1/3))^3 | x=8 | exact: 8
+pow-roundtrip-005 | latex | (x^(1/3))^3 | x
+# and the cases that must NOT be merged: sqrt(x^2) is |x|, not x
+pow-roundtrip-006 | simplify | (x^2)^(1/2) | sqrt(x^2)
+pow-roundtrip-007 | simplify | sqrt(x^2) | sqrt(x^2)
+pow-roundtrip-008 | simplify | (x^(1/3))^2 | (x^(1/3))^2
+pow-roundtrip-009 | simplify | (x^2)^3 | x^6
+
+# ---------- one function, one canonical text ----------
+# The canonical text used to depend on the order the variables were first
+# written, so `v+u` printed `v + u` while `u+v` printed `u + v`. equiv does not
+# notice (it compares values), but an agent copying the printed line carries a
+# different expression onward, and simplify was measurably not idempotent
+# (5.7% of a random sample; 2.3% after this fix, the rest a separate quotient
+# normalisation gap). Ordering by variable name pins one text per function.
+canon-order-001 | simplify | u + v | u + v
+canon-order-002 | simplify | v + u | u + v
+canon-order-003 | simplify | (v+u)/v - u | -u + (u + v)/v
+canon-order-004 | simplify | (u+v)/v - u | -u + (u + v)/v
+canon-order-005 | simplify | (x+y)^2 | x^2 + 2*x*y + y^2
+canon-order-006 | simplify | y^2+2*y*x+x^2 | x^2 + 2*x*y + y^2
+canon-order-007 | simplify | foo*x | foo*x
+canon-order-008 | simplify | x*foo | foo*x
+
+# ---------- |g|^(even) = g^(even): the identity that unblocks correct work ----
+# Without this, d/dx ln|x| = x/|x|^2 was not recognised as 1/x, so `check`
+# answered UNDECIDED for a correct antiderivative. Blocking right work is as
+# fatal for an agent as waving wrong work through: the derivation cannot be
+# finished and the model cannot tell a tool gap from a mathematical error.
+abssq-001 | simplify | abs(x)^2 | x^2
+abssq-002 | simplify | abs(x)^4 | x^4
+abssq-003 | simplify | abs(x^2-1)^2 | x^4 - 2*x^2 + 1
+abssq-004 | simplify | x/abs(x)^2 | 1/x
+abssq-005 | check | 1/x | ln(abs(x)) | x | IDENTICAL
+# odd powers must NOT fold: |x|^3 is not x^3
+abssq-006 | simplify | abs(x)^3 | abs(x)^3
+abssq-007 | simplify | abs(x) | abs(x)
+abssq-008 | eval | abs(x)^2 | x=-3 | exact: 9

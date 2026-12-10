@@ -70,7 +70,10 @@ jobs:
             build-essential cmake ninja-build pkg-config python3 perl \
             curl ca-certificates xz-utils bzip2 file ncurses-bin ncurses-term
           if [ "${{ matrix.arch }}" = aarch64 ]; then
-            sudo apt-get install -y --no-install-recommends qemu-user-static
+            # The package name moved around: static qemu on most images, the
+            # split user/binfmt packages on newer ones.
+            sudo apt-get install -y --no-install-recommends qemu-user-static ||
+              sudo apt-get install -y --no-install-recommends qemu-user qemu-user-binfmt
           fi
 
       - name: Cache musl toolchain and third-party prefix
@@ -120,6 +123,23 @@ jobs:
             gcc-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64 nsis
 
       - uses: actions/checkout@v4
+
+      # Debian names the UCRT compiler x86_64-w64-mingw32-gcc-ucrt while the
+      # scripts default to the unsuffixed name; pick whichever exists and hand
+      # it to the build as MINGW_HOST.
+      - name: Pick the mingw prefix
+        run: |
+          for c in x86_64-w64-mingw32-gcc x86_64-w64-mingw32-gcc-ucrt x86_64-w64-mingw32-gcc-posix; do
+            if command -v "$c" >/dev/null 2>&1; then
+              prefix=${c%-gcc*}
+              echo "MINGW_HOST=$prefix" >> "$GITHUB_ENV"
+              echo "using $c (MINGW_HOST=$prefix)"
+              exit 0
+            fi
+          done
+          echo "no x86_64-w64-mingw32 gcc found" >&2
+          ls /usr/bin/*mingw* >&2 || true
+          exit 1
 
       - name: Cache mingw third-party
         uses: actions/cache@v4
@@ -186,6 +206,7 @@ jobs:
             2>&1 | tee /tmp/configure.log
           grep -q "native window enabled" /tmp/configure.log || {
             echo "the probe did not find WebKitGTK; refusing to ship a windowless AppImage" >&2
+            tail -20 /tmp/configure.log | cut -c1-300 | sed 's/^/::error::/'
             exit 1
           }
           cmake --build build-linux-gui -j"$(nproc)" --target cst-agent

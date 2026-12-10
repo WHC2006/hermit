@@ -20,8 +20,14 @@ extern "C" {
  *
  * Text conventions: `^` is power (right associative), `*` `/` `+` `-` as
  * usual, implicit multiplication (`2x`, `3(x+1)`, `2 sin(x)`), functions
- * sin cos tan asin acos atan sqrt exp ln log abs, constants pi and e.
+ * sin cos tan asin acos atan sqrt exp ln log abs min max, constants pi and e.
  * log is the natural logarithm.
+ *
+ * min(a,b) and max(a,b) take exactly two arguments and are parsed into the
+ * exact identities min(a,b) = (a+b-|a-b|)/2 and max(a,b) = (a+b+|a-b|)/2, so
+ * their canonical form, derivative and value are the |.| ones rather than a
+ * second implementation of the same function. One argument or three is
+ * refused by name.
  */
 
 typedef struct cst_math cst_math_t;

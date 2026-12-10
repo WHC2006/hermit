@@ -485,6 +485,9 @@ int cst_parliament_daemon_start(const char *password, const char *instance_id,
                                 int peer_port, char *err, size_t err_sz) {
   if (err && err_sz)
     err[0] = 0;
+  /* Windows has no daemon: the parameter is only read on POSIX, so mark it
+   * used here to keep -Werror=unused-parameter quiet in the mingw build. */
+  (void)password;
   if (!instance_id || !instance_id[0]) {
     if (err && err_sz)
       snprintf(err, err_sz, "instance id required");

@@ -1059,6 +1059,7 @@ typedef struct {
   long last_tokens;    /* usage of the last finished attempt (TPM pacing) */
   int responses;       /* the stream is Responses events, not chat deltas */
   cJSON *ds_deltas;    /* sanitized [offset_sec, text] pairs when HERMIT_DATASET_DIR is set */
+  cJSON *ds_tools;     /* tool calls this call made, arguments included */
 } sse_t;
 
 /* --- rate-limit telemetry ------------------------------------------------ */
@@ -1139,8 +1140,49 @@ static size_t header_cb(char *buf, size_t size, size_t nmemb, void *ud) {
 static pthread_mutex_t g_ds_mu = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
+static char *ds_sanitize_dup(const char *t, size_t n);
+
 static int is_tok_char(unsigned char c) {
   return isalnum(c) || c == '_' || c == '-';
+}
+
+/* What the model was shown, verbatim. The first version of this recorder
+ * wrote only the answer, which made the shard a log of outputs rather than a
+ * trajectory: prompt_tokens said how big the context was but nothing said
+ * what was in it, so no context-growth or grounding question could be asked
+ * of the data afterwards. */
+static cJSON *ds_messages(const cst_llm_request_t *req) {
+  if (!req || !req->msgs)
+    return NULL;
+  cJSON *arr = cJSON_CreateArray();
+  if (!arr)
+    return NULL;
+  for (int i = 0; i < req->nmsgs; i++) {
+    const cst_message_t *m = &req->msgs[i];
+    cJSON *o = cJSON_CreateObject();
+    if (!o)
+      break;
+    const char *role = m->role == CST_ROLE_USER         ? "user"
+                       : m->role == CST_ROLE_ASSISTANT ? "assistant"
+                       : m->role == CST_ROLE_SYSTEM     ? "system"
+                                                        : "tool";
+    cJSON_AddStringToObject(o, "role", role);
+    char *clean = ds_sanitize_dup(m->content ? m->content : "",
+                                  m->content ? strlen(m->content) : 0);
+    cJSON_AddStringToObject(o, "content", clean ? clean : "");
+    free(clean);
+    if (m->tool_call_id[0])
+      cJSON_AddStringToObject(o, "tool_call_id", m->tool_call_id);
+    if (m->tool_name[0])
+      cJSON_AddStringToObject(o, "tool_name", m->tool_name);
+    if (m->tool_calls_json && m->tool_calls_json[0]) {
+      char *tc = ds_sanitize_dup(m->tool_calls_json, strlen(m->tool_calls_json));
+      cJSON_AddStringToObject(o, "tool_calls", tc ? tc : "");
+      free(tc);
+    }
+    cJSON_AddItemToArray(arr, o);
+  }
+  return arr;
 }
 
 static char *ds_sanitize_dup(const char *t, size_t n) {
@@ -1202,11 +1244,41 @@ static void ds_record_delta(sse_t *s, const char *t, size_t n) {
   free(clean);
 }
 
+/* Tool calls are half of what a trajectory needs and half of what the first
+ * version of this recorder dropped: finish_reason=="tool_calls" was written
+ * but never the name or the arguments, so nothing could be replayed. */
+static void ds_record_tool(sse_t *s, const char *id, const char *name,
+                           const char *args) {
+  const char *dir = hermit_getenv("DATASET_DIR");
+  if (!dir || !dir[0] || !name || !name[0])
+    return;
+  if (!s->ds_tools)
+    s->ds_tools = cJSON_CreateArray();
+  if (!s->ds_tools)
+    return;
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return;
+  cJSON_AddStringToObject(o, "id", id ? id : "");
+  cJSON_AddStringToObject(o, "name", name);
+  char *clean = ds_sanitize_dup(args ? args : "", args ? strlen(args) : 0);
+  cJSON_AddStringToObject(o, "args", clean ? clean : "");
+  free(clean);
+  cJSON_AddItemToArray(s->ds_tools, o);
+}
+
 static void ds_flush(sse_t *s, int seq, const cst_llm_request_t *req,
                      const cst_llm_stats_t *st) {
   const char *dir = hermit_getenv("DATASET_DIR");
-  if (!dir || !dir[0] || !s->ds_deltas || cJSON_GetArraySize(s->ds_deltas) == 0)
+  if (!dir || !dir[0])
     return;
+  /* A turn that produced only tool calls has no text deltas. Dropping those
+   * records is what left the shard with 1362 tool_calls finish reasons and
+   * zero arguments: the interesting half of the turn was thrown away here. */
+  { int nd = s->ds_deltas ? cJSON_GetArraySize(s->ds_deltas) : 0;
+    int nt = s->ds_tools ? cJSON_GetArraySize(s->ds_tools) : 0;
+    if (nd == 0 && nt == 0)
+      return; }
   os_mkdir_p(dir, 0755);
   time_t now_t = time(NULL);
   struct tm tm_utc;
@@ -1222,13 +1294,27 @@ static void ds_flush(sse_t *s, int seq, const cst_llm_request_t *req,
   cJSON *rec = cJSON_CreateObject();
   cJSON_AddStringToObject(rec, "schema", "hermit.dataset.v1");
   cJSON_AddStringToObject(rec, "ts_utc", ts_str);
-  cJSON_AddNumberToObject(rec, "seq", seq);
   const char *role = hermit_getenv("DATASET_ROLE");
   cJSON_AddStringToObject(rec, "role", (role && role[0]) ? role : "agent");
   const char *task = hermit_getenv("DATASET_TASK");
   if (task && task[0])
     cJSON_AddStringToObject(rec, "task", task);
+  /* seq is the model call's index inside ONE process, so on its own it reads
+   * as a duplicate global turn number (0 appeared 958 times, 1 appeared 1292
+   * times). pid + seq identifies the process and the call within it.
+   *
+   * `turn` is the label the caller assigns. It is a string, not a number:
+   * an orchestrator naturally wants to say "c17-04-alignas-alignof/r1/worker",
+   * and the previous atof() silently turned that into 0, which is the very
+   * ambiguity this field was added to remove.  Numeric callers still parse. */
+  cJSON_AddNumberToObject(rec, "pid", (double)os_getpid());
+  cJSON_AddNumberToObject(rec, "seq", seq);
+  const char *turn = hermit_getenv("DATASET_TURN");
+  if (turn && turn[0])
+    cJSON_AddStringToObject(rec, "turn", turn);
   cJSON_AddStringToObject(rec, "model", req->model ? req->model : "");
+  const char *api_style = req->api_style == CST_API_RESPONSES ? "responses" : "chat";
+  cJSON_AddStringToObject(rec, "api_style", api_style);
   cJSON_AddStringToObject(rec, "finish_reason",
                           st->finish_reason[0] ? st->finish_reason : "stop");
   cJSON_AddNumberToObject(rec, "t_first_byte_ms", round(st->t_first_byte_ms * 10.0) / 10.0);
@@ -1237,6 +1323,14 @@ static void ds_flush(sse_t *s, int seq, const cst_llm_request_t *req,
   cJSON_AddNumberToObject(usage, "prompt_tokens", (double)st->prompt_tokens);
   cJSON_AddNumberToObject(usage, "completion_tokens", (double)st->completion_tokens);
   cJSON_AddItemToObject(rec, "usage", usage);
+  cJSON *msgs = ds_messages(req);
+  if (msgs)
+    cJSON_AddItemToObject(rec, "messages", msgs);
+  if (s->ds_tools)
+    cJSON_AddItemToObject(rec, "tool_calls", s->ds_tools);
+  else
+    cJSON_AddItemToObject(rec, "tool_calls", cJSON_CreateArray());
+  s->ds_tools = NULL;
   cJSON_AddItemToObject(rec, "deltas", s->ds_deltas);
   s->ds_deltas = NULL;
 
@@ -1284,6 +1378,7 @@ static void slot_emit(sse_t *s, slot_t *sl) {
   }
   s->emitted_any = 1;
   /* extra is the raw JSON object; the agent re-parses it on replay. */
+  ds_record_tool(s, sl->id, sl->name, valid ? args : NULL);
   s->req->on_native_tool(sl->id, sl->name, valid ? args : NULL,
                          sl->extra.buf ? sl->extra.buf : "",
                          s->req->userdata);

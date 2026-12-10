@@ -19,6 +19,9 @@ if [[ "$rc" -ne 0 ]]; then
   echo "--- $* failed with $rc; first errors:"
   grep -h -m8 -E "error:|Error [0-9]|FAILED|undefined reference|No such file|cannot find|not found" "$log" |
     sed 's/^/::error::/' || true
+  # Scripts that fail without an "error:" line (cmake, configure) still need
+  # something readable: annotate the tail as well.
+  tail -8 "$log" | cut -c1-300 | sed 's/^/::error::tail: /' || true
   echo "--- last 40 lines"
   tail -40 "$log"
   exit "$rc"

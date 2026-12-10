@@ -437,6 +437,9 @@ typedef struct atom {
   rat_t exp;
   struct atom *next;
   const char *key;
+  /* The variable's name, for N_VAR bases only. Ordering by index tied the
+   * canonical text to the order the variables happened to be written in. */
+  const char *vname;
 } atom;
 
 typedef struct term {
@@ -618,6 +621,14 @@ static void print_node(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
       cst_buf_puts(b, "(");
       print_node(m, n->a, 0, b);
       cst_buf_puts(b, ")");
+    } else if (n->a && n->a->kind == N_POW) {
+      /* `^` is right associative, so a power base must be bracketed too:
+       * (x^(1/3))^3 printed without them reads back as x^((1/3)^3) =
+       * x^(1/27). That is not a cosmetic slip — the kernel's own answer,
+       * copied back in, evaluates to 1.08 instead of 8 for x = 8. */
+      cst_buf_puts(b, "(");
+      print_node(m, n->a, 0, b);
+      cst_buf_puts(b, ")");
     } else
       print_node(m, n->a, node_prec(n), b);
     cst_buf_puts(b, "^");
@@ -793,6 +804,12 @@ static void print_node_latex(cst_math_t *m, node *n, int parent, cst_buf_t *b) {
     } else if (n->a && (n->a->kind == N_ADD || n->a->kind == N_NEG))
       print_node_latex(m, n->a, node_prec(n) + 1, b);
     else if (n->a && n->a->kind == N_DIV) {
+      cst_buf_puts(b, "\\left(");
+      print_node_latex(m, n->a, 0, b);
+      cst_buf_puts(b, "\\right)");
+    } else if (n->a && n->a->kind == N_POW) {
+      /* Same reason as the text printer: a superscript on a superscript does
+       * not typeset the way the tree means. */
       cst_buf_puts(b, "\\left(");
       print_node_latex(m, n->a, 0, b);
       cst_buf_puts(b, "\\right)");
@@ -1059,6 +1076,57 @@ static node *parse_primary(lex_t *L, int depth) {
       L->i += 1;
       return func_node(L->m, F_E, NULL);
     }
+    if (strcmp(name, "min") == 0 || strcmp(name, "max") == 0) {
+      L->i += k;
+      if (peek(L) != '(') {
+        fail(L, "min and max take two arguments, as min(a,b)");
+        return NULL;
+      }
+      L->i++;
+      node *x = parse_expr(L, depth + 1);
+      if (!x)
+        return NULL;
+      if (peek(L) != ',') {
+        fail(L, "expected a ',' between the two arguments of min/max");
+        return NULL;
+      }
+      L->i++;
+      node *y = parse_expr(L, depth + 1);
+      if (!y)
+        return NULL;
+      if (peek(L) != ')') {
+        fail(L, "expected ')' closing min/max");
+        return NULL;
+      }
+      L->i++;
+      /* min(a,b) and max(a,b) are written here with |.| rather than given a
+       * node of their own:
+       *
+       *     min(a,b) = (a + b - |a - b|)/2
+       *     max(a,b) = (a + b + |a - b|)/2
+       *
+       * The two identities are exact for every real a and b, so nothing is
+       * approximated, and every operator the kernel already has — canonical
+       * form, sign normalisation of |.|, differentiation, evaluation,
+       * equivalence, LaTeX — applies without a second implementation that
+       * could disagree with the first. A binary function node would have
+       * needed its own printer, evaluator, derivative and canonical-form
+       * case, and a second copy of the same mathematics is a second place to
+       * be wrong. */
+      cst_math_t *m = L->m;
+      node *diff = bin_node(m, N_ADD, x, un_node(m, N_NEG, y));
+      node *ad = diff ? func_node(m, F_ABS, diff) : NULL;
+      node *sum = bin_node(m, N_ADD, x, y);
+      node *num = NULL;
+      if (sum && ad) {
+        num = strcmp(name, "min") == 0 ? bin_node(m, N_ADD, sum, un_node(m, N_NEG, ad))
+                                       : bin_node(m, N_ADD, sum, ad);
+      }
+      node *two = int_node(m, cst_i128_from_i64(2));
+      if (!num || !two)
+        return NULL;
+      return bin_node(m, N_DIV, num, two);
+    }
     int fn = -1;
     for (int i = 0; i < F_PI; i++) { /* FN_NAME only names real functions */
       if (strcmp(name, FN_NAME[i]) == 0) {
@@ -1161,7 +1229,7 @@ static node *parse_primary(lex_t *L, int depth) {
       if (k > 1 && L->s[at] == '(') {
         snprintf(L->m->err, sizeof L->m->err,
                  "'%.*s(' is not a function this kernel knows. Available: "
-                 "sin cos tan asin acos atan sqrt exp ln log lg abs "
+                 "sin cos tan asin acos atan sqrt exp ln log lg abs min max "
                  "(and `log` is ln). For a product write %.*s*(...).",
                  (int)(k > 24 ? 24 : k), name, (int)(k > 24 ? 24 : k), name);
         L->err = 1;
@@ -1339,6 +1407,8 @@ static int at_fn_name(lex_t *L) {
   if (!k)
     return 0;
   if (strcmp(w, "log") == 0 || strcmp(w, "lg") == 0 || strcmp(w, "mod") == 0)
+    return 1;
+  if (strcmp(w, "min") == 0 || strcmp(w, "max") == 0)
     return 1;
   for (int i = 0; i < F_PI; i++)
     if (strcmp(w, FN_NAME[i]) == 0)
@@ -1623,6 +1693,9 @@ static atom *atom_new(cst_math_t *m, node *base, rat_t exp) {
   a->base = base;
   a->exp = exp;
   a->key = node_key(m, base);
+  a->vname = base->kind == N_VAR && base->var >= 0 && base->var < m->nvars
+                 ? m_text(m, m->vars[base->var])
+                 : NULL;
   return a;
 }
 
@@ -1635,8 +1708,19 @@ static int atom_cmp_key(const atom *x, const atom *y) {
   int rx = atom_rank(x), ry = atom_rank(y);
   if (rx != ry)
     return rx - ry;
-  if (!rx)
+  if (!rx) {
+    /* By NAME, not by index: the index is the order of first appearance, so
+     * ordering by it made `u + v` and `v + u` two different canonical texts
+     * for one function, and `simplify` was not idempotent. equiv does not see
+     * it (it compares values), but an agent that copies the printed line
+     * carries a different expression forward. */
+    const char *xn = x->vname ? x->vname : "";
+    const char *yn = y->vname ? y->vname : "";
+    int c = strcmp(xn, yn);
+    if (c)
+      return c;
     return x->base->var - y->base->var;
+  }
   return strcmp(x->key, y->key);
 }
 
@@ -1958,6 +2042,30 @@ static node *atom_base(cst_math_t *m, node *n) {
     /* Keep the operands canonical so "x mod (1+1)" keys as "x mod 2". */
     return bin_node(m, N_MOD, a, b);
   case N_POW: {
+    /* (x^p)^q = x^(p*q) when both exponents are numbers: (x^(1/3))^3 is x,
+     * not an atom called "x^(1/3), cubed". Without this the kernel returned
+     * the nested power unchanged, so an overlap function raised to a power —
+     * and every identity that cancels the two — could not be simplified. */
+    if (a && b && b->kind == N_NUM && a->kind == N_POW && a->b &&
+        a->b->kind == N_NUM) {
+      rat_t e;
+      if (rat_mul(a->b->num, b->num, &e) == 0) {
+        node *ea = num_node(m, e);
+        if (!ea)
+          return NULL;
+        if (cst_i128_eq(e.d, cst_i128_from_i64(1)) &&
+            cst_i128_cmp(e.n, cst_i128_from_i64(0)) > 0 &&
+            cst_i128_cmp(e.n, cst_i128_from_i64(MAX_INT_EXP)) <= 0)
+          return pow_node(m, a->a, cst_i128_to_int(e.n));
+        node *p = node_new(m, N_POW);
+        if (!p)
+          return NULL;
+        p->a = a->a;
+        p->b = ea;
+        p->exp = -1;
+        return p;
+      }
+    }
     node *p = node_new(m, N_POW);
     if (!p)
       return NULL;
@@ -2259,6 +2367,22 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
       poly_push(out, st);
       return 0;
     }
+    /* |.| is even, so |x-y| and |y-x| are the same function. Without
+     * normalising the argument's sign the two spellings stayed distinct
+     * atoms, and `equiv` answered UNDECIDED for an identity the kernel had
+     * completely — the one answer it must never give for something it can
+     * prove. min and max are written with |.|, so this is the difference
+     * between "min(u,v) = min(v,u) is undecided" and "identical". */
+    if (n->fn == F_ABS) {
+      poly ap;
+      if (poly_from_node(m, arg, &ap) == 0 && poly_combine(m, &ap) == 0 &&
+          ap.n > 0 && rat_neg(ap.head->coef)) {
+        node *neg = un_node(m, N_NEG, arg);
+        node *flipped = neg ? canon_node(m, neg) : NULL;
+        if (flipped)
+          arg = flipped;
+      }
+    }
     node *base = func_node(m, n->fn, arg);
     if (!base)
       return -1;
@@ -2502,6 +2626,43 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
           }
         }
       }
+      /* (x^p)^q = x^(p*q) for numeric p and q: (x^(1/3))^3 is x. Without
+       * this the nested power reached the opaque-atom fallback below, so an
+       * overlap function raised to a power — and any identity that cancels
+       * the two — could never be simplified. The base's own canonical form is
+       * asked for first so the rule sees the exponent it really has, not the
+       * sentinel. The value check is deliberately after the rewrite: x^2
+       * must stay (x^2)^3 = x^6, and sqrt(x^2) must NOT become x. */
+      if (b_is_num && n->a && n->a->kind == N_POW && n->a->b &&
+          n->a->b->kind == N_NUM) {
+        rat_t e;
+        if (rat_mul(n->a->b->num, n->b->num, &e) == 0 && rat_integer(e)) {
+          poly rp;
+          poly_init(&rp);
+          int64_t iv = 0;
+          if (cst_i128_fits_i64(e.n, &iv) == 0 && iv >= -MAX_INT_EXP &&
+              iv <= MAX_INT_EXP) {
+            node *inner = n->a->a;
+            node *rp_node;
+            if (iv == 1)
+              rp_node = inner;
+            else if (iv > 0)
+              rp_node = pow_node(m, inner, (int)iv);
+            else {
+              rp_node = node_new(m, N_POW);
+              if (rp_node) {
+                rp_node->a = inner;
+                rp_node->b = num_node(m, e);
+                rp_node->exp = -1;
+              }
+            }
+            if (rp_node && poly_from_node(m, rp_node, &rp) == 0) {
+              *out = rp;
+              return 0;
+            }
+          }
+        }
+      }
       term *t = opaque_term(m, n); /* symbolic exponent: stays one atom */
       if (!t)
         return -1;
@@ -2514,6 +2675,75 @@ static int poly_from_node(cst_math_t *m, node *n, poly *out) {
         return -1;
       poly_push(out, t);
       return 0;
+    }
+    /* |g|^k folds for even k: |g|^2 is g^2 over the reals, so |g|^4 is g^4 and
+     * |g|^2 * |g|^2 is g^4 too. Left as an opaque atom, d/dx ln|x| = x/|x|^2
+     * could not be recognised as 1/x and check() answered UNDECIDED for a
+     * correct antiderivative — the failure mode that BLOCKS correct work.
+     * Odd k cannot fold (|g|^3 is not g^3) and is deliberately left alone. */
+    if (n->exp > 0 && (n->exp % 2) == 0 && n->a && n->a->kind == N_FUNC &&
+        n->a->fn == F_ABS && n->a->a) {
+      poly g;
+      if (poly_from_node(m, n->a->a, &g) == 0) {
+        poly acc;
+        poly_init(&acc);
+        term *one = term_new(m, rat_i(cst_i128_from_i64(1)), NULL);
+        if (!one)
+          return -1;
+        poly_push(&acc, one);
+        poly cur = g;
+        int e = n->exp;
+        int ok = 1;
+        while (e > 0 && ok) {
+          if (e & 1) {
+            poly r;
+            if (poly_mul(m, &acc, &cur, &r) != 0)
+              ok = 0;
+            else
+              acc = r;
+          }
+          e >>= 1;
+          if (e && ok) {
+            poly sq;
+            if (poly_mul(m, &cur, &cur, &sq) != 0)
+              ok = 0;
+            else
+              cur = sq;
+          }
+        }
+        if (ok) {
+          *out = acc;
+          return 0;
+        }
+      }
+    }
+    /* (x^p)^q = x^(p*q) with p, q numeric. The positive-exponent path below
+     * would otherwise take the base x^(1/3) as an opaque atom and cube it,
+     * which the exponent arithmetic does get right by accident — but only for
+     * a numerator that divides; (x^(1/3))^3 must collapse to x, and
+     * (x^(2/3))^3 to x^2, whatever the atom bookkeeping happens to do. */
+    if (n->a && n->a->kind == N_POW && n->a->b && n->a->b->kind == N_NUM) {
+      rat_t e;
+      if (rat_mul(n->a->b->num, rat_i(cst_i128_from_int(n->exp)), &e) == 0 &&
+          rat_integer(e)) {
+        int64_t iv = 0;
+        if (cst_i128_fits_i64(e.n, &iv) == 0 && iv >= 0 &&
+            iv <= MAX_INT_EXP) {
+          if (iv == 0) {
+            term *t = term_new(m, rat_i(cst_i128_from_i64(1)), NULL);
+            if (!t)
+              return -1;
+            poly_push(out, t);
+            return 0;
+          }
+          poly inner;
+          node *rp_node = iv == 1 ? n->a->a : pow_node(m, n->a->a, (int)iv);
+          if (rp_node && poly_from_node(m, rp_node, &inner) == 0) {
+            *out = inner;
+            return 0;
+          }
+        }
+      }
     }
     poly base;
     if (poly_from_node(m, n->a, &base) != 0)
@@ -2631,7 +2861,14 @@ static int term_cmp_print(const void *pa, const void *pb) {
   int c = mono_cmp(a->mono, b->mono);
   if (c)
     return c;
-  return 0;
+  /* A total order, not a partial one: two terms that tie on degree and on
+   * every atom must still be ordered by their coefficient, or qsort leaves
+   * their relative position to the input. That is what made `u + v` print one
+   * way and `v + u` another for the same function — the same expression had
+   * two canonical texts, so `simplify` was not idempotent on 5.7% of a random
+   * sample, and an agent that copies the printed answer got a different
+   * expression than the one it asked about. */
+  return rat_cmp(a->coef, b->coef);
 }
 
 static node *poly_to_node(cst_math_t *m, poly *p) {
@@ -3303,14 +3540,35 @@ static int parse_subs(cst_math_t *m, const char *subs, env_t *e) {
       snprintf(m->err, sizeof m->err, "bad substitution near '%.12s'", after);
       return -1;
     }
+    /* A rational substitution has to stay exact, and `1/2` is not an N_NUM:
+     * the parser gives a quotient node, so the two-spelling check below used
+     * to fall through to the double path and report "no exact rational value"
+     * for a value that is exactly 1/2. Every grid a fuzzy-axiom check walks
+     * (0, 1/10, 1/5, ...) is written that way, so the whole exact path was
+     * unreachable from the one place it was most needed. Ask the canonical
+     * form instead: it is exact for quotients, powers and decimal literals
+     * alike, and it refuses (leaving `exact_ok` alone) when the value really
+     * is not rational. */
+    rat_t rv;
+    int is_exact = 0;
     if (val->kind == N_NUM) {
-      e->exact[v] = val->num;
-      e->val[v] = rat_ld(val->num);
+      rv = val->num;
+      is_exact = 1;
     } else if (val->kind == N_NEG && val->a && val->a->kind == N_NUM) {
-      rat_t r = val->a->num;
-      r.n = cst_i128_neg(r.n);
-      e->exact[v] = r;
-      e->val[v] = rat_ld(r);
+      rv = val->a->num;
+      rv.n = cst_i128_neg(rv.n);
+      is_exact = 1;
+    } else {
+      poly vp;
+      if (poly_from_node(m, val, &vp) == 0 && poly_combine(m, &vp) == 0 &&
+          vp.n == 1 && !vp.head->mono) {
+        rv = vp.head->coef;
+        is_exact = 1;
+      }
+    }
+    if (is_exact) {
+      e->exact[v] = rv;
+      e->val[v] = rat_ld(rv);
     } else {
       e->exact_ok = 0;
       env_t tmp;
@@ -3397,8 +3655,16 @@ char *cst_math_eval_text(cst_math_t *m, const char *expr, const char *subs) {
       cst_buf_free(&b);
       return NULL;
     }
-    cst_buf_printf(&b, "decimal: %.*Lg (no exact rational value: it involves "
-                       "a transcendental)", cst_math_digits(), v);
+    /* "no exact rational value" is a claim about *this* expression, and the
+     * old wording asserted a cause it had not checked: 1/3 + pi has a
+     * transcendental in it, but so does 1/(x-x)... except that one has no
+     * value at all. Say what is known — the kernel could not reach an exact
+     * value — and leave the cause open. Calling a rational expression
+     * transcendental because the substitution path bailed out was the kernel
+     * blaming the arithmetic for its own gap. */
+    cst_buf_printf(&b, "decimal: %.*Lg (no exact value reached: the exact "
+                       "path is unavailable here, so this is a "
+                       "floating-point approximation)", cst_math_digits(), v);
   }
   return cst_buf_steal(&b);
 }
