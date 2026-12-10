@@ -25,8 +25,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          bash scripts/ci_apt.sh \
             build-essential cmake ninja-build pkg-config python3 \
             libcurl4-openssl-dev libncurses-dev ncurses-term
 
@@ -62,8 +61,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          bash scripts/ci_apt.sh \
             build-essential cmake ninja-build pkg-config python3 perl \
             libcurl4-openssl-dev libncurses-dev ncurses-term
 
@@ -93,8 +91,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          bash scripts/ci_apt.sh \
             build-essential pkg-config python3 curl ca-certificates \
             libcurl4-openssl-dev libncurses-dev
 
