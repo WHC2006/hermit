@@ -86,7 +86,7 @@ jobs:
       - name: Build static package
         env:
           CST_LINUX_CHECK: ${{ matrix.arch == 'aarch64' && '0' || '1' }}
-        run: bash scripts/package_linux.sh ${{ matrix.arch }}
+        run: bash scripts/ci_run.sh bash scripts/package_linux.sh ${{ matrix.arch }}
 
       - name: Smoke test
         run: |
@@ -134,7 +134,7 @@ jobs:
       - name: Cross-build zip and installer
         env:
           CST_WIN_CFLAGS: -Wall -Wextra -Werror
-        run: bash scripts/ci_windows_cross.sh
+        run: bash scripts/ci_run.sh bash scripts/ci_windows_cross.sh
 
       - name: Verify
         run: |
@@ -178,7 +178,7 @@ jobs:
           restore-keys: linux-x86_64-tp-v1-
 
       - name: Static fallback binary
-        run: bash scripts/package_linux.sh x86_64
+        run: bash scripts/ci_run.sh bash scripts/package_linux.sh x86_64
 
       - name: Window binary (WebKitGTK)
         run: |
@@ -208,7 +208,7 @@ jobs:
           HERMIT_APP_BIN="$PWD/build-linux-gui/hermit" \
           APPIMAGETOOL="$HOME/appimage/squashfs-root/AppRun" \
           APPIMAGE_RUNTIME="$HOME/appimage/runtime-x86_64" \
-            bash scripts/build_appimage.sh
+            bash scripts/ci_run.sh bash scripts/build_appimage.sh
 
       - name: Verify AppImage
         run: |
@@ -278,14 +278,14 @@ jobs:
           restore-keys: android-${{ env.ABI }}-tp-v1-
 
       - name: Build static dependencies
-        run: bash scripts/build_third_party_android.sh "$ABI" all
+        run: bash scripts/ci_run.sh bash scripts/build_third_party_android.sh "$ABI" all
 
       - name: Build engine for the device
-        run: bash scripts/build_android.sh "$ABI"
+        run: bash scripts/ci_run.sh bash scripts/build_android.sh "$ABI"
 
       - name: Build, sign and verify the APK
         run: |
-          bash scripts/build_apk.sh --abi "$ABI"
+          bash scripts/ci_run.sh bash scripts/build_apk.sh --abi "$ABI"
           apk=$(ls dist/hermit-*-"$ABI".apk)
           build_tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$build_tools/apksigner" verify --print-certs "$apk" | head -5

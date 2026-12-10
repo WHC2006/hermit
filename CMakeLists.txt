@@ -332,13 +332,24 @@ target_link_libraries(cst-agent PRIVATE cstcore)
 # JNI host) window loads the engine in-process. No subprocess, no loopback
 # HTTP: the host calls cst_webui_request()/cst_webui_poll() directly.
 option(CST_BUILD_JNI "Build libhermit.so (the JNI bridge for native shells)" ON)
-# jni.h comes from the NDK (Android) or from a JDK with the JNI headers.
-# Without it both JNI targets below are skipped: a plain `cmake --build` on a
-# desktop must build the engine and tests, not fail on phone-only artifacts.
-find_path(CST_JNI_INCLUDE_DIR jni.h HINTS ENV JAVA_HOME PATH_SUFFIXES include
-          DOC "Directory containing jni.h")
+# The JNI targets are phone artifacts: the NDK provides jni.h on Android, and
+# on a desktop they are only built when CST_JNI_INCLUDE_DIR names a JDK's
+# include directory explicitly. Probing for jni.h automatically was wrong --
+# CI runners ship a JDK, so an ordinary `cmake --build` enabled a target that
+# needs the platform header (jni_md.h) from a subdirectory and failed.
+set(CST_JNI_INCLUDE_DIR "" CACHE PATH
+    "JDK include directory holding jni.h (desktop JNI builds only)")
+set(_CST_JNI_INCS "")
+if(CST_JNI_INCLUDE_DIR AND EXISTS "${CST_JNI_INCLUDE_DIR}/jni.h")
+  list(APPEND _CST_JNI_INCS "${CST_JNI_INCLUDE_DIR}")
+  foreach(_md linux darwin win32)
+    if(EXISTS "${CST_JNI_INCLUDE_DIR}/${_md}/jni_md.h")
+      list(APPEND _CST_JNI_INCS "${CST_JNI_INCLUDE_DIR}/${_md}")
+    endif()
+  endforeach()
+endif()
 if(CST_BUILD_JNI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/android/jni/hermit_jni.c"
-   AND (ANDROID OR CST_JNI_INCLUDE_DIR))
+   AND (ANDROID OR _CST_JNI_INCS))
   add_library(hermit_jni SHARED app/android/jni/hermit_jni.c)
   set_target_properties(hermit_jni PROPERTIES
     OUTPUT_NAME hermit
@@ -349,7 +360,7 @@ if(CST_BUILD_JNI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/android/jni/hermit_
     include
     "${SD_DIR}/include"
     "${CJSON_DIR}"
-    "${CST_JNI_INCLUDE_DIR}"
+    ${_CST_JNI_INCS}
   )
   target_compile_definitions(hermit_jni PRIVATE _GNU_SOURCE)
   if(NOT WIN32)
@@ -366,7 +377,7 @@ if(CST_BUILD_JNI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/android/jni/hermit_
     get_filename_component(_CST_CURL_DIR "${CURL_LIBRARY}" DIRECTORY)
     target_link_directories(hermit_jni PRIVATE "${_CST_CURL_DIR}")
   endif()
-  message(STATUS "libhermit.so: enabled (jni.h in ${CST_JNI_INCLUDE_DIR})")
+  message(STATUS "libhermit.so: enabled (jni.h: ${_CST_JNI_INCS})")
 else()
   message(STATUS "libhermit.so: skipped (no jni.h; pass -DCST_JNI_INCLUDE_DIR=DIR to build it)")
 endif()
@@ -383,7 +394,7 @@ endif()
 option(CST_BUILD_FORGE_LUA "Build libforge_lua.so (Lua for forged apps)" ON)
 set(CST_LUA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua/src")
 if(CST_BUILD_FORGE_LUA AND EXISTS "${CST_LUA_DIR}/lua.h" AND
-   (ANDROID OR CST_JNI_INCLUDE_DIR))
+   (ANDROID OR _CST_JNI_INCS))
   # The library set from third_party/lua/src/Makefile (BASE_O), minus the
   # standalone interpreters. liolib and loadlib stay compiled — linit.c
   # names them in its opening table — but forge_lua.c removes `io` and
@@ -409,11 +420,11 @@ if(CST_BUILD_FORGE_LUA AND EXISTS "${CST_LUA_DIR}/lua.h" AND
   target_include_directories(forge_lua PRIVATE
     "${CST_LUA_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/shell/jni"
-    "${CST_JNI_INCLUDE_DIR}"
+    ${_CST_JNI_INCS}
   )
   target_compile_definitions(forge_lua PRIVATE LUA_USE_POSIX _GNU_SOURCE)
   target_link_libraries(forge_lua PRIVATE m ${CMAKE_DL_LIBS})
-  message(STATUS "libforge_lua.so: enabled (jni.h in ${CST_JNI_INCLUDE_DIR})")
+  message(STATUS "libforge_lua.so: enabled (jni.h: ${_CST_JNI_INCS})")
 else()
   message(STATUS "libforge_lua.so: skipped (no jni.h; pass -DCST_JNI_INCLUDE_DIR=DIR to build it)")
 endif()
