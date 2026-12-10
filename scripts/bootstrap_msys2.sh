@@ -14,7 +14,7 @@ if [[ "${MSYSTEM:-}" != UCRT64 ]]; then
   exit 1
 fi
 
-REPO_URL="${CST_AGENT_REPO:-https://git.whcself.xyz/WHC/CST-agent.git}"
+REPO_URL="${CST_AGENT_REPO:-https://github.com/WHC2006/hermit.git}"
 DIR="${1:-}"
 if [[ -z "$DIR" ]]; then
   if [[ -f CMakeLists.txt && -d src ]]; then

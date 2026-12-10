@@ -218,7 +218,7 @@ cat > "$APPDIR/usr/share/metainfo/hermit.appdata.xml" <<META
       the browser front end instead.
     </p>
   </description>
-  <url type="homepage">https://git.whcself.xyz/WHC/Hermit</url>
+  <url type="homepage">https://github.com/WHC2006/hermit</url>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <launchable type="desktop-id">hermit.desktop</launchable>

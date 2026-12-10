@@ -7,7 +7,7 @@
 set -euo pipefail
 
 main() {
-  local repo_url="${HERMIT_REPO:-${CST_AGENT_REPO:-https://git.whcself.xyz/WHC/Hermit.git}}"
+  local repo_url="${HERMIT_REPO:-${CST_AGENT_REPO:-https://github.com/WHC2006/hermit.git}}"
   local dir="" pull=1 changed=0 arg
   for arg in "$@"; do
     case "$arg" in

@@ -26,7 +26,7 @@ Runtime 的机器会得到一条提示并建议用 `hermit --web`，而不是一
 
 ### 安装包
 
-从 [Release](https://git.whcself.xyz/WHC/Hermit/releases) 下载
+从 [Release](https://github.com/WHC2006/hermit/releases) 下载
 `hermit-VERSION-windows-x86_64-setup.exe` 运行即可：按当前用户安装到
 `%LOCALAPPDATA%\Programs\hermit`（不需要管理员），把这个目录加进**用户** PATH，
 开始菜单里放一个 **Hermit**（在用户目录启动 `hermit --app`，即上面的应用窗口）。
@@ -42,10 +42,10 @@ API key 和设置在 `%APPDATA%\hermit`（无此目录时回退到旧的 `%APPDA
 在 PowerShell 里（Windows PowerShell 5.1 或 PowerShell 7 都行）：
 
 ```powershell
-irm https://git.whcself.xyz/WHC/Hermit/raw/branch/main/scripts/install_windows.ps1 | iex
+irm https://raw.githubusercontent.com/WHC2006/hermit/main/scripts/install_windows.ps1 | iex
 ```
 
-脚本从 Gitea Release 下载 `hermit-VERSION-windows-x86_64.zip`，校验 `.sha256`，
+脚本从 GitHub Release 下载 `hermit-VERSION-windows-x86_64.zip`，校验 `.sha256`，
 装到 `%LOCALAPPDATA%\Programs\hermit`，并把这个目录加进**用户** PATH。装完新开一个终端：
 
 ```bat
@@ -72,7 +72,8 @@ hermit-update -Version 1.2.8  :: 指定版本
 | `-Prefix D:\tools\hermit` | `HERMIT_PREFIX` / `CST_PREFIX` | 安装目录 |
 | `-Zip FILE` | | 用本地 zip，不联网 |
 | `-NoPath` | | 不改用户 PATH |
-| | `CST_GITEA` / `CST_REPO` | 换 Gitea 服务器或仓库（默认 `WHC/Hermit`） |
+| | `HERMIT_REPO` / `CST_REPO` | 换仓库 `owner/name`（默认 `WHC2006/hermit`） |
+| | `HERMIT_GITEA` / `CST_GITEA` | 改从 Gitea/Forgejo 镜像下载 |
 
 不想用脚本的话，把 zip 解压到任意目录直接运行 `hermit.exe` 也可以。
 
@@ -173,7 +174,7 @@ windows-x86_64/
 ### 在 Linux 上交叉编译
 
 ```bash
-git clone https://git.whcself.xyz/WHC/Hermit.git
+git clone https://github.com/WHC2006/hermit.git
 cd Hermit
 scripts/bootstrap_windows.sh
 ```
@@ -196,7 +197,7 @@ MINGW64 链接 msvcrt，UTF-8 清单不起作用）：
 
 ```bash
 pacman -S --needed git
-git clone https://git.whcself.xyz/WHC/Hermit.git
+git clone https://github.com/WHC2006/hermit.git
 cd Hermit
 scripts/bootstrap_msys2.sh
 ```
@@ -212,7 +213,7 @@ scripts/bootstrap_msys2.sh
 ### 发布
 
 CI：推 `main` 或 `v*` tag 且 `windows` 任务成功后，自动把 zip、安装包和各自的 `.sha256` 发到
-Gitea Release `vVERSION`（版本来自 `include/cst_version.h`；同名资源替换）。仓库 Secrets
+GitHub Release `vVERSION`（版本来自 `include/cst_version.h`；同名资源替换）。仓库 Secrets
 可设 `RELEASE_TOKEN`（`write:repository`），没有则用 Actions 自带 token。
 
 本地：

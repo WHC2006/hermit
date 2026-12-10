@@ -202,9 +202,9 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 `src/update.c` 里没有下载代码的原因——写了一半、验证了一半的下载比直接告诉
 用户去哪儿拿更糟。
 
-发布 API 默认是 `https://git.whcself.xyz/api/v1/repos/WHC/Hermit/releases/latest`
-（Gitea 的 GitHub 兼容接口）。自建实例不用改源码：`HERMIT_GITEA` 换主机、
-`HERMIT_REPO` 换 `owner/name`（`CST_` 前缀同样认）。
+发布 API 默认是 `https://api.github.com/repos/WHC2006/hermit/releases/latest`。
+自建镜像不用改源码：`HERMIT_REPO` 换 `owner/name`；指到 Gitea/Forgejo 时再设
+`HERMIT_GITEA`，路径自动变成 `/api/v1/repos/...`（`CST_` 前缀同样认）。
 
 未命中路由 → `404 {"error":"not found"}`；需要 token 而没给 → `401`。
 轮次运行中（或另一个修改正在进行）时，`sessions/new`、`sessions/switch`、`sessions/delete`、

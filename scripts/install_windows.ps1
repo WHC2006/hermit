@@ -1,13 +1,13 @@
-# Install or update Hermit on Windows from a Gitea release.
+# Install or update Hermit on Windows from a GitHub release.
 #
-#   irm https://git.whcself.xyz/WHC/Hermit/raw/branch/main/scripts/install_windows.ps1 | iex
+#   irm https://raw.githubusercontent.com/WHC2006/hermit/main/scripts/install_windows.ps1 | iex
 #   powershell -ExecutionPolicy Bypass -File install_windows.ps1 [-Version 1.2.6] [-Prefix DIR] [-Zip FILE] [-NoPath]
 #
 # Installs into %LOCALAPPDATA%\Programs\hermit (no admin rights needed),
 # adds it to the user PATH and leaves hermit-update.cmd beside the exe,
 # which reruns this script for that folder. Environment overrides:
-# HERMIT_VERSION / CST_VERSION, HERMIT_PREFIX / CST_PREFIX, CST_GITEA
-# (server URL), CST_REPO (owner/name).
+# HERMIT_VERSION / CST_VERSION, HERMIT_PREFIX / CST_PREFIX, HERMIT_REPO /
+# CST_REPO (owner/name), CST_GITEA (a Gitea/Forgejo mirror instead of GitHub).
 # Needs Windows 10 1903+ / Server 2022+ (UTF-8 process code page).
 # Keep this file ASCII: Windows PowerShell 5.1 reads BOM-less scripts in the
 # ANSI code page.
@@ -21,8 +21,9 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$Server = if ($env:CST_GITEA) { $env:CST_GITEA.TrimEnd("/") } else { "https://git.whcself.xyz" }
-$Repo = if ($env:CST_REPO) { $env:CST_REPO } else { "WHC/Hermit" }
+$Mirror = if ($env:HERMIT_GITEA) { $env:HERMIT_GITEA.TrimEnd("/") } elseif ($env:CST_GITEA) { $env:CST_GITEA.TrimEnd("/") } else { "" }
+$Server = if ($Mirror) { $Mirror } else { "https://api.github.com" }
+$Repo = if ($env:HERMIT_REPO) { $env:HERMIT_REPO } elseif ($env:CST_REPO) { $env:CST_REPO } else { "WHC2006/hermit" }
 if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA "Programs\hermit" }
 $Prefix = [IO.Path]::GetFullPath($Prefix)
 
@@ -35,7 +36,8 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ("hermit-install-" + [Guid]::NewGui
 New-Item -ItemType Directory -Force $work | Out-Null
 try {
   if (-not $Zip) {
-    $api = "$Server/api/v1/repos/$Repo/releases"
+    # GitHub and Gitea answer the same JSON; only the path prefix differs.
+    $api = if ($Mirror) { "$Server/api/v1/repos/$Repo/releases" } else { "$Server/repos/$Repo/releases" }
     $url = if (-not $Version -or $Version -eq "latest") { "$api/latest" } else { "$api/tags/v$($Version.TrimStart('v'))" }
     Write-Host "==> $url"
     try {

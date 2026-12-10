@@ -7,7 +7,7 @@
 # Output: dist/windows-x86_64/ and dist/hermit-VERSION-windows-x86_64.zip
 set -euo pipefail
 
-REPO_URL="${CST_AGENT_REPO:-https://git.whcself.xyz/WHC/CST-agent.git}"
+REPO_URL="${CST_AGENT_REPO:-https://github.com/WHC2006/hermit.git}"
 DIR="${1:-}"
 if [[ -z "$DIR" ]]; then
   if [[ -f CMakeLists.txt && -d src ]]; then

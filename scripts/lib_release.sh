@@ -41,12 +41,13 @@ cst_host_release_arch() {
   esac
 }
 
-# Download URL candidates for a Gitea/GitHub release asset.
+# Download URL candidates for a release asset: GitHub by default, a
+# Gitea/Forgejo mirror when CST_GITEA/HERMIT_GITEA names one.
 #   cst_release_asset_urls VER NAME  -> prints urls
 cst_release_asset_urls() {
   local ver="$1" name="$2"
-  local server="${CST_GITEA:-${GITHUB_SERVER_URL:-https://git.whcself.xyz}}"
-  local repo="${CST_REPO:-${GITHUB_REPOSITORY:-WHC/Hermit}}"
+  local server="${HERMIT_GITEA:-${CST_GITEA:-${GITHUB_SERVER_URL:-https://github.com}}}"
+  local repo="${HERMIT_REPO:-${CST_REPO:-${GITHUB_REPOSITORY:-WHC2006/hermit}}}"
   printf '%s\n' \
     "$server/$repo/releases/download/v$ver/$name" \
     "https://ghfast.top/$server/$repo/releases/download/v$ver/$name"

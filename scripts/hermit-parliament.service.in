@@ -1,6 +1,6 @@
 [Unit]
 Description=Hermit parliament seat service
-Documentation=https://git.whcself.xyz/WHC/Hermit
+Documentation=https://github.com/WHC2006/hermit
 After=network-online.target
 Wants=network-online.target
 

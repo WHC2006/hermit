@@ -121,12 +121,22 @@ static void test_url(void) {
   size_t n = cst_update_check_url(url, sizeof(url));
   CHECK(n > 0, "a default release URL");
   CHECK(n == strlen(url), "the length is the string's");
-  CHECK(strstr(url, "/api/v1/repos/") != NULL, "a Gitea-API path");
+  CHECK(strncmp(url, "https://api.github.com/repos/", 29) == 0,
+        "GitHub's API by default");
+  CHECK(strstr(url, "WHC2006/hermit") != NULL, "the upstream repository");
   CHECK(strstr(url, "/releases/latest") != NULL, "the latest release");
   CHECK(strncmp(url, "https://", 8) == 0, "absolute, not relative");
 
-  /* The fork case: a self-hosted instance does not have to patch the
-   * source, so an env var must actually reach the URL. */
+  /* A fork on GitHub only changes the repository part. */
+  setenv("HERMIT_REPO", "someone/fork", 1);
+  n = cst_update_check_url(url, sizeof(url));
+  CHECK(n > 0, "a repository override");
+  CHECK(strstr(url, "api.github.com/repos/someone/fork/") != NULL,
+        "the override is used");
+  unsetenv("HERMIT_REPO");
+
+  /* A self-hosted Gitea/Forgejo mirror does not have to patch the source:
+   * an env var must actually reach both the host and the path prefix. */
   setenv("HERMIT_GITEA", "https://git.example.org", 1);
   setenv("HERMIT_REPO", "someone/fork", 1);
   n = cst_update_check_url(url, sizeof(url));

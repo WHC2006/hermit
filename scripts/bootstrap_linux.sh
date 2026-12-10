@@ -175,7 +175,7 @@ install_from_release() {
 }
 
 main() {
-  local repo_url="${HERMIT_REPO:-${CST_AGENT_REPO:-https://git.whcself.xyz/WHC/Hermit.git}}"
+  local repo_url="${HERMIT_REPO:-${CST_AGENT_REPO:-https://github.com/WHC2006/hermit.git}}"
   local prefix="${HERMIT_PREFIX:-${CST_AGENT_PREFIX:-$HOME/.local}}"
   local dir="" pull=1 changed=0 mode="${CST_INSTALL_MODE:-source}" arg
   for arg in "$@"; do

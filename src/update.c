@@ -2,9 +2,10 @@
  *
  * Two questions, deliberately answered separately:
  *
- *   1. What is the newest release?  A GitHub/Gitea-compatible
- *      `releases/latest` JSON. Every host Hermit ships on has one; the
- *      response carries `tag_name` and `html_url`, which is all this needs.
+ *   1. What is the newest release?  GitHub's `releases/latest` JSON, which
+ *      carries `tag_name` and `html_url` — all this needs. A self-hosted
+ *      Gitea/Forgejo mirror works too (HERMIT_GITEA), whose API differs only
+ *      in the path prefix.
  *   2. Am I newer than that?  A dotted-integer comparison on the tag. The
  *      tag is the release's own name (`v1.2.0`), the running version is
  *      cst_version.h, and both are plain MAJOR.MINOR.PATCH — a tag with
@@ -34,20 +35,26 @@
 
 #include <curl/curl.h>
 
-/** Where the release lives. Overridable so a self-hosted fork does not have
- *  to patch the source: HERMIT_REPO=owner/name and HERMIT_GITEA=host. */
-static void repo_parts(char *host, size_t host_sz, char *repo, size_t repo_sz) {
+/** Where the release lives: GitHub (api.github.com) by default, or a
+ *  Gitea/Forgejo instance when HERMIT_GITEA is set. HERMIT_REPO overrides
+ *  the owner/name, so a fork works on either host without patching this. */
+static void release_host(char *host, size_t host_sz, char *repo, size_t repo_sz,
+                         int *gitea) {
   const char *h = hermit_getenv("GITEA");
   const char *r = hermit_getenv("REPO");
-  snprintf(host, host_sz, "%s", (h && h[0]) ? h : "https://git.whcself.xyz");
-  snprintf(repo, repo_sz, "%s", (r && r[0]) ? r : "WHC/Hermit");
+  snprintf(repo, repo_sz, "%s", (r && r[0]) ? r : "WHC2006/hermit");
+  *gitea = (h && h[0]) ? 1 : 0;
+  snprintf(host, host_sz, "%s", *gitea ? h : "https://api.github.com");
 }
 
 size_t cst_update_check_url(char *out, size_t out_sz) {
-  char host[220], repo[220];
-  repo_parts(host, sizeof(host), repo, sizeof(repo));
-  int k = snprintf(out, out_sz, "%s/api/v1/repos/%s/releases/latest", host,
-                   repo);
+  char host[200], repo[200];
+  int gitea = 0;
+  release_host(host, sizeof(host), repo, sizeof(repo), &gitea);
+  int k = gitea ? snprintf(out, out_sz, "%s/api/v1/repos/%s/releases/latest",
+                           host, repo)
+                : snprintf(out, out_sz, "%s/repos/%s/releases/latest", host,
+                           repo);
   return (k > 0 && (size_t)k < out_sz) ? (size_t)k : 0;
 }
 
@@ -184,12 +191,17 @@ int cst_update_check(cst_update_t *out, int timeout_ms) {
   }
   json_string(json, "html_url", out->page, sizeof(out->page));
   if (!out->page[0]) {
-    char host[220], repo[220];
-    repo_parts(host, sizeof(host), repo, sizeof(repo));
-    /* 120 + 120 + "/releases" fits page[256] with room for the NUL; the
-     * precision also tells the compiler the bound it needs. */
-    snprintf(out->page, sizeof(out->page), "%.120s/%.120s/releases", host,
-             repo);
+    char host[200], repo[200];
+    int gitea = 0;
+    release_host(host, sizeof(host), repo, sizeof(repo), &gitea);
+    /* The precision tells the compiler the bound it needs: 120 + 120 + 10
+     * fits page[256] with room for the NUL. */
+    if (gitea)
+      snprintf(out->page, sizeof(out->page), "%.120s/%.120s/releases", host,
+               repo);
+    else
+      snprintf(out->page, sizeof(out->page),
+               "https://github.com/%.120s/releases", repo);
   }
   out->newer = cst_update_newer(out->latest, out->current);
   cst_buf_free(&r.body);

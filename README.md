@@ -4,6 +4,36 @@ A local coding agent in C11. One static binary, no runtime dependencies; TUI,
 browser UI, desktop window and Android app share the same engine. It can also
 turn a JSON UI spec into a signed, installable APK.
 
+## Install
+
+Releases: <https://github.com/WHC2006/hermit/releases> — seven packages, each
+with a `.sha256` sidecar.
+
+| Target | One command | Installs to |
+|---|---|---|
+| Linux x86_64 / x86 / aarch64 | `curl -fsSL https://raw.githubusercontent.com/WHC2006/hermit/main/scripts/install_linux.sh \| bash` | `~/.local/bin/hermit` |
+| Linux or macOS, from source | `curl -fsSL https://raw.githubusercontent.com/WHC2006/hermit/main/scripts/bootstrap_linux.sh \| bash -s -- --source` | `~/.local/bin/hermit` |
+| Windows (PowerShell 5.1+) | `irm https://raw.githubusercontent.com/WHC2006/hermit/main/scripts/install_windows.ps1 \| iex` | `%LOCALAPPDATA%\Programs\hermit\hermit.exe` |
+| Termux | `curl -fsSL https://raw.githubusercontent.com/WHC2006/hermit/main/scripts/bootstrap_termux.sh \| bash` | `$PREFIX/bin/hermit` |
+| AppImage | download `Hermit-<ver>-x86_64.AppImage`, `chmod +x`, run it | one file, any directory |
+| Android | download `hermit-<ver>-arm64-v8a.apk`, open it (or `adb install`) | launcher icon |
+
+`install_linux.sh` takes the prebuilt static musl tarball for the host and
+verifies its checksum — no compiler, no git, no checkout. `--prefix DIR`,
+`--version VER`, `HERMIT_PREFIX` and `HERMIT_VERSION` override the defaults;
+`HERMIT_GITEA=https://your.mirror` downloads from a Gitea/Forgejo mirror.
+
+Installed layout (Linux/Windows): the `hermit` binary plus a `hermit-update`
+helper next to it, which reruns the installer for that prefix. Configuration
+and provider keys live in `~/.config/hermit/` (`%APPDATA%\hermit` on Windows);
+sessions live in `<workspace>/.agent/sessions/`. Linux installs also carry
+`share/doc/hermit/{LICENSE,README.md,VERSION}` and
+`share/hermit/hermit-icons.ttf`.
+
+The binary reports a newer release when one is published: the version chip and
+`GET /api/update` ask GitHub's `releases/latest`. Nothing is downloaded or
+replaced by that check.
+
 ## Usage
 
 ```bash
