@@ -378,8 +378,9 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           notes="Hermit $TAG. Static Linux tarballs (x86_64, x86, aarch64),
-          Windows zip and NSIS installer, an AppImage that opens a WebKitGTK
-          window, and the arm64-v8a APK. Every artifact has a .sha256 sidecar."
+          Windows zip and NSIS installer (bundled shell: lazybox full profile,
+          446 applets), an AppImage that opens a WebKitGTK window, and the
+          arm64-v8a APK. Every artifact has a .sha256 sidecar."
           have=$(sed -n 's/^#define CST_VERSION_\(MAJOR\|MINOR\|PATCH\) \([0-9]*\)$/\2/p' \
             include/cst_version.h | paste -sd.)
           [ "$TAG" = "v$have" ] || {

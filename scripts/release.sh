@@ -72,7 +72,7 @@ Linux (static, musl): hermit-$ver-linux-{x86_64,x86,aarch64}.tar.gz — extract 
 
 Linux desktop: Hermit-$ver-x86_64.AppImage — chmod +x and double-click, or run with --app. The window is a real GTK/WebKitGTK window; without WebKitGTK on the machine the same file falls back to the browser front end.
 
-Windows x86_64: hermit-$ver-windows-x86_64.zip — extract, run hermit.exe, or use install_windows.ps1. The start-menu entry opens the WebView2 window (--app). hermit-$ver-windows-x86_64-setup.exe is the same tree as a per-user NSIS installer.
+Windows x86_64: hermit-$ver-windows-x86_64.zip — extract, run hermit.exe, or use install_windows.ps1. The start-menu entry opens the WebView2 window (--app). hermit-$ver-windows-x86_64-setup.exe is the same tree as a per-user NSIS installer. The bundled shell is lazybox's full profile (446 applets), so run_shell finds the same tools on Windows as on Linux.
 
 Android (arm64-v8a, API 24+): hermit-$ver-arm64-v8a.apk.
 
