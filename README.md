@@ -1,8 +1,14 @@
 # Hermit
 
-A local coding agent in C11. One static binary, no runtime dependencies; TUI,
-browser UI, desktop window and Android app share the same engine. It can also
-turn a JSON UI spec into a signed, installable APK.
+Hermit is a coding agent written in C11 and shipped as one static binary: model
+transport, tools, sessions, sandbox, web server and APK builder all live in the
+same process — no daemon, no Node/Python/JVM. The same engine drives four front
+ends (TUI, browser UI over HTTP/SSE, native desktop window, Android app), and
+what it does is constrained rather than promised: shell calls and file writes run
+under Landlock/seccomp, Seatbelt or a low-integrity token; edits are checked by
+the language server that owns the file before the tool returns; sessions survive
+a refresh; and the math kernel answers only what it can verify. It can also
+compile a declarative JSON screen spec into a signed, installable APK.
 
 ## Install
 
