@@ -168,10 +168,14 @@ windows-x86_64/
 装了 `makensis`（NSIS）时还有安装包 `dist/hermit-VERSION-windows-x86_64-setup.exe`
 （脚本在 `scripts/windows/hermit.nsi`）。
 第三方依赖（curl、ncurses）都按固定版本从源码编译、静态链接，shell 的 lazybox（MIT）
-同理由 `scripts/build_third_party_mingw.sh lazybox` 从源码构建；它除了 `sh` 语法，还带
-`ls grep sed find xargs sort head tail wc tee printf seq sleep diff awk tar gzip` 这些
-agent 常用的工具（`awk` 是实用子集：没有数组和自定义函数；`gzip`/`tar -z` 用自带的
-DEFLATE，可与 GNU gzip 互相读写）。WebView2 SDK
+同理由 `scripts/build_third_party_mingw.sh lazybox` 从源码构建。它按 lazybox 的 **full
+profile** 编译（446 个注册名，和上游 `make check` 跑的是同一个预设），所以 Windows 侧
+的 `run_shell` 不是裁剪过的子集：除了 `sh` 语法，文本（`cat head tail wc sort uniq cut
+tr sed awk diff`）、查找（`grep find xargs which`）、文件（`cp mv rm ln stat readlink
+mktemp`）、归档（`tar gzip gunzip zcat cpio`）、哈希（`sha256sum md5sum`）、进程（`ps
+kill pgrep pkill timeout nohup`）、环境（`env id whoami uname date hostname`）、磁盘
+（`dd df du blkid`）和网络（`wget nc ping`）都在（`awk` 是实用子集：没有数组和自定义
+函数；`gzip`/`tar -z` 用自带的 DEFLATE，可与 GNU gzip 互相读写）。WebView2 SDK
 （只用到头文件和 `WebView2Loader.dll`）由 `scripts/get_webview2.sh` 从 NuGet 取，
 `bootstrap_windows.sh` 会自动调用。
 

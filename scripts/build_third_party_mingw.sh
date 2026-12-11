@@ -14,7 +14,9 @@ JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 CURL_TAG=curl-8_22_0
 PDCURSES_TAG=3.9
 NCURSES_VER=6.6
-LAZYBOX_REV=${LAZYBOX_REV:-d0b98d4}
+# lazybox pins a commit, not a version: the full profile (446 applets, shell
+# included) is what the Windows build ships, the same preset `make check` runs.
+LAZYBOX_REV=${LAZYBOX_REV:-ebe2776f7c021d8b3e8b88f3705220944326887f}
 
 mkdir -p "$TP" "$PREFIX"
 need_cmd() { command -v "$1" >/dev/null || { echo "missing: $1" >&2; exit 1; }; }
@@ -125,7 +127,8 @@ build_lazybox() {
   # MIT, unlike busybox-w32: no GPL source-availability dance for the release.
   checkout https://github.com/WHC2006/lazybox.git "$TP/lazybox-src" "$LAZYBOX_REV"
   ( cd "$TP/lazybox-src" && make -s clean >/dev/null 2>&1 || true
-    make -s -j"$JOBS" windows WIN_CC="${T}gcc" WIN_AR="${T}ar" >/dev/null )
+    make -s -j"$JOBS" PROFILE=full windows \
+      WIN_CC="${T}gcc" WIN_AR="${T}ar" >/dev/null )
   mkdir -p "$TP/lazybox"
   cp -f "$TP/lazybox-src/lazybox.exe" "$TP/lazybox/lazybox.exe"
   cp -f "$TP/lazybox-src/LICENSE" "$TP/lazybox/LICENSE.lazybox"
