@@ -4,7 +4,7 @@
 #   scripts/win_test.sh [-b BUILD_DIR] [-v "en zh"] [-u "Administrator tester 测试"] [-f FILTER]
 #
 # BUILD_DIR (default build-win) must contain test_*.exe from the MinGW build;
-# busybox.exe is taken from third_party/busybox/. VMs that are not running are
+# lazybox.exe is taken from third_party/lazybox/. VMs that are not running are
 # started and stopped again afterwards. Exit status is the number of failed
 # variant/user runs.
 set -euo pipefail
@@ -32,7 +32,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/bundle/bin" "$stage/bundle/data/tests"
 cp "${exes[@]}" "$stage/bundle/bin/"
-for f in "$BUILD"/*.dll "$ROOT/third_party/busybox/busybox.exe"; do
+for f in "$BUILD"/*.dll "$ROOT/third_party/lazybox/lazybox.exe"; do
   [[ -f "$f" ]] && cp "$f" "$stage/bundle/bin/"
 done
 cp -r "$ROOT/tests/fixtures" "$stage/bundle/data/tests/"

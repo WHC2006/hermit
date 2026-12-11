@@ -256,6 +256,17 @@ int os_rename_replace(const char *from, const char *to) {
 int os_config_dir(char *out, size_t out_sz) {
   if (!out || out_sz < 8)
     return -1;
+  /* An explicit dir wins everywhere: portable installs on a stick, test
+   * harnesses, and wine/Win32, where XDG_CONFIG_HOME is not passed to the
+   * program and %APPDATA% is pinned to the wine prefix. */
+  const char *ovr = hermit_getenv("CONFIG_DIR");
+  if (ovr && ovr[0] && os_path_is_abs(ovr)) {
+    int w = snprintf(out, out_sz, "%s", ovr);
+    if (w < 0 || (size_t)w >= out_sz)
+      return -1;
+    os_path_norm_slashes(out);
+    return 0;
+  }
   char neu[OS_PATH_MAX], old[OS_PATH_MAX];
 #ifdef _WIN32
   const char *base = getenv("XDG_CONFIG_HOME");
@@ -551,10 +562,15 @@ int os_resolve_shell(char *out, size_t out_sz) {
   if (os_exe_dir(dir, sizeof(dir)) == 0) {
 #ifdef _WIN32
     char cand[OS_PATH_MAX];
-    if (os_path_join(cand, sizeof(cand), dir, "busybox.exe") == 0 &&
-        file_exists(cand)) {
-      snprintf(out, out_sz, "%s", cand);
-      return 0;
+    /* lazybox.exe ships with the release; busybox.exe is still accepted so an
+     * existing install keeps working after an in-place upgrade. */
+    static const char *const bundled[] = {"lazybox.exe", "busybox.exe"};
+    for (int i = 0; i < (int)(sizeof(bundled) / sizeof(bundled[0])); i++) {
+      if (os_path_join(cand, sizeof(cand), dir, bundled[i]) == 0 &&
+          file_exists(cand)) {
+        snprintf(out, out_sz, "%s", cand);
+        return 0;
+      }
     }
 #else
     char cand[OS_PATH_MAX];
@@ -566,7 +582,7 @@ int os_resolve_shell(char *out, size_t out_sz) {
 #endif
   }
 #ifdef _WIN32
-  snprintf(out, out_sz, "%s", "busybox.exe");
+  snprintf(out, out_sz, "%s", "lazybox.exe");
   return 0;
 #else
   /* Termux: $PREFIX/bin/sh */
@@ -892,8 +908,9 @@ int os_run_shell_c(const char *cwd, const char *cmd, size_t max_out,
   return os_run_shell_ex(cwd, cmd, max_out, r, NULL, NULL);
 }
 
-/* busybox: busybox sh -c cmd ; /bin/sh: sh -c cmd. argv needs 5 slots and
- * points into shell. */
+/* busybox/lazybox: <shell> sh -c cmd ; /bin/sh: sh -c cmd. argv needs 5 slots
+ * and points into shell. Both bundled shells are multi-call binaries that
+ * dispatch on their first argument. */
 static int shell_argv(char *shell, size_t shell_sz, const char *cmd,
                       const char *argv[5]) {
   if (!cmd || os_resolve_shell(shell, shell_sz) != 0)
@@ -909,7 +926,7 @@ static int shell_argv(char *shell, size_t shell_sz, const char *cmd,
     base = s + 1;
   int i = 0;
   argv[i++] = shell;
-  if (strncmp(base, "busybox", 7) == 0)
+  if (strncmp(base, "busybox", 7) == 0 || strncmp(base, "lazybox", 7) == 0)
     argv[i++] = "sh";
   argv[i++] = "-c";
   argv[i++] = cmd;

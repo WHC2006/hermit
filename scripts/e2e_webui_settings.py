@@ -13,6 +13,17 @@ import json, os, shutil, stat, subprocess, sys, tempfile, threading, time, urlli
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BIN = os.environ.get("CST_AGENT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "cst-agent"))
+# Under wine terminate() kills the wrapper, not the Win32 process (see
+# e2e_webui_ask.py), so 128+15 is not a crash.
+WINE = os.environ.get("CST_E2E_WINE") == "1"
+
+
+def clean_exit(rc):
+    if rc is None:
+        return False
+    return 0 <= rc < 128 or (WINE and rc in (-15, 143))
+
+
 THINK = ["好的，我先看看工作区里", "有哪些文件，然后用中文", "回答这个问题。😀 结束"]
 ANSWER = "这是中文回答。"
 GOOD_KEYS = {"sk-good", "sk-good2"}
@@ -160,6 +171,13 @@ with open(cfgdir + "/models.json", "w") as f:
                           {"match": "fake-text", "vision": False}]}, f)
 env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home + "/.config",
            XDG_DATA_HOME=home + "/.local/share", XDG_CACHE_HOME=home + "/.cache")
+# Under wine the agent is a Windows binary: wine drops XDG_CONFIG_HOME and
+# pins %APPDATA% to its own prefix, so name the config dir explicitly.  Wine
+# also finds its prefix under the $HOME this dict just replaced, so keep the
+# real one or it refuses to start.
+if os.environ.get("CST_E2E_WINE") == "1":
+    env.setdefault("WINEPREFIX", os.path.expanduser("~/.wine"))
+    env["CST_CONFIG_DIR"] = home + "/.config/hermit"
 for k in ("DEEPSEEK_API_KEY", "FAKEB_API_KEY", "OPENAI_API_KEY", "CST_API_KEY"):
     env.pop(k, None)
 procs = []
@@ -187,7 +205,7 @@ def stop(p):
     except subprocess.TimeoutExpired:
         p.kill()
         check(False, "server hung on SIGTERM")
-    check(p.returncode is not None and 0 <= p.returncode < 128, "clean exit (%s)" % p.returncode)
+    check(clean_exit(p.returncode), "clean exit (%s)" % p.returncode)
 
 
 def leaked(raw):
@@ -265,7 +283,10 @@ try:
     creds = cfgdir + "/credentials"
     cr = open(creds).read() if os.path.exists(creds) else ""
     check("fakeb.api_key=sk-good" in cr, "the key was saved to credentials")
-    if os.name == "posix" and os.path.exists(creds):
+    # under wine the file is created by the Windows API, which has no 0600; the
+    # protection there is the ACL on the profile, so the mode check is skipped
+    if os.name == "posix" and os.path.exists(creds) and \
+       os.environ.get("CST_E2E_WINE") != "1":
         check(stat.S_IMODE(os.stat(creds).st_mode) == 0o600, "credentials is 0600")
     code, d, _ = call(base, "/api/models")
     ms = {m["id"]: m for m in d.get("models", [])}

@@ -14,7 +14,7 @@ AppImage 与 APK 是**单文件双击即用**；Windows 的 zip 与 NSIS 安装�
 
 每个产物都带 `LICENSE`（MPL-2.0），随二进制一起分发：tar.gz 与 zip 在包根
 （Linux 叫 `LICENSE`，Windows 叫 `LICENSE.txt`，同一目录还有
-`LICENSE.busybox`、`LICENSE.WebView2.txt`），NSIS 安装包把它装进
+`LICENSE.lazybox`、`LICENSE.WebView2.txt`），NSIS 安装包把它装进
 `%LOCALAPPDATA%\Programs\hermit\LICENSE.txt`，AppImage 里是
 `usr/share/doc/hermit/LICENSE`，APK 里是 `assets/LICENSE.txt`。
 

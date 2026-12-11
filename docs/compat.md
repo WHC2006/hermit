@@ -185,7 +185,7 @@ Chinese VMs as Administrator, a standard user and a Chinese user name):
       asks to rerun; `curl ...` runs without asking; `/sandbox reset-labels`
       restores the label
 - [ ] Esc during `sleep 30 & sleep 30` returns at once and leaves no
-      `busybox.exe` behind
+      `lazybox.exe` behind
 
 macOS specifics:
 

@@ -556,7 +556,7 @@ static void os_label(char *out, size_t n) {
   char ver[64];
   os_windows_version(ver, sizeof(ver));
   snprintf(out, n,
-           "%s; run_shell is busybox sh (POSIX syntax and applets; write paths "
+           "%s; run_shell is lazybox sh (POSIX syntax and applets; write paths "
            "as C:/dir or relative, Windows programs like git or python run "
            "from PATH)",
            ver);

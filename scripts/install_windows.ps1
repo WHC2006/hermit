@@ -72,7 +72,8 @@ try {
 
   New-Item -ItemType Directory -Force $Prefix | Out-Null
   # A running exe cannot be overwritten but can be renamed out of the way.
-  foreach ($name in @("hermit.exe", "busybox.exe")) {
+  # busybox.exe is only present in installs from 1.2.x and earlier.
+  foreach ($name in @("hermit.exe", "lazybox.exe", "busybox.exe")) {
     $dst = Join-Path $Prefix $name
     $old = "$dst.old"
     if (Test-Path $old) { Remove-Item -Force $old -ErrorAction SilentlyContinue }

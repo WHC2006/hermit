@@ -145,6 +145,10 @@ ws = tempfile.mkdtemp(prefix="cst-sess-")
 home = tempfile.mkdtemp(prefix="cst-home-")
 env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home + "/.config",
            XDG_DATA_HOME=home + "/.local/share", XDG_CACHE_HOME=home + "/.cache")
+# under wine name the config dir explicitly (see e2e_webui_settings.py)
+if os.environ.get("CST_E2E_WINE") == "1":
+    env.setdefault("WINEPREFIX", os.path.expanduser("~/.wine"))
+    env["CST_CONFIG_DIR"] = home + "/.config/hermit"
 for k in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "CST_API_KEY"):
     env.pop(k, None)
 log = open(ws + "/server.log", "w+")

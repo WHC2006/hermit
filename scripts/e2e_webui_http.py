@@ -10,6 +10,17 @@ import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BIN = os.environ.get("CST_AGENT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "cst-agent"))
+# Under wine terminate() kills the wrapper, not the Win32 process (see
+# e2e_webui_ask.py), so 128+15 is not a crash.
+WINE = os.environ.get("CST_E2E_WINE") == "1"
+
+
+def clean_exit(rc):
+    if rc is None:
+        return False
+    return 0 <= rc < 128 or (WINE and rc in (-15, 143))
+
+
 REQS = []
 
 
@@ -118,7 +129,7 @@ def stop(p, name):
         p.kill()
         check(False, name + " hung on SIGTERM")
         return
-    check(0 <= p.returncode < 128, "%s exits cleanly (%s)" % (name, p.returncode))
+    check(clean_exit(p.returncode), "%s exits cleanly (%s)" % (name, p.returncode))
 
 
 api = ThreadingHTTPServer(("127.0.0.1", 0), Api)

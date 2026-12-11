@@ -79,9 +79,15 @@ home = tempfile.mkdtemp(prefix="cst-home-")
 env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home + "/.config",
            XDG_DATA_HOME=home + "/.local/share", XDG_CACHE_HOME=home + "/.cache",
            GIT_CONFIG_NOSYSTEM="1")
+# under wine name the config dir explicitly (see e2e_webui_settings.py)
+if os.environ.get("CST_E2E_WINE") == "1":
+    env.setdefault("WINEPREFIX", os.path.expanduser("~/.wine"))
+    env["CST_CONFIG_DIR"] = home + "/.config/hermit"
 for k in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "CST_API_KEY"):
     env.pop(k, None)
-have_git = shutil.which("git") is not None
+# The agent runs git itself; under wine it is a Windows program that cannot run
+# the host's git (a shell script), so the git-backed checks are skipped.
+have_git = shutil.which("git") is not None and os.environ.get("CST_E2E_WINE") != "1"
 if have_git:
     git("init", "-q")
     git("config", "user.email", "e2e@example.com")

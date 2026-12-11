@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build pinned third-party deps for Windows x86_64 (mingw-w64, UCRT) into
-# third_party/prefix-mingw, plus busybox-w32 into third_party/busybox.
-#   nix-shell shell-win.nix --run 'scripts/build_third_party_mingw.sh [all|curl|pdcurses|ncurses|busybox-w32]'
+# third_party/prefix-mingw, plus lazybox.exe into third_party/lazybox.
+#   nix-shell shell-win.nix --run 'scripts/build_third_party_mingw.sh [all|curl|pdcurses|ncurses|lazybox]'
 # Works the same from an MSYS2 UCRT64 shell (MINGW_HOST= uses unprefixed tools).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,7 +14,7 @@ JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 CURL_TAG=curl-8_22_0
 PDCURSES_TAG=3.9
 NCURSES_VER=6.6
-BUSYBOX_W32_REV=9b50a1e
+LAZYBOX_REV=${LAZYBOX_REV:-d0b98d4}
 
 mkdir -p "$TP" "$PREFIX"
 need_cmd() { command -v "$1" >/dev/null || { echo "missing: $1" >&2; exit 1; }; }
@@ -121,33 +121,29 @@ build_ncurses() {
   echo "ncurses $NCURSES_VER -> $PREFIX"
 }
 
-build_busybox_w32() {
-  checkout https://github.com/rmyorston/busybox-w32.git "$TP/busybox-w32" "$BUSYBOX_W32_REV"
-  cd "$TP/busybox-w32"
-  make -s mingw64u_defconfig >/dev/null
-  make -s -j"$JOBS" CROSS_COMPILE="$T" </dev/null
-  mkdir -p "$TP/busybox"
-  cp -f busybox.exe "$TP/busybox/busybox.exe"
-  cat >"$TP/busybox/LICENSE.busybox" <<EOF
-BusyBox is GPLv2. This busybox.exe is busybox-w32 ($BUSYBOX_W32_REV, Unicode build):
-https://github.com/rmyorston/busybox-w32
-Upstream BusyBox: https://busybox.net/
-EOF
-  ls -la "$TP/busybox/busybox.exe"
+build_lazybox() {
+  # MIT, unlike busybox-w32: no GPL source-availability dance for the release.
+  checkout https://github.com/WHC2006/lazybox.git "$TP/lazybox-src" "$LAZYBOX_REV"
+  ( cd "$TP/lazybox-src" && make -s clean >/dev/null 2>&1 || true
+    make -s -j"$JOBS" windows WIN_CC="${T}gcc" WIN_AR="${T}ar" >/dev/null )
+  mkdir -p "$TP/lazybox"
+  cp -f "$TP/lazybox-src/lazybox.exe" "$TP/lazybox/lazybox.exe"
+  cp -f "$TP/lazybox-src/LICENSE" "$TP/lazybox/LICENSE.lazybox"
+  ls -la "$TP/lazybox/lazybox.exe"
 }
 
 case "${1:-all}" in
 curl) build_curl ;;
 pdcurses) build_pdcurses ;;
 ncurses) build_ncurses ;;
-busybox-w32) build_busybox_w32 ;;
+lazybox) build_lazybox ;;
 all)
   build_curl
   build_ncurses
-  build_busybox_w32
+  build_lazybox
   ;;
 *)
-  echo "usage: $0 [all|curl|pdcurses|ncurses|busybox-w32]"
+  echo "usage: $0 [all|curl|pdcurses|ncurses|lazybox]"
   exit 1
   ;;
 esac

@@ -9,6 +9,18 @@ import json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.requ
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BIN = os.environ.get("CST_AGENT", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "cst-agent"))
+# Under wine the agent is started through a wrapper script, and terminate()
+# kills that wrapper instead of the Win32 process: the status is then the
+# wrapper's 128+15 and says nothing about how the agent exited.
+WINE = os.environ.get("CST_E2E_WINE") == "1"
+
+
+def clean_exit(rc):
+    if rc is None:
+        return False
+    return 0 <= rc < 128 or (WINE and rc in (-15, 143))
+
+
 REQS = []
 
 
@@ -167,7 +179,7 @@ finally:
     except subprocess.TimeoutExpired:
         p.kill()
         check(False, "server hung on SIGTERM")
-    check(p.returncode is not None and p.returncode < 128 and p.returncode >= 0, "clean exit (%s)" % p.returncode)
+    check(clean_exit(p.returncode), "clean exit (%s)" % p.returncode)
     log.close()
     shutil.rmtree(ws, ignore_errors=True)
 print("FAILED:", fails)

@@ -198,7 +198,8 @@ void cst_perms_suggest_prefix(const char *cmd, char *out, size_t out_sz) {
       "sudo", "su",   "doas",  "rm",   "dd",    "mkfs", "shutdown", "reboot",
       "sh",   "bash", "zsh",   "fish", "dash",  "env",  "xargs",    "eval",
       "exec", "nohup", "time", "nice", "timeout", "find", "chmod",  "chown",
-      "curl", "wget", "ssh",   "scp",  "node",  "perl", "ruby",     "busybox"};
+      "curl", "wget", "ssh",   "scp",  "node",  "perl", "ruby",     "busybox",
+      "lazybox"};
   out[0] = 0;
   if (!cmd)
     return;

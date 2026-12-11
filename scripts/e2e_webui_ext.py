@@ -17,6 +17,19 @@ BIN = os.environ.get("CST_AGENT", os.path.join(os.path.dirname(os.path.abspath(_
 SEEN = []   # the full last user message of every request
 
 
+def same_ws(p):
+    """The stored workspace path, compared the way the platform wrote it: under
+    wine the agent is a Windows program and stores `z:/tmp/...` for `/tmp/...`."""
+    if os.path.realpath(ws) == os.path.realpath(p):
+        return True
+    if os.environ.get("CST_E2E_WINE") == "1":
+        q = p.replace("\\", "/")
+        if len(q) > 1 and q[1] == ":":
+            q = q[2:]
+        return q.rstrip("/") == ws.rstrip("/")
+    return False
+
+
 class Api(BaseHTTPRequestHandler):
     """Answers "好的"; a prompt with "slow" takes 2 s."""
     def log_message(self, *a):
@@ -97,6 +110,10 @@ home = tempfile.mkdtemp(prefix="cst-home-")
 skill(ws, "demo", "演示用的 skill", "DEMO-INSTRUCTIONS: 先说你好。")
 env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home + "/.config",
            XDG_DATA_HOME=home + "/.local/share", XDG_CACHE_HOME=home + "/.cache")
+# under wine name the config dir explicitly (see e2e_webui_settings.py)
+if os.environ.get("CST_E2E_WINE") == "1":
+    env.setdefault("WINEPREFIX", os.path.expanduser("~/.wine"))
+    env["CST_CONFIG_DIR"] = home + "/.config/hermit"
 for k in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "CST_API_KEY"):
     env.pop(k, None)
 log = open(ws + "/server.log", "w+")
@@ -190,7 +207,7 @@ try:
     code, d = call(base, "/api/extensions/trust", {"on": True})
     check(code == 200 and d.get("trusted") is True, "trust the workspace (%s %s)" % (code, d))
     tw = settings().get("trusted_workspaces", [])
-    check(any(os.path.realpath(ws) == os.path.realpath(p) for p in tw), "settings.json lists it (%s)" % tw)
+    check(any(same_ws(p) for p in tw), "settings.json lists it (%s)" % tw)
     check(call(base, "/api/extensions")[1].get("trusted") is True, "the listing says trusted")
     code, d = call(base, "/api/extensions/trust", {"on": False})
     check(code == 200 and d.get("trusted") is False and not settings().get("trusted_workspaces"),

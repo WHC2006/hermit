@@ -1,7 +1,7 @@
 # Hermit on Windows
 
 原生 Windows 版：一个静态链接的 `hermit.exe`（UCRT，内嵌 UTF-8 清单）加一个
-`busybox.exe`（busybox-w32 Unicode 版）作为 shell，不需要管理员权限。唯一的额外 DLL 是
+`lazybox.exe`（MIT 的多调用 shell）作为 shell，不需要管理员权限。唯一的额外 DLL 是
 `WebView2Loader.dll`（165 KiB），只有 `hermit --app` 开窗口时用它。
 
 ## 应用窗口
@@ -94,8 +94,8 @@ windows-x86_64/
   hermit.exe             # 静态链接：curl（Schannel）、ncurses 6.6、winpthreads
   WebView2Loader.dll     # 只有 --app 用；运行时的 WebView2 由系统提供
   LICENSE.WebView2.txt
-  busybox.exe            # busybox-w32 Unicode 版，run_shell 用它的 sh
-  LICENSE.busybox
+  lazybox.exe            # MIT 多调用 shell，run_shell 用它的 sh
+  LICENSE.lazybox
   README.md              # 本文件
   VERSION
   hermit-update.cmd      # 调用旁边的 install_windows.ps1 升级本目录
@@ -167,7 +167,11 @@ windows-x86_64/
 两种方式产物一样：`dist/windows-x86_64/` 和 `dist/hermit-VERSION-windows-x86_64.zip`；
 装了 `makensis`（NSIS）时还有安装包 `dist/hermit-VERSION-windows-x86_64-setup.exe`
 （脚本在 `scripts/windows/hermit.nsi`）。
-第三方依赖（curl、ncurses、busybox-w32）都按固定版本从源码编译、静态链接；WebView2 SDK
+第三方依赖（curl、ncurses）都按固定版本从源码编译、静态链接，shell 的 lazybox（MIT）
+同理由 `scripts/build_third_party_mingw.sh lazybox` 从源码构建；它除了 `sh` 语法，还带
+`ls grep sed find xargs sort head tail wc tee printf seq sleep diff awk tar gzip` 这些
+agent 常用的工具（`awk` 是实用子集：没有数组和自定义函数；`gzip`/`tar -z` 用自带的
+DEFLATE，可与 GNU gzip 互相读写）。WebView2 SDK
 （只用到头文件和 `WebView2Loader.dll`）由 `scripts/get_webview2.sh` 从 NuGet 取，
 `bootstrap_windows.sh` 会自动调用。
 

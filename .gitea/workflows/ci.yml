@@ -156,7 +156,7 @@ jobs:
           path: |
             third_party/prefix-mingw-x86_64
             third_party/src
-            third_party/busybox
+            third_party/lazybox
           key: win-tp-v1-${{ hashFiles('scripts/build_third_party_mingw.sh', 'scripts/bootstrap_windows.sh') }}
           restore-keys: |
             win-tp-v1-

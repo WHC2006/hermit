@@ -53,7 +53,11 @@ BASE="http://127.0.0.1:$PORT"
 echo "   port $PORT"
 
 fail() { echo "FAIL: $1"; echo "--- events"; cat "$EVENTS" 2>/dev/null | head -40; exit 1; }
-# SIGTERM must shut the server down cleanly, even mid-turn (128+ = a crash)
+# SIGTERM must shut the server down cleanly, even mid-turn (128+ = a crash).
+# Under wine (CST_E2E_WINE=1) the signal goes to the wine wrapper, not to the
+# Win32 process, so the wrapper always reports 128+15 whatever the agent does;
+# such a status says nothing about the agent and is accepted.
+WINE="${CST_E2E_WINE:-0}"
 stop_server() {
   kill "$1" 2>/dev/null || return 0
   n=0
@@ -64,7 +68,11 @@ stop_server() {
   fi
   st=0
   wait "$1" 2>/dev/null || st=$?
-  [ "$st" -lt 128 ] || fail "$2 died with status $st on SIGTERM"
+  if [ "$WINE" = "1" ] && [ "$st" -eq 143 ]; then
+    echo "   (wine: wrapper killed by SIGTERM, status $st ignored)"
+  else
+    [ "$st" -lt 128 ] || fail "$2 died with status $st on SIGTERM"
+  fi
 }
 
 # 1. the page and the state endpoint

@@ -15,7 +15,7 @@ clang 和 TinyCC 都能编过（CI 里 TinyCC 跑完整 `make check`，见
 `.gitea/workflows/ci.yml:16-49`）。这带来两个直接后果：
 
 - **启动延迟在毫秒级**，适合被脚本、hook、CI 当普通命令调用；
-- **分发是一个文件**，Windows 版连 shell 都自带（busybox-w32），不需要 WSL 或 Git-Bash。
+- **分发是一个文件**，Windows 版连 shell 都自带（lazybox，MIT），不需要 WSL 或 Git-Bash。
 
 ### 1.2 内核级沙箱，而不是"提示模型别乱来"
 
@@ -114,7 +114,7 @@ TUI 和 `main.c` 被排除在库外（`Makefile:146-151`），所以客户端不
 ### 1.9 平台适配是"边界转换"，不是 `#ifdef` 堆
 
 Windows 版在 UTF-8 ↔ UTF-16 边界做转换（`src/os_win.c`），带 manifest 设代码页，
-shell 用 busybox-w32；Unix 侧 `os_compat.c` 吸收 POSIX 差异（`os_realpath`、`os_run_shell_c`、
+shell 用 lazybox；Unix 侧 `os_compat.c` 吸收 POSIX 差异（`os_realpath`、`os_run_shell_c`、
 `os_path_norm_slashes`……）。业务代码里几乎没有平台分支。
 
 ### 1.10 语言服务器：改完文件就自动诊断

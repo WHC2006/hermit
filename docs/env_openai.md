@@ -227,8 +227,9 @@ export OPENAI_MODEL='your-model'
 | `CST_AUTO_APPROVE=1` | 自动允许 shell/写文件（= `--approval yolo`；headless 默认开启） |
 | `CST_APPROVAL` | 审批模式 `ask` / `auto`（默认）/ `yolo` |
 | `CST_SANDBOX=off` | 关闭 run_shell 沙箱（Landlock / seccomp / macOS sandbox），`auto` 回落到只读白名单；`landlock` / `seccomp` 只允许该种 |
-| `CST_SHELL` | shell 解释器路径（覆盖 busybox/`sh`） |
-| `CST_EXE_DIR` | 可执行文件目录（Termux 旁路 busybox 时有用） |
+| `CST_SHELL` | shell 解释器路径（覆盖 lazybox/`sh`） |
+| `CST_EXE_DIR` | 可执行文件目录（Termux 旁路 lazybox/busybox 时有用） |
+| `CST_CONFIG_DIR` | 配置目录（默认 `~/.config/hermit` / `%APPDATA%\hermit`）；放 U 盘随身用或测试隔离时指定 |
 
 网络：连接超时 30 秒；300 秒内无数据视为超时；429 / 5xx / 连接错误在尚未收到任何内容时自动重试 3 次（1s、2s、4s 退避）。
 

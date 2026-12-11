@@ -373,7 +373,9 @@ int cst_session_rewrite(cst_session_t *s, const cst_message_t *msgs, int n) {
       fclose(s->fp);
       s->fp = NULL;
     }
-    if (rename(tmp, s->path) == 0) {
+    /* os_rename_replace: a plain rename() cannot replace an existing file on
+     * Windows, which made every rewind/compaction fail there. */
+    if (os_rename_replace(tmp, s->path) == 0) {
       /* Appends only: "r+b" would leave the position at 0 and the next
        * append would write over the transcript. */
       s->fp = fopen(s->path, "a+b");

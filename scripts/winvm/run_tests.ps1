@@ -1,6 +1,6 @@
 # Run cross-built test_*.exe inside the VM as the current user.
 #   run_tests.ps1 BUNDLE [FILTER]
-# BUNDLE holds bin\ (exes, busybox.exe) and data\ (repo-relative fixtures).
+# BUNDLE holds bin\ (exes, lazybox.exe) and data\ (repo-relative fixtures).
 # Each run copies data\ into a per-user work dir and uses it as the cwd.
 param([Parameter(Mandatory = $true)][string]$Bundle, [string]$Filter = '*')
 $ErrorActionPreference = 'Stop'

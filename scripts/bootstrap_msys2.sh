@@ -3,7 +3,7 @@
 #   scripts/bootstrap_msys2.sh [repo-dir]
 # Installs the UCRT64 toolchain with pacman, builds the same pinned static
 # deps as the Linux cross build (curl with Schannel, ncurses with the Windows
-# console patches, busybox-w32 Unicode), then a static hermit.exe with the
+# console patches, lazybox shell), then a static hermit.exe with the
 # UTF-8 manifest, runs the tests and packages dist/windows-x86_64/.
 # CST_SKIP_TESTS=1 skips ctest.
 set -euo pipefail
@@ -38,8 +38,8 @@ cd "$DIR"
 export MINGW_HOST= BUILD_CC=gcc
 [[ -f third_party/prefix-mingw/lib/libcurl.a ]] || scripts/build_third_party_mingw.sh curl
 [[ -f third_party/prefix-mingw/lib/libncursesw.a ]] || scripts/build_third_party_mingw.sh ncurses
-if [[ ! -f third_party/busybox/busybox.exe ]]; then
-  scripts/build_third_party_mingw.sh busybox-w32 || scripts/fetch_busybox_w32.sh
+if [[ ! -f third_party/lazybox/lazybox.exe ]]; then
+  scripts/build_third_party_mingw.sh lazybox
 fi
 
 echo "==> cmake (MSYS2 UCRT64, static, TUI)"
@@ -50,7 +50,7 @@ cmake --build build-msys2
 
 if [[ -z "${CST_SKIP_TESTS:-}" ]]; then
   echo "==> ctest"
-  cp -f third_party/busybox/busybox.exe build-msys2/
+  cp -f third_party/lazybox/lazybox.exe build-msys2/
   ctest --test-dir build-msys2 --output-on-failure
 fi
 

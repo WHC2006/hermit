@@ -28,6 +28,11 @@ third_party/PDCurses/
 third_party/ncurses-*/
 third_party/ncurses-*.tar.gz
 third_party/busybox-w32/
+# Built by scripts/build_third_party_mingw.sh lazybox (or fetch_lazybox.sh);
+# only the license and the README are tracked.
+third_party/lazybox/lazybox
+third_party/lazybox/lazybox.exe
+third_party/lazybox-src/
 # Downloaded by scripts/get_webview2.sh (SDK header + WebView2Loader.dll).
 third_party/webview2/
 third_party/busybox-src/

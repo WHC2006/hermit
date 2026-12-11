@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Assemble dist/windows-x86_64/ and dist/hermit-VERSION-windows-x86_64.zip
 # from the cross build (build-win-tui, else build-win; CST_WIN_BUILD=DIR
-# picks another, e.g. build-msys2) and busybox-w32.
+# picks another, e.g. build-msys2) and lazybox.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib_release.sh
@@ -16,9 +16,9 @@ else
   [[ -f "$EXE" ]] || EXE="$ROOT/build-win/hermit.exe"
   [[ -f "$EXE" ]] || EXE="$ROOT/build-win/cst-agent.exe"
 fi
-BB="$ROOT/third_party/busybox/busybox.exe"
+LX="$ROOT/third_party/lazybox/lazybox.exe"
 [[ -f "$EXE" ]] || { echo "no hermit.exe; build first" >&2; exit 1; }
-[[ -f "$BB" ]] || { echo "no busybox.exe; scripts/build_third_party_mingw.sh busybox-w32" >&2; exit 1; }
+[[ -f "$LX" ]] || { echo "no lazybox.exe; scripts/build_third_party_mingw.sh lazybox" >&2; exit 1; }
 
 ver="$(cst_version)"
 strip="${MINGW_HOST-x86_64-w64-mingw32}"
@@ -33,8 +33,8 @@ cp -f "$EXE" "$REL/hermit.exe"
 # the runtime itself is Edge, already on the machine.
 cp -f "$ROOT/third_party/webview2/x64/WebView2Loader.dll" "$REL/"
 cp -f "$ROOT/third_party/webview2/LICENSE.txt" "$REL/LICENSE.WebView2.txt"
-cp -f "$BB" "$REL/busybox.exe"
-cp -f "$ROOT/third_party/busybox/LICENSE.busybox" "$REL/"
+cp -f "$LX" "$REL/lazybox.exe"
+cp -f "$ROOT/third_party/lazybox/LICENSE.lazybox" "$REL/"
 cp -f "$ROOT/docs/README-windows.md" "$REL/README.md"
 cp -f "$ROOT/LICENSE" "$REL/LICENSE.txt"
 cp -f "$ROOT/scripts/windows/hermit-update.cmd" "$ROOT/scripts/install_windows.ps1" "$REL/"
