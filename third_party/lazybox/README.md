@@ -22,7 +22,7 @@ streams.
 
 Source: https://github.com/WHC2006/lazybox (MIT, see `LICENSE.lazybox`).
 Pinned in `scripts/build_third_party_mingw.sh` by commit
-`ebe2776f7c021d8b3e8b88f3705220944326887f`.
+`2fcb9c8` (shell expansion / redirection / compound-command boundary fixes).
 
 ```bash
 # rebuild the binary this directory ships

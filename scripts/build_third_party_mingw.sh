@@ -16,7 +16,7 @@ PDCURSES_TAG=3.9
 NCURSES_VER=6.6
 # lazybox pins a commit, not a version: the full profile (446 applets, shell
 # included) is what the Windows build ships, the same preset `make check` runs.
-LAZYBOX_REV=${LAZYBOX_REV:-ebe2776f7c021d8b3e8b88f3705220944326887f}
+LAZYBOX_REV=${LAZYBOX_REV:-2fcb9c8}
 
 mkdir -p "$TP" "$PREFIX"
 need_cmd() { command -v "$1" >/dev/null || { echo "missing: $1" >&2; exit 1; }; }
