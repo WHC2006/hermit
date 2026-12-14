@@ -303,7 +303,7 @@ html.panel-open .panel {
   gap: 4px;
   min-height: 0;
 }
-.rail-sec-sessions {
+.rail-sec-tree {
   flex: 1;
   min-height: 0;
 }
@@ -312,19 +312,24 @@ html.panel-open .panel {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 2px 6px 0;
+  padding: 4px 4px 2px 8px;
   font-size: var(--mx-text-footnote2);
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   color: var(--ui-text-faint);
   text-transform: none;
 }
+.rail-sec-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
 .rail-sec-act {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   font: inherit;
-  font-size: 1rem;
+  font-size: 0.95rem;
   font-weight: 600;
   line-height: 1;
   color: var(--ui-text-faint);
@@ -333,64 +338,95 @@ html.panel-open .panel {
   border-radius: 6px;
   cursor: pointer;
 }
-.rail-sec-act:hover {
+.rail-sec-act:hover,
+.rail-sec-act[aria-expanded="true"] {
   color: var(--ui-accent);
   border-color: var(--ui-divider);
   background: color-mix(in srgb, var(--hermit-teal) 10%, transparent);
 }
 
-.ws-list {
+/* DSH/Harness tree: workspace folder → nested conversations */
+.ws-tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 38vh;
-  overflow-y: auto;
+  padding-bottom: 4px;
 }
-.ws-row {
+.ws-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ws-folder-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
+  gap: 2px;
   min-width: 0;
-  padding: 7px 8px;
+  border-radius: 8px;
+}
+.ws-folder[data-current="true"] .ws-folder-head {
+  background: color-mix(in srgb, var(--hermit-teal) 10%, transparent);
+}
+.ws-twist {
+  flex: none;
+  width: 20px;
+  height: 28px;
+  padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ui-text-faint);
+  font: inherit;
+  font-size: 0.7rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.ws-twist:hover { color: var(--ui-text); background: var(--mx-surfaceContainerHighest); }
+.ws-folder-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px 5px 2px;
+  border: 0;
+  border-radius: 8px;
   background: transparent;
   font: inherit;
   text-align: left;
   color: var(--ui-text-dim);
   cursor: pointer;
 }
-.ws-row:hover { background: var(--mx-surfaceContainerHighest); color: var(--ui-text); }
-.ws-row[data-current="true"] {
-  color: var(--ui-text);
-  background: color-mix(in srgb, var(--hermit-teal) 14%, transparent);
-  box-shadow: inset 2px 0 0 var(--hermit-teal);
-}
-.ws-row-mark {
+.ws-folder-main:hover { color: var(--ui-text); }
+.ws-folder-icon {
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ui-text-faint);
+  color: var(--ui-text-faint);
 }
-.ws-row[data-current="true"] .ws-row-mark { background: var(--hermit-teal); }
-.ws-row-text {
+.ws-folder[data-current="true"] .ws-folder-icon {
+  color: var(--hermit-teal);
+}
+.ws-folder-label {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 0;
 }
-.ws-row-name {
+.ws-folder-name {
   font-size: var(--mx-text-footnote1);
   font-weight: 600;
+  color: inherit;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ws-row-path {
-  font-size: var(--mx-text-footnote2);
+.ws-folder-path {
+  font-size: 0.65rem;
+  line-height: 1.2;
   color: var(--ui-text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -400,6 +436,7 @@ html.panel-open .panel {
   flex: none;
   width: 22px;
   height: 22px;
+  margin-right: 2px;
   padding: 0;
   border: 0;
   border-radius: 6px;
@@ -408,25 +445,90 @@ html.panel-open .panel {
   cursor: pointer;
   opacity: 0;
 }
-.ws-row:hover .ws-row-x,
-.ws-row:focus-within .ws-row-x { opacity: 1; }
+.ws-folder-head:hover .ws-row-x,
+.ws-folder-head:focus-within .ws-row-x { opacity: 1; }
 .ws-row-x:hover { color: var(--ui-err); background: var(--mx-errorContainer); }
 
+.ws-folder-kids {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 1px 0 4px 10px;
+}
+.ws-empty {
+  padding: 4px 8px 6px 18px;
+  font-size: var(--mx-text-footnote2);
+}
+
+.tree-session {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.tree-session-row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: var(--ui-text-dim);
+  cursor: pointer;
+}
+.tree-session-row:hover {
+  color: var(--ui-text);
+  background: var(--mx-surfaceContainerHighest);
+}
+.tree-session-row[aria-current="true"] {
+  color: var(--ui-text);
+  background: color-mix(in srgb, var(--hermit-teal) 12%, transparent);
+}
+.tree-session-bar {
+  flex: none;
+  width: 3px;
+  align-self: stretch;
+  min-height: 1.1em;
+  margin: 2px 0;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--hermit-teal) 55%, var(--ui-text-faint));
+  opacity: 0.55;
+}
+.tree-session-row[aria-current="true"] .tree-session-bar {
+  background: var(--hermit-teal);
+  opacity: 1;
+}
+.tree-session-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--mx-text-footnote1);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-session-age {
+  flex: none;
+  font-size: 0.65rem;
+  color: var(--ui-text-faint);
+  letter-spacing: 0.01em;
+}
+
+.rail-search {
+  padding: 0 4px 4px;
+}
 .rail-search .mx-field {
   width: 100%;
   font-size: var(--mx-text-footnote1);
   padding: 6px var(--mx-gap-sm);
 }
 
-.session-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
+/* legacy session-row kept for any leftover menus/sheets */
 .session-row {
   display: flex;
   flex-direction: column;
@@ -443,9 +545,6 @@ html.panel-open .panel {
   cursor: pointer;
 }
 
-/* the row and its ⋯ share a line; the ⋯ is hidden until the row is hovered,
- * focused or current so the list stays quiet, but it keeps its box so the
- * title's width does not jump when it appears */
 .session-item {
   display: flex;
   align-items: center;
@@ -474,7 +573,10 @@ html.panel-open .panel {
 
 .session-item:hover .session-more,
 .session-item:focus-within .session-more,
-.session-row[aria-current="true"] + .session-more { opacity: 1; }
+.session-row[aria-current="true"] + .session-more,
+.tree-session:hover .session-more,
+.tree-session:focus-within .session-more,
+.tree-session-row[aria-current="true"] + .session-more { opacity: 1; }
 
 .session-more:hover { background: var(--mx-surfaceContainerHighest); color: var(--ui-text); }
 
@@ -2385,6 +2487,9 @@ button.gauge[data-clickable="true"]:focus-visible {
   .new-session { min-height: 44px; }
   .rail-search .mx-field { min-height: 44px; }
   .session-row { min-height: 48px; justify-content: center; }
+  .tree-session-row { min-height: 44px; }
+  .ws-folder-main { min-height: 44px; }
+  .ws-twist { width: 28px; height: 44px; }
   /* no hover on glass: the row's ⋯ must be visible without one */
   .session-more { opacity: 1; width: 44px; height: 44px; }
   .proc-head { min-height: 44px; }

@@ -19,8 +19,11 @@ const dom = {
   empty: $("empty"),
   input: $("input"),
   send: $("send"),
-  sessionList: $("session-list"),
   sessionFilter: $("session-filter"),
+  railSearch: $("rail-search"),
+  wsTree: $("ws-tree"),
+  wsAdd: $("ws-add"),
+  wsSearchToggle: $("ws-search-toggle"),
   topbarTitle: $("topbar-title"),
   topbarMeta: $("topbar-meta"),
   topbarWs: $("topbar-ws"),
@@ -73,8 +76,6 @@ const dom = {
   skillOff: $("pending-skill-off"),
   moreBtn: $("more-btn"),
   moreMenu: $("more-menu"),
-  wsList: $("ws-list"),
-  wsAdd: $("ws-add"),
 };
 
 const state = {
@@ -400,7 +401,7 @@ function applyState(s) {
     dom.topbarWs.hidden = !ws;
     dom.topbarWs.title = s.workspace || "";
   }
-  paintWorkspaceList(s.workspace || "");
+  paintWorkspaceTree();
 
   paintSandboxChip(s.sandbox);
   paintComposerSeats(s);
@@ -568,49 +569,19 @@ function timeAgo(seconds) {
   return new Date(seconds * 1000).toLocaleDateString("zh-CN");
 }
 
-function paintSessions() {
-  const cur = state.snapshot && state.snapshot.session;
-  const q = state.filter.trim().toLowerCase();
-  const list = state.sessions.filter((s) => !q || (s.title || "").toLowerCase().includes(q));
-  if (!list.length) {
-    dom.sessionList.replaceChildren(el("div", "faint", q ? "没有匹配的会话" : "还没有会话"));
-    return;
-  }
-  const frag = document.createDocumentFragment();
-  for (const s of list) {
-    /* The row is a button, so the whole line switches; the ⋯ beside it opens
-     * rename/delete. Two buttons, not one button with a nested one. */
-    const item = el("div", "session-item");
-    const row = el("button", "session-row");
-    row.type = "button";
-    row.dataset.id = s.id;
-    row.setAttribute("aria-current", s.id === cur ? "true" : "false");
-    row.append(el("span", "session-row-title", s.title || "(未命名)"));
-    const meta = [];
-    if (Number(s.messages) > 0) meta.push(s.messages + " 条");
-    if (s.mtime) meta.push(timeAgo(s.mtime));
-    row.append(el("span", "session-row-meta", meta.join(" · ")));
-    row.addEventListener("click", () => switchSession(s.id));
-    row.addEventListener("dblclick", () => renameSession(s));
+function timeAgoShort(seconds) {
+  if (!seconds) return "";
+  const d = Date.now() - seconds * 1000;
+  if (d < 60e3) return "刚刚";
+  if (d < 3600e3) return Math.floor(d / 60e3) + "分钟";
+  if (d < 86400e3) return Math.floor(d / 3600e3) + "小时";
+  if (d < 30 * 86400e3) return Math.floor(d / 86400e3) + "天";
+  return new Date(seconds * 1000).toLocaleDateString("zh-CN");
+}
 
-    const more = el("button", "session-more", "⋯");
-    more.type = "button";
-    more.title = "会话操作";
-    more.setAttribute("aria-label", "会话操作");
-    more.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const items = [["重命名", () => renameSession(s)]];
-      /* /api/export reads the session the agent is on, so it is only offered
-       * for the current one — exporting another would mean switching to it
-       * behind the user's back. */
-      if (s.id === cur) items.push(["导出 Markdown", () => exportMd()]);
-      items.push(["删除", () => deleteSession(s), "danger"]);
-      openRowMenu(more, items);
-    });
-    item.append(row, more);
-    frag.append(item);
-  }
-  dom.sessionList.replaceChildren(frag);
+/** Compact session rows for the tree (DSH density: title + right-aligned age). */
+function paintSessions() {
+  paintWorkspaceTree();
 }
 
 /* One small popover, anchored to whatever opened it. Used by the session
@@ -674,7 +645,9 @@ async function loadSessions() {
   try {
     const r = await api.sessions();
     state.sessions = (r && r.sessions) || [];
-    paintSessions();
+    const ws = state.snapshot && state.snapshot.workspace;
+    if (ws) cacheSessionsForWorkspace(ws, state.sessions);
+    paintWorkspaceTree();
     applyState(state.snapshot);
   } catch (e) {
     console.warn("sessions", e);
@@ -1898,6 +1871,9 @@ function saveRecentWorkspaces(list) {
   setPref(WS_RECENT_KEY, JSON.stringify(list.slice(0, WS_RECENT_MAX)));
 }
 
+const WS_SESS_KEY = "hermit-ws-sessions";
+const WS_OPEN_KEY = "hermit-ws-open";
+
 /** Remember a workspace path (MRU). Browser-local — engine has no recent list. */
 function rememberWorkspace(path) {
   if (!path) return;
@@ -1907,46 +1883,239 @@ function rememberWorkspace(path) {
 
 function forgetWorkspace(path) {
   saveRecentWorkspaces(loadRecentWorkspaces().filter((p) => p !== path));
-  paintWorkspaceList((state.snapshot && state.snapshot.workspace) || "");
+  const map = loadSessionCache();
+  delete map[path];
+  saveSessionCache(map);
+  const open = loadOpenFolders();
+  delete open[path];
+  saveOpenFolders(open);
+  paintWorkspaceTree();
 }
 
-function paintWorkspaceList(current) {
-  if (!dom.wsList) return;
-  const cur = current || "";
-  if (cur) rememberWorkspace(cur);
+function loadSessionCache() {
+  try {
+    const o = JSON.parse(localStorage.getItem(WS_SESS_KEY) || "{}");
+    return o && typeof o === "object" ? o : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSessionCache(map) {
+  try {
+    localStorage.setItem(WS_SESS_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+function cacheSessionsForWorkspace(path, sessions) {
+  if (!path) return;
+  const map = loadSessionCache();
+  map[path] = (sessions || []).map((s) => ({
+    id: s.id,
+    title: s.title || "(未命名)",
+    messages: Number(s.messages) || 0,
+    mtime: Number(s.mtime) || 0,
+  }));
+  saveSessionCache(map);
+}
+
+function sessionsForWorkspace(path, currentWs) {
+  if (path === currentWs) return state.sessions || [];
+  return loadSessionCache()[path] || [];
+}
+
+function loadOpenFolders() {
+  try {
+    const o = JSON.parse(localStorage.getItem(WS_OPEN_KEY) || "{}");
+    return o && typeof o === "object" ? o : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveOpenFolders(map) {
+  try {
+    localStorage.setItem(WS_OPEN_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+function isFolderOpen(path, currentWs) {
+  const open = loadOpenFolders();
+  if (Object.prototype.hasOwnProperty.call(open, path)) return !!open[path];
+  return path === currentWs; /* current workspace expands by default */
+}
+
+function setFolderOpen(path, on) {
+  const open = loadOpenFolders();
+  open[path] = !!on;
+  saveOpenFolders(open);
+}
+
+function folderIconSvg() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("ws-folder-icon");
+  const p = document.createElementNS(ns, "path");
+  p.setAttribute("d", "M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.2 1.4H12.5A1.5 1.5 0 0 1 14 5.9v5.6A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z");
+  p.setAttribute("fill", "none");
+  p.setAttribute("stroke", "currentColor");
+  p.setAttribute("stroke-width", "1.3");
+  p.setAttribute("stroke-linejoin", "round");
+  svg.append(p);
+  return svg;
+}
+
+/**
+ * DSH/Harness tree: each workspace is a folder; conversations nest under it.
+ * Live sessions for the current workspace; cached titles for others.
+ */
+function paintWorkspaceTree() {
+  if (!dom.wsTree) return;
+  const curWs = (state.snapshot && state.snapshot.workspace) || "";
+  const curSess = state.snapshot && state.snapshot.session;
+  if (curWs) rememberWorkspace(curWs);
   const paths = loadRecentWorkspaces();
+  const q = (state.filter || "").trim().toLowerCase();
+
   if (!paths.length) {
-    dom.wsList.replaceChildren(el("div", "faint", "还没有工作区"));
+    dom.wsTree.replaceChildren(el("div", "faint", "还没有工作区 · 点 + 添加"));
     return;
   }
+
   const frag = document.createDocumentFragment();
+  let any = false;
   for (const path of paths) {
-    const row = el("button", "ws-row");
-    row.type = "button";
-    row.dataset.current = path === cur ? "true" : "false";
-    row.title = path + (path === cur ? "（当前）" : " · 点按切换");
-    row.append(el("span", "ws-row-mark"));
-    const text = el("span", "ws-row-text");
-    text.append(el("span", "ws-row-name", workspaceLabel(path)));
-    text.append(el("span", "ws-row-path", shortPath(path)));
-    row.append(text);
-    if (path !== cur) {
+    const isCur = path === curWs;
+    const open = isFolderOpen(path, curWs);
+    let sessions = sessionsForWorkspace(path, curWs);
+    if (q) {
+      sessions = sessions.filter((s) => (s.title || "").toLowerCase().includes(q));
+      if (!sessions.length && !workspaceLabel(path).toLowerCase().includes(q)
+          && !shortPath(path).toLowerCase().includes(q)) {
+        continue;
+      }
+    }
+    any = true;
+
+    const folder = el("div", "ws-folder");
+    folder.dataset.current = isCur ? "true" : "false";
+    folder.dataset.open = open ? "true" : "false";
+
+    const head = el("div", "ws-folder-head");
+    const twist = el("button", "ws-twist", open ? "▾" : "▸");
+    twist.type = "button";
+    twist.title = open ? "收起" : "展开";
+    twist.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setFolderOpen(path, !open);
+      paintWorkspaceTree();
+    });
+    const main = el("button", "ws-folder-main");
+    main.type = "button";
+    main.title = path + (isCur ? "（当前）" : " · 点按切换并展开");
+    main.append(folderIconSvg());
+    const label = el("span", "ws-folder-label");
+    label.append(el("span", "ws-folder-name", workspaceLabel(path)));
+    label.append(el("span", "ws-folder-path", shortPath(path)));
+    main.append(label);
+    main.addEventListener("click", async () => {
+      if (!isCur) {
+        setFolderOpen(path, true);
+        await switchWorkspace(path);
+        return;
+      }
+      setFolderOpen(path, !open);
+      paintWorkspaceTree();
+    });
+    head.append(twist, main);
+    if (!isCur) {
       const x = el("button", "ws-row-x", "×");
       x.type = "button";
-      x.title = "从最近列表移除";
+      x.title = "从列表移除";
       x.addEventListener("click", (e) => {
         e.stopPropagation();
         forgetWorkspace(path);
       });
-      row.append(x);
+      head.append(x);
     }
-    row.addEventListener("click", () => {
-      if (path === cur) return;
-      switchWorkspace(path);
-    });
-    frag.append(row);
+    folder.append(head);
+
+    if (open) {
+      const kids = el("div", "ws-folder-kids");
+      if (!sessions.length) {
+        kids.append(el("div", "ws-empty faint",
+          isCur ? (q ? "没有匹配的会话" : "还没有会话") : "切换到此工作区后加载会话"));
+      } else {
+        for (const s of sessions) {
+          const item = el("div", "tree-session");
+          const row = el("button", "tree-session-row");
+          row.type = "button";
+          row.dataset.id = s.id;
+          const active = isCur && s.id === curSess;
+          row.setAttribute("aria-current", active ? "true" : "false");
+          row.append(el("span", "tree-session-bar"));
+          row.append(el("span", "tree-session-title", s.title || "(未命名)"));
+          row.append(el("span", "tree-session-age", s.mtime ? timeAgoShort(s.mtime) : ""));
+          row.addEventListener("click", () => openSessionInWorkspace(path, s.id));
+          if (isCur) {
+            row.addEventListener("dblclick", () => renameSession(s));
+            const more = el("button", "session-more", "⋯");
+            more.type = "button";
+            more.title = "会话操作";
+            more.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const items = [["重命名", () => renameSession(s)]];
+              if (s.id === curSess) items.push(["导出 Markdown", () => exportMd()]);
+              items.push(["删除", () => deleteSession(s), "danger"]);
+              openRowMenu(more, items);
+            });
+            item.append(row, more);
+          } else {
+            item.append(row);
+          }
+          kids.append(item);
+        }
+      }
+      folder.append(kids);
+    }
+    frag.append(folder);
   }
-  dom.wsList.replaceChildren(frag);
+  if (!any) {
+    dom.wsTree.replaceChildren(el("div", "faint", q ? "没有匹配的工作区或会话" : "还没有工作区"));
+    return;
+  }
+  dom.wsTree.replaceChildren(frag);
+}
+
+async function openSessionInWorkspace(wsPath, sessionId) {
+  const curWs = state.snapshot && state.snapshot.workspace;
+  try {
+    if (wsPath !== curWs) {
+      setFolderOpen(wsPath, true);
+      await api.workspace(wsPath);
+      rememberWorkspace(wsPath);
+      applyState(await api.state());
+      await loadSessions();
+      await resync();
+      refreshFileList();
+    }
+    if (sessionId && !(state.snapshot && state.snapshot.session === sessionId)) {
+      await api.switchSession(sessionId);
+      await loadSessions();
+      await resync();
+    }
+    closeDrawers();
+  } catch (e) {
+    toast("打开会话失败：" + e.message);
+  }
 }
 
 async function switchWorkspace(path) {
@@ -1956,6 +2125,7 @@ async function switchWorkspace(path) {
     await api.workspace(want);
     toast("已切换到 " + shortPath(want));
     rememberWorkspace(want);
+    setFolderOpen(want, true);
     applyState(await api.state());
     await loadSessions();
     await resync();
@@ -1986,7 +2156,7 @@ async function openWorkspace() {
   input.autocomplete = "off";
   field.append(el("span", "setup-label", "工作区根目录（绝对路径）"), input);
   body.append(field);
-  body.append(el("div", "faint", "切换会重新加载该目录的扩展，并开始一个新会话。最近列表保存在本机浏览器。"));
+  body.append(el("div", "faint", "切换会重新加载该目录的扩展，并开始一个新会话。工作区与其下会话树保存在本机浏览器。"));
 
   const recent = loadRecentWorkspaces().filter((p) => p !== cur);
   if (recent.length) {
@@ -3176,6 +3346,21 @@ dom.send.addEventListener("click", () => {
 
 dom.newSession.addEventListener("click", newSession);
 if (dom.wsAdd) dom.wsAdd.addEventListener("click", () => openWorkspace());
+if (dom.wsSearchToggle && dom.railSearch) {
+  dom.wsSearchToggle.addEventListener("click", () => {
+    const open = dom.railSearch.hidden;
+    dom.railSearch.hidden = !open;
+    dom.wsSearchToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      dom.sessionFilter.focus();
+      dom.sessionFilter.select();
+    } else {
+      state.filter = "";
+      dom.sessionFilter.value = "";
+      paintWorkspaceTree();
+    }
+  });
+}
 dom.railClose.addEventListener("click", toggleRail);
 dom.railOpen.addEventListener("click", toggleRail);
 dom.panelBtn.addEventListener("click", togglePanel);

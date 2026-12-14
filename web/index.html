@@ -46,22 +46,19 @@
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
       新会话
     </button>
-    <!-- Harness-like: workspaces live on the left; sessions hang under the current one. -->
-    <div class="rail-sec">
+    <!-- DSH/Harness: folder = workspace; agents/conversations nest underneath. -->
+    <div class="rail-sec rail-sec-tree">
       <div class="rail-sec-head">
         <span>工作区</span>
-        <button type="button" class="rail-sec-act" id="ws-add" title="添加或切换工作区">+</button>
+        <div class="rail-sec-acts">
+          <button type="button" class="rail-sec-act" id="ws-search-toggle" title="搜索会话" aria-label="搜索会话" aria-expanded="false">⌕</button>
+          <button type="button" class="rail-sec-act" id="ws-add" title="添加工作区">+</button>
+        </div>
       </div>
-      <nav class="ws-list" id="ws-list" aria-label="工作区列表"></nav>
-    </div>
-    <div class="rail-sec rail-sec-sessions">
-      <div class="rail-sec-head">
-        <span>会话</span>
-      </div>
-      <div class="rail-search">
+      <div class="rail-search" id="rail-search" hidden>
         <input class="mx-field" id="session-filter" type="search" placeholder="搜索会话" autocomplete="off">
       </div>
-      <nav class="session-list" id="session-list" aria-label="会话列表"></nav>
+      <nav class="ws-tree" id="ws-tree" aria-label="工作区与会话"></nav>
     </div>
     <div class="rail-foot">
       <span class="dot" id="conn-dot" title="事件流"></span>
