@@ -19,6 +19,11 @@ if [ -z "$BIN" ]; then
 fi
 [ -x "$BIN" ] || { echo "build hermit first ($ROOT/hermit)"; exit 1; }
 
+# Recorded / scripted model replies are single-pass: NUDGE_IDLE would re-hit
+# the same fixture and concatenate thinking/answer text. Covered by
+# tests/test_idle_nudge instead.
+export CST_IDLE_RETRIES=0
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/cst-webui-XXXXXX")" 2>/dev/null || {
   WORK="$ROOT/.build-tmp/e2e-webui"; rm -rf "$WORK"; mkdir -p "$WORK"; }
 EVENTS="$WORK/events.txt"

@@ -171,6 +171,8 @@ with open(cfgdir + "/models.json", "w") as f:
                           {"match": "fake-text", "vision": False}]}, f)
 env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home + "/.config",
            XDG_DATA_HOME=home + "/.local/share", XDG_CACHE_HOME=home + "/.cache")
+# Scripted fake-model replies are single-pass; idle nudge would concatenate.
+env.setdefault("CST_IDLE_RETRIES", "0")
 # Under wine the agent is a Windows binary: wine drops XDG_CONFIG_HOME and
 # pins %APPDATA% to its own prefix, so name the config dir explicitly.  Wine
 # also finds its prefix under the $HOME this dict just replaced, so keep the
