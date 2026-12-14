@@ -199,6 +199,7 @@ static void test_vision(const char *root) {
   write_file(sse, "0003.sse", TEXT("later reply", "stop"));
   setenv("CST_REPLAY_SSE", sse, 1);
   setenv("CST_RECORD_SSE", rec, 1);
+  setenv("CST_IDLE_RETRIES", "0", 1);
   cst_llm_trace_reset();
 
   unsigned char png[32];
@@ -287,6 +288,7 @@ static void test_effort_clamp(const char *root) {
   write_file(sse, "0002.sse", TEXT("second reply", "stop"));
   setenv("CST_REPLAY_SSE", sse, 1);
   setenv("CST_RECORD_SSE", rec, 1);
+  setenv("CST_IDLE_RETRIES", "0", 1);
   cst_llm_trace_reset();
 
   cst_agent_config_t cfg;
@@ -350,6 +352,9 @@ int main(void) {
   setenv("CST_RECORD_SSE", rec, 1);
   setenv("CST_MCP_WAIT_MS", "0", 1);
   setenv("XDG_CONFIG_HOME", root, 1); /* no real models.json or caches */
+  /* Prefix fixtures assume exact request counts; idle nudge is covered by
+   * test_idle_nudge. */
+  setenv("CST_IDLE_RETRIES", "0", 1);
   unsetenv("CST_CTX_WINDOW");
   unsetenv("CST_NO_CACHE_HINTS");
   unsetenv("CST_PRICE");
