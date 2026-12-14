@@ -23,6 +23,7 @@ const dom = {
   sessionFilter: $("session-filter"),
   topbarTitle: $("topbar-title"),
   topbarMeta: $("topbar-meta"),
+  topbarWs: $("topbar-ws"),
   approvalChip: $("approval-chip"),
   hintApproval: $("hint-approval"),
   connDot: $("conn-dot"),
@@ -341,6 +342,15 @@ function fmtTokens(n) {
   return (n / 1e6).toFixed(2) + "M";
 }
 
+/** One instrument chip for the topbar (Plan/Build, mode, model, busy). */
+function gaugeEl(kind, label, withDot) {
+  const g = el("span", "gauge");
+  g.dataset.kind = kind;
+  if (withDot) g.append(el("span", "gauge-dot"));
+  g.append(document.createTextNode(label));
+  return g;
+}
+
 function fmtCost(u) {
   if (!u || !u.priced) return "—";
   const c = Number(u.cost) || 0;
@@ -358,12 +368,22 @@ function applyState(s) {
   dom.topbarTitle.textContent = title || "Hermit";
   document.title = title ? title + " — Hermit" : "Hermit";
 
-  const bits = [];
-  if (s.model) bits.push(s.model);
-  if (s.workspace) bits.push(s.workspace.replace(/^\/home\/[^/]+/, "~"));
-  if (s.tool_profile) bits.push(s.tool_profile);
-  dom.topbarMeta.textContent = bits.join(" · ");
-  dom.topbarMeta.title = [s.provider, s.model, s.workspace].filter(Boolean).join("\n");
+  /* Gauges, not a dashboard dump: Plan|Build · mode · model · busy. */
+  const gauges = document.createDocumentFragment();
+  const planBuild = s.plan_mode ? "Plan" : "Build";
+  gauges.append(gaugeEl(s.plan_mode ? "plan" : "build", planBuild, true));
+  if (s.mode) gauges.append(gaugeEl("mode", String(s.mode), false));
+  if (s.model) gauges.append(gaugeEl("model", String(s.model), false));
+  if (state.busy) gauges.append(gaugeEl("busy", "运行中", true));
+  dom.topbarMeta.replaceChildren(gauges);
+  dom.topbarMeta.title = [s.provider, s.model, s.mode, s.workspace, s.tool_profile]
+    .filter(Boolean).join("\n");
+  if (dom.topbarWs) {
+    const ws = s.workspace ? s.workspace.replace(/^\/home\/[^/]+/, "~") : "";
+    dom.topbarWs.textContent = ws;
+    dom.topbarWs.hidden = !ws;
+    dom.topbarWs.title = s.workspace || "";
+  }
 
   dom.approvalChip.textContent = s.approval || "auto";
   dom.approvalChip.dataset.mode = s.approval || "auto";
@@ -3102,8 +3122,18 @@ dom.lightbox.addEventListener("click", () => {
 (async function boot() {
   applyTheme(document.documentElement.dataset.miuixTheme || pref("hermit-theme", "dark"));
   /* Ctrl+B / Ctrl+J are remembered per browser, like the theme. */
-  if (pref("hermit-rail", "1") === "0") document.documentElement.classList.add("no-rail");
-  if (pref("hermit-panel", "1") === "0") document.documentElement.classList.add("no-panel");
+  {
+    const q = new URLSearchParams(location.search);
+    if (q.get("side") === "0" || (q.get("side") !== "1" && pref("hermit-rail", "1") === "0")) {
+      document.documentElement.classList.add("no-rail");
+    }
+    /* Conversation-first: panel starts collapsed unless URL/pref opens it. */
+    if (q.get("panel") === "1") {
+      document.documentElement.classList.remove("no-panel");
+    } else if (q.get("panel") === "0" || pref("hermit-panel", "0") === "0") {
+      document.documentElement.classList.add("no-panel");
+    }
+  }
   state.showDetails = pref("hermit-details", "0") === "1";
   autosize();
 

@@ -1,12 +1,15 @@
-/* Hermit web client.
+/* Hermit web client — Workshop / Instrument skin.
  *
- * All visual values come from miuix-tokens.css (the miuix design tokens);
- * this file only says where things go, so re-theming never touches layout.
+ * Spacing, type scale and squircle geometry still come from miuix-tokens.css;
+ * brand colour and surface meaning are Hermit's (TUI teal / crab / charcoal),
+ * not Miuix blue. Re-theming the product face means editing the brand block
+ * below — layout rules stay here.
  *
  * Layout: three columns above 900px (rail · thread · panel), two below
  * (the rail becomes a drawer, the panel a sheet), one below 640px (both
  * overlay the thread). Every breakpoint is also reachable by URL
- * (?side=0, ?panel=0) and remembered in localStorage.
+ * (?side=0, ?panel=0) and remembered in localStorage. First visit defaults
+ * to conversation-first (panel collapsed).
  */
 
 /* MUST be the first rule in the file: a CSS @import is only honoured before
@@ -14,37 +17,136 @@
  * every --mx-* token with it (everything fell back to transparent). */
 @import url("miuix-tokens.css");
 
-/* Pure black for the dark palette. An AMOLED panel draws #000 with the pixel
- * off — the page costs no power where it is empty, and white prose on true
- * black is what a phone UI at night should look like. The surfaces step up in
- * small increments so the columns, cards and the composer still separate
- * without any of them reading as grey-on-black. miuix-tokens.css itself is
- * left untouched (it mirrors the upstream library); this is our alias layer. */
-[data-miuix-theme="dark"] {
-  --mx-background: #000000;
-  --mx-surface: #0a0a0a;
-  --mx-surfaceVariant: #000000;
-  --mx-surfaceContainer: #121212;
-  --mx-surfaceContainerHigh: #1a1a1a;
-  --mx-surfaceContainerHighest: #242424;
-  --mx-outline: #2a2a2a;
-  --mx-dividerLine: #1c1c1c;
-}
-
-/* Motion tokens. Two kinds on purpose:
- *   --ease-*   non-linear curves for a change of state (a column opening, a
- *              sheet arriving): the eye expects the ends of the move to be
- *              slower than the middle, so it reads as one gesture.
- *   linear     continuous progress only (a spinner, a bar filling): an eased
- *              loop would look like it stutters every cycle.
- * The durations are short enough that a second tap never waits for the first. */
+/* --- Hermit brand tokens (align with TUI theme_init) --------------------
+ * Teal #277F94 · crab #F68042 · eye #9957AD (rare) · panel #0e0f12.
+ * Miuix --mx-* geometry is kept; primary / surfaces / aliases are ours. */
 :root {
+  --hermit-teal: #277f94;
+  --hermit-teal-deep: #1f6a7c;
+  --hermit-teal-soft: #a9d9d7;
+  --hermit-crab: #f68042;
+  --hermit-crab-deep: #d96a30;
+  --hermit-eye: #9957ad;
+  --hermit-panel: #0e0f12;
+  --hermit-panel-raised: #16181d;
+  --hermit-panel-high: #1e2128;
+  --hermit-panel-highest: #282c35;
+  --hermit-ink: #d1d4db;
+  --hermit-muted: #8b909c;
+  --hermit-faint: #6a707c;
+  --hermit-line: #2a2e36;
+  --hermit-line-soft: #1c1f26;
+
+  /* Instrument typography: technical sans, not Inter / phone-OS default. */
+  --ui-font: "IBM Plex Sans", "Source Sans 3", "Noto Sans CJK SC",
+    "Source Han Sans SC", "Segoe UI", sans-serif;
+  --ui-font-display: "IBM Plex Sans", "Bahnschrift", "Noto Sans CJK SC",
+    "Source Han Sans SC", sans-serif;
+  --ui-font-mono: "IBM Plex Mono", "JetBrains Mono", "SF Mono", ui-monospace,
+    Menlo, Consolas, monospace;
+  --mx-font-family: var(--ui-font);
+  --mx-font-mono: var(--ui-font-mono);
+
   --dur-fast: 120ms;
   --dur-base: 200ms;
   --dur-slow: 280ms;
-  --ease-standard: cubic-bezier(0.2, 0, 0, 1);      /* arrives, settles */
-  --ease-emphasized: cubic-bezier(0.3, 0, 0.1, 1);  /* larger surfaces */
-  --ease-exit: cubic-bezier(0.4, 0, 1, 1);          /* leaves quickly */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.3, 0, 0.1, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  /* Soften phone-OS pill geometry toward instrument corners. */
+  --mx-radius: 12px;
+  --ui-radius: 12px;
+}
+
+[data-miuix-theme="dark"] {
+  color-scheme: dark;
+  --mx-primary: var(--hermit-teal);
+  --mx-onPrimary: #f2f7f8;
+  --mx-primaryVariant: var(--hermit-teal-deep);
+  --mx-onPrimaryVariant: var(--hermit-teal-soft);
+  --mx-primaryContainer: #2f8fa3;
+  --mx-onPrimaryContainer: #f2f7f8;
+  --mx-disabledPrimary: #24363c;
+  --mx-disabledOnPrimary: #6a8088;
+  --mx-disabledPrimaryButton: #24363c;
+  --mx-disabledOnPrimaryButton: #6a8088;
+  --mx-tertiaryContainer: color-mix(in srgb, var(--hermit-teal) 22%, #12141a);
+  --mx-onTertiaryContainer: var(--hermit-teal-soft);
+  --mx-background: var(--hermit-panel);
+  --mx-surface: #0b0c10;
+  --mx-surfaceVariant: var(--hermit-panel);
+  --mx-surfaceContainer: var(--hermit-panel-raised);
+  --mx-surfaceContainerHigh: var(--hermit-panel-high);
+  --mx-surfaceContainerHighest: var(--hermit-panel-highest);
+  --mx-onSurface: var(--hermit-ink);
+  --mx-onSurfaceSecondary: color-mix(in srgb, var(--hermit-ink) 82%, transparent);
+  --mx-onSurfaceVariantSummary: var(--hermit-muted);
+  --mx-onSurfaceVariantActions: var(--hermit-faint);
+  --mx-outline: var(--hermit-line);
+  --mx-dividerLine: var(--hermit-line-soft);
+  --mx-secondaryContainer: #2a2e36;
+  --mx-onSecondaryVariant: #c8ccd4;
+
+  --ui-bg: var(--hermit-panel);
+  --ui-surface: var(--hermit-panel-raised);
+  --ui-surface-alt: var(--hermit-panel-highest);
+  --ui-border: var(--hermit-line);
+  --ui-divider: var(--hermit-line-soft);
+  --ui-text: var(--hermit-ink);
+  --ui-text-dim: color-mix(in srgb, var(--hermit-ink) 82%, transparent);
+  --ui-text-faint: var(--hermit-muted);
+  --ui-accent: var(--hermit-teal);
+  --ui-on-accent: #f2f7f8;
+  --ui-accent-soft: var(--mx-tertiaryContainer);
+  --ui-crab: var(--hermit-crab);
+  --ui-ok: #5fbf7a;
+  --ui-warn: var(--hermit-crab);
+  --ui-err: #e05a5a;
+}
+
+[data-miuix-theme="light"] {
+  color-scheme: light;
+  --mx-primary: var(--hermit-teal);
+  --mx-onPrimary: #ffffff;
+  --mx-primaryVariant: var(--hermit-teal-deep);
+  --mx-onPrimaryVariant: #d7eef0;
+  --mx-primaryContainer: #3a9aaf;
+  --mx-onPrimaryContainer: #ffffff;
+  --mx-disabledPrimary: #b7d4db;
+  --mx-disabledOnPrimary: #f3fafb;
+  --mx-disabledPrimaryButton: #b7d4db;
+  --mx-disabledOnPrimaryButton: #ffffff;
+  --mx-tertiaryContainer: #d9eef1;
+  --mx-onTertiaryContainer: #1a5f6e;
+  --mx-background: #f4f6f7;
+  --mx-surface: #eef1f3;
+  --mx-surfaceVariant: #f4f6f7;
+  --mx-surfaceContainer: #ffffff;
+  --mx-surfaceContainerHigh: #e6eaed;
+  --mx-surfaceContainerHighest: #dde3e6;
+  --mx-onSurface: #16191d;
+  --mx-onSurfaceSecondary: rgba(22, 25, 29, 0.78);
+  --mx-onSurfaceVariantSummary: #5c6570;
+  --mx-onSurfaceVariantActions: #7a8490;
+  --mx-outline: #c9d0d5;
+  --mx-dividerLine: #dde3e7;
+
+  --ui-bg: #f4f6f7;
+  --ui-surface: #ffffff;
+  --ui-surface-alt: #dde3e6;
+  --ui-border: #c9d0d5;
+  --ui-divider: #dde3e7;
+  --ui-text: #16191d;
+  --ui-text-dim: rgba(22, 25, 29, 0.78);
+  --ui-text-faint: #5c6570;
+  --ui-accent: var(--hermit-teal);
+  --ui-on-accent: #ffffff;
+  --ui-accent-soft: #d9eef1;
+  --ui-crab: var(--hermit-crab);
+  --ui-ok: #2f9e57;
+  --ui-warn: var(--hermit-crab-deep);
+  --ui-err: #d14343;
 }
 
 *,
@@ -56,9 +158,16 @@ html, body { height: 100%; }
 body {
   margin: 0;
   overflow: hidden;
+  font-family: var(--ui-font);
   font-size: var(--mx-text-body1);
   color: var(--ui-text);
-  background: var(--ui-bg);
+  /* Charcoal field + quiet teal wash — instrument desk, not flat AMOLED slab. */
+  background:
+    radial-gradient(120% 80% at 50% -10%,
+      color-mix(in srgb, var(--hermit-teal) 14%, transparent), transparent 55%),
+    radial-gradient(70% 50% at 100% 100%,
+      color-mix(in srgb, var(--hermit-crab) 7%, transparent), transparent 50%),
+    var(--ui-bg);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
@@ -161,10 +270,11 @@ html.panel-open .panel {
 }
 
 .brand {
+  font-family: var(--ui-font-display);
   font-size: var(--mx-text-footnote1);
   font-weight: 700;
-  letter-spacing: 0.12em;
-  color: var(--ui-text-faint);
+  letter-spacing: 0.14em;
+  color: var(--ui-accent);
 }
 
 .new-session {
@@ -312,32 +422,103 @@ html.panel-open .panel {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--ui-bg);
+  background: transparent;
 }
 
 .topbar {
   display: flex;
   align-items: center;
   gap: var(--mx-gap-sm);
-  height: 48px;
+  height: 46px;
   padding: 0 var(--mx-gap);
   border-bottom: 1px solid var(--ui-divider);
+  background: color-mix(in srgb, var(--ui-bg) 88%, transparent);
+  backdrop-filter: blur(8px);
   flex: none;
 }
 
 .topbar-title {
+  font-family: var(--ui-font-display);
   font-size: var(--mx-text-body2);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 40%;
+  max-width: 28%;
 }
 
 .topbar-meta {
   flex: 1;
   min-width: 0;
-  font-size: var(--mx-text-footnote1);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.topbar-meta .gauge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 8px;
+  font-size: var(--mx-text-footnote2);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ui-text-dim);
+  background: color-mix(in srgb, var(--ui-surface-alt) 70%, transparent);
+  border: 1px solid var(--ui-divider);
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.topbar-meta .gauge[data-kind="plan"] {
+  color: var(--hermit-teal-soft);
+  border-color: color-mix(in srgb, var(--hermit-teal) 40%, var(--ui-divider));
+}
+
+.topbar-meta .gauge[data-kind="build"] {
+  color: var(--ui-text-dim);
+}
+
+.topbar-meta .gauge[data-kind="mode"] {
+  color: var(--ui-text);
+}
+
+.topbar-meta .gauge[data-kind="model"] {
+  color: var(--ui-text-faint);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar-meta .gauge .gauge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ui-text-faint);
+}
+
+.topbar-meta .gauge[data-kind="plan"] .gauge-dot { background: var(--hermit-teal); }
+.topbar-meta .gauge[data-kind="busy"] {
+  color: var(--hermit-crab);
+  border-color: color-mix(in srgb, var(--hermit-crab) 45%, var(--ui-divider));
+}
+.topbar-meta .gauge[data-kind="busy"] .gauge-dot {
+  background: var(--hermit-crab);
+  animation: gauge-pulse 1.1s var(--ease-standard) infinite;
+}
+
+@keyframes gauge-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.topbar-ws {
+  flex: none;
+  max-width: 22%;
+  font-size: var(--mx-text-footnote2);
   color: var(--ui-text-faint);
   white-space: nowrap;
   overflow: hidden;
@@ -368,15 +549,15 @@ html.panel-open .panel {
 
 .chip {
   flex: none;
-  padding: 3px 11px;
+  padding: 3px 10px;
   font: inherit;
   font-size: var(--mx-text-footnote1);
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--mx-onTertiaryContainer);
   background: var(--mx-tertiaryContainer);
-  border: 0;
-  border-radius: var(--mx-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--hermit-teal) 28%, transparent);
+  border-radius: 8px;
   cursor: pointer;
 }
 
@@ -401,7 +582,7 @@ html.panel-open .panel {
 
 .approval-chip:hover { filter: brightness(1.12); }
 
-/* ── empty state ───────────────────────────────────────────────────── */
+/* ── empty state — one composition: brand + line + composer below ── */
 
 .empty {
   flex: 1;
@@ -409,26 +590,49 @@ html.panel-open .panel {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--mx-gap-sm);
+  gap: var(--mx-gap);
+  padding: 0 var(--mx-gap-xl) 12vh;
   color: var(--ui-text-faint);
+  text-align: center;
 }
 
 .empty[hidden] { display: none; }
 
 .empty-mark {
-  font-size: var(--mx-text-title1);
+  font-family: var(--ui-font-display);
+  font-size: clamp(1.75rem, 4vw, 2.25rem);
   font-weight: 700;
-  letter-spacing: 0.18em;
-  color: var(--ui-border);
+  letter-spacing: 0.22em;
+  line-height: 1;
+  color: var(--ui-accent);
 }
 
-.empty-hint { font-size: var(--mx-text-body2); margin: 0; }
+.empty-mark span {
+  color: var(--ui-text);
+  letter-spacing: 0.22em;
+}
+
+.empty-tagline {
+  margin: 0;
+  max-width: 28rem;
+  font-size: var(--mx-text-body2);
+  line-height: 1.45;
+  color: var(--ui-text-dim);
+}
+
+.empty-hint {
+  margin: 0;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-faint);
+}
 .empty-hint code {
   font-family: var(--ui-font-mono);
-  font-size: var(--mx-text-footnote1);
+  font-size: var(--mx-text-footnote2);
   padding: 1px 5px;
-  border-radius: 5px;
-  background: var(--mx-surfaceContainerHighest);
+  border-radius: 4px;
+  color: var(--hermit-teal-soft);
+  background: color-mix(in srgb, var(--hermit-teal) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--hermit-teal) 28%, transparent);
 }
 
 /* ── thread ────────────────────────────────────────────────────────── */
@@ -844,8 +1048,8 @@ html.panel-open .panel {
 }
 
 .composer:focus-within {
-  border-color: var(--mx-primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mx-primary) 16%, transparent);
+  border-color: var(--hermit-teal);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hermit-teal) 22%, transparent);
 }
 
 .composer-input {
@@ -875,7 +1079,7 @@ html.panel-open .panel {
   color: var(--mx-onPrimary);
   background: var(--mx-primary);
   border: 0;
-  border-radius: 50%;
+  border-radius: 8px;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-standard),
               opacity var(--dur-fast) var(--ease-standard),

@@ -474,8 +474,8 @@ static void draw_side(tui_t *t) {
   char line[512];
   int bottom = h - 3; /* where + version */
 
-  /* SEAT — role on one line; instance + realm indented under it */
-  draw_ansi_at(s, y++, x, mw, "seat", CP_SIDE_MUTED, 0, 0);
+  /* Seat deck labels: readable short words (not fleet/ctx jargon). */
+  draw_ansi_at(s, y++, x, mw, g_ascii ? "seat" : "座位", CP_SIDE_MUTED, 0, 0);
   {
     char sid[64] = {0};
     int sess = cst_parliament_session_ok(sid, sizeof(sid));
@@ -509,9 +509,9 @@ static void draw_side(tui_t *t) {
   }
   y++;
 
-  /* FLEET — peers / daemon / revision */
+  /* Peers / daemon / revision */
   if (y + 1 < bottom) {
-    draw_ansi_at(s, y++, x, mw, "fleet", CP_SIDE_MUTED, 0, 0);
+    draw_ansi_at(s, y++, x, mw, g_ascii ? "peers" : "同伴", CP_SIDE_MUTED, 0, 0);
     int pid = 0, port = 0;
     char diid[64] = {0};
     int svc = cst_parliament_daemon_info(&pid, diid, sizeof(diid), &port) == 0;
@@ -552,9 +552,10 @@ static void draw_side(tui_t *t) {
     y++;
   }
 
-  /* CTX — context meter */
+  /* Context meter */
   if (y + 2 < bottom) {
-    draw_ansi_at(s, y++, x, mw, "ctx", CP_SIDE_MUTED, 0, 0);
+    draw_ansi_at(s, y++, x, mw, g_ascii ? "context" : "上下文", CP_SIDE_MUTED, 0,
+                 0);
     long used;
     int pct = ctx_percent(t, &used);
     char tok[32], bar[40];
@@ -568,13 +569,15 @@ static void draw_side(tui_t *t) {
     y++;
   }
 
-  /* WORK — todo + modified, or a designed idle line (no empty void). */
+  /* Todo + modified files, or a designed idle line (no empty void). */
   if (y + 2 < bottom) {
     if (t->jobs_done > 0) {
-      snprintf(line, sizeof(line), "work  %d done", t->jobs_done);
+      snprintf(line, sizeof(line), "%s  %d done", g_ascii ? "changes" : "改动",
+               t->jobs_done);
       draw_ansi_at(s, y++, x, mw, line, CP_SIDE_MUTED, 0, 0);
     } else
-      draw_ansi_at(s, y++, x, mw, "work", CP_SIDE_MUTED, 0, 0);
+      draw_ansi_at(s, y++, x, mw, g_ascii ? "changes" : "改动", CP_SIDE_MUTED, 0,
+                   0);
     int total = 0;
     int todo_n = 0;
     if (t->show_todo && t->todo && todo_open_items(t->todo, &total) >= 0 &&
