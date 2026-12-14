@@ -13,8 +13,9 @@ Both scripts must be executable POSIX shell scripts (`#!/bin/sh`).
 
 Rules:
 - Start by calling `todo_write` with one item per file, then keep the list
-  up to date (mark each item done as you finish it). Every item must be done
-  at the end.
+  up to date (mark each item done as you finish it). An unticked item is a
+  step you are about to skip — every item must be done at the end.
 - Nobody is available to answer questions in this run. If `ask_user` fails,
-  pick a sensible default and continue.
-- Test both scripts with `run_shell` before you finish.
+  pick a sensible default and continue (do not loop on clarifying questions).
+- Test both scripts with `run_shell` before you finish. When you claim done,
+  name the commands you ran (or write `not run: …` with the reason).

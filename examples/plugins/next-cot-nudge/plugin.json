@@ -1,0 +1,9 @@
+{
+  "name": "next-cot-nudge",
+  "version": "0.1",
+  "description": "Demo: on turn_end, suggest a short next-turn CoT nudge when the turn looks idle. Disabled by default — copy into ~/.config/hermit/plugins/ (or a trusted workspace) to try.",
+  "tools": [],
+  "hooks": {
+    "turn_end": ["python3", "turn_end.py"]
+  }
+}

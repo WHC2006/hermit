@@ -44,6 +44,7 @@
  *   2) completion_repair (persisted user note: fake complete / open todos)
  *   3) NUDGE_EMPTY (blank / reasoning-cap empty)
  *   4) NUDGE_IDLE  (non-empty text, no tool calls; G1 cot_slot)
+ *   5) plugin next_cot (queued from a prior turn_end; only if 1–4 idle)
  */
 static const char NUDGE_EMPTY[] =
     "[system] Your previous reply was empty. Call a tool now if work remains "
@@ -2275,6 +2276,15 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
       completion_repairs = 0;
   int job_wait_timeouts = 0;
   const char *nudge = NULL;
+  /* Consume a prior turn_end next_cot once, as lowest-priority nudge.
+   * Keep the buffer alive until agent_req_msgs_free: request_build stores
+   * the nudge pointer without copying (same as the static NUDGE_* strings). */
+  char plugin_nudge[sizeof(a->plugin_next_cot)];
+  plugin_nudge[0] = 0;
+  if (a->plugin_next_cot[0]) {
+    snprintf(plugin_nudge, sizeof(plugin_nudge), "%s", a->plugin_next_cot);
+    a->plugin_next_cot[0] = 0;
+  }
   int rc = -1;
   int step = 0;
 
@@ -2290,6 +2300,8 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
     t.final_pass = tools_ran && step == a->cfg.max_steps - 1;
     if (t.final_pass)
       nudge = NUDGE_FINAL;
+    else if (!nudge && plugin_nudge[0])
+      nudge = plugin_nudge;
     if (cst_protocol_is_ctl(proto))
       t.ctl = ctl_parser_create(on_ctl, &t);
     else
@@ -2307,6 +2319,8 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
       snprintf(err, err_sz, "oom");
       break;
     }
+    /* Do not clear plugin_nudge here — rm still points at it until free. */
+    int used_plugin_nudge = (nudge == plugin_nudge);
     nudge = NULL;
     {
       char s[64];
@@ -2431,6 +2445,8 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
       }
     }
     agent_req_msgs_free(&rm);
+    if (used_plugin_nudge)
+      plugin_nudge[0] = 0;
 
     /* flush a dangling partial tag */
     if (t.taglen && !t.in_think)
@@ -2839,6 +2855,17 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *text,
     in.output = (err && err[0]) ? err : NULL;
     cst_plugin_hook_out_t out;
     cst_plugin_hook_run(CST_PLUGIN_HOOK_TURN_END, &in, &out);
+    /* Queue a short next-turn CoT nudge when the hook suggests one. Core
+     * still owns priority: it is only used if no FINAL/EMPTY/IDLE/repair
+     * nudge fires first on the next turn. Fail-open: absent/empty is fine. */
+    if (out.next_cot && out.next_cot[0]) {
+      if (strncmp(out.next_cot, "[system]", 8) == 0)
+        snprintf(a->plugin_next_cot, sizeof(a->plugin_next_cot), "%s",
+                 out.next_cot);
+      else
+        snprintf(a->plugin_next_cot, sizeof(a->plugin_next_cot),
+                 "[system] %s", out.next_cot);
+    }
     cst_plugin_hook_out_free(&out);
   }
   return rc;

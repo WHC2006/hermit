@@ -29,11 +29,15 @@
  * {"hook": "<name>", "plugin": ..., "tool": ..., "args": {...},
  *  "output": "...", "exit_code": 0, "text": "...", "rc": 0}
  * and stdout may answer {"action": "allow"|"deny"|"rewrite",
- *  "args": {...}, "output": "...", "reason": "..."}. Hooks are fail-open:
- * a crash, a timeout or unparseable output never blocks the agent, it only
- * shows up as hook_error in /plugins. Only loaded plugins (default tool
- * profile, trusted workspace) have hooks, so a cloned repository cannot run
- * one before /plugins trust.
+ *  "args": {...}, "output": "...", "reason": "...",
+ *  "next_cot": "..."}.
+ * `next_cot` (turn_end / turn_begin mainly) is a short request-only nudge for
+ * the *next* model step or turn; the core may ignore it when a higher-
+ * priority nudge already applies (final / empty / idle / repair). Length is
+ * capped; hooks stay fail-open: a crash, timeout or unparseable output never
+ * blocks the agent, it only shows up as hook_error in /plugins. Only loaded
+ * plugins (default tool profile, trusted workspace) have hooks, so a cloned
+ * repository cannot run one before /plugins trust.
  */
 
 #include "os_compat.h"
@@ -94,6 +98,10 @@ typedef struct {
   int rc;             /* turn_end: the turn's return code */
 } cst_plugin_hook_in_t;
 
+/* Cap for plugin next_cot (bytes of text after trim). Longer values are
+ * truncated at a UTF-8 boundary; the core never persists this string. */
+#define CST_PLUGIN_NEXT_COT_MAX 400
+
 /* What a hook answered. Every pointer is malloc'd (free with
  * cst_plugin_hook_out_free) and NULL when the hook did not set it. */
 typedef struct {
@@ -101,6 +109,9 @@ typedef struct {
   char *args;   /* rewritten argument object, before_tool */
   char *output; /* replaces the text: after_tool / prompt / compact */
   char *reason; /* why it denied, or NULL */
+  /* Optional deferred CoT / nudge text for the next request (turn_end).
+   * Request-only; never appended to the session. */
+  char *next_cot;
 } cst_plugin_hook_out_t;
 
 /* Run every plugin hook of this kind in plugin load order, each one seeing

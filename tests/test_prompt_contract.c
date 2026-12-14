@@ -65,6 +65,13 @@ int main(void) {
   need(solo, "not run:", "or explicitly say what was not run");
   need(solo, "unticked item is a step you are about to skip",
        "default coding shares math todo discipline");
+  /* G4 / G5 / G7: clarify budget, first act, Build-after-Plan */
+  need(solo, "never loop on clarifying questions",
+       "clarify budget forbids ask loops");
+  need(solo, "first substantive act this turn should be a tool",
+       "first act is tool or artifact");
+  need(solo, "start executing immediately",
+       "Build after approved plan starts immediately");
   EXPECT(solo && !strstr(solo, "Parliament control:"), "solo not parliament");
   free(solo);
 

@@ -103,23 +103,39 @@ int main(void) {
 
   cst_skill_t v[CST_SKILLS_MAX];
   int n = cst_skills_list(ws, v, CST_SKILLS_MAX);
-  /* The four on disk plus the built-in `forge`, which is compiled in so a
-   * phone with no checkout still has it. It sorts first by name. */
-  CHECK(n == 5, "four skills on disk plus the built-in one");
-  CHECK(n == 5 && strcmp(v[0].name, "forge") == 0 &&
-            strcmp(v[1].name, "pdf-forms") == 0 &&
-            strcmp(v[2].name, "plain") == 0 &&
-            strcmp(v[3].name, "user-skill") == 0 &&
-            strcmp(v[4].name, "zeta") == 0,
-        "sorted by name, built-in included");
-  CHECK(n == 5 && strcmp(v[0].source, "builtin") == 0,
-        "the built-in says where it came from");
-  CHECK(n == 5 && strcmp(v[1].source, "workspace") == 0 &&
-            strstr(v[1].desc, "bundled script"),
+  /* Four on disk plus four built-ins (debug-loop, forge, repro-then-fix,
+   * verify-before-claim). Sorted by name. */
+  CHECK(n == 8, "four skills on disk plus four built-ins");
+  CHECK(n == 8 && strcmp(v[0].name, "debug-loop") == 0 &&
+            strcmp(v[1].name, "forge") == 0 &&
+            strcmp(v[2].name, "pdf-forms") == 0 &&
+            strcmp(v[3].name, "plain") == 0 &&
+            strcmp(v[4].name, "repro-then-fix") == 0 &&
+            strcmp(v[5].name, "user-skill") == 0 &&
+            strcmp(v[6].name, "verify-before-claim") == 0 &&
+            strcmp(v[7].name, "zeta") == 0,
+        "sorted by name, built-ins included");
+  CHECK(n == 8 && strcmp(v[0].source, "builtin") == 0 &&
+            strcmp(v[1].source, "builtin") == 0,
+        "built-ins say where they came from");
+  CHECK(n == 8 && strcmp(v[2].source, "workspace") == 0 &&
+            strstr(v[2].desc, "bundled script"),
         "workspace wins over the config dir");
-  CHECK(n == 5 && strcmp(v[2].source, "claude") == 0 &&
-            strcmp(v[2].desc, "A skill without frontmatter.") == 0,
+  CHECK(n == 8 && strcmp(v[3].source, "claude") == 0 &&
+            strcmp(v[3].desc, "A skill without frontmatter.") == 0,
         ".claude skill, description from the body");
+  /* Playbook bodies load through the skill tool path. */
+  {
+    int code = -1;
+    char *body = cst_skill_read(ws, "debug-loop", NULL, &code);
+    CHECK(code == 0 && body && strstr(body, "Reproduce"),
+          "debug-loop builtin body");
+    free(body);
+    body = cst_skill_read(ws, "verify-before-claim", NULL, &code);
+    CHECK(code == 0 && body && strstr(body, "not run:"),
+          "verify-before-claim builtin body");
+    free(body);
+  }
 
   char *ix = cst_skills_index(ws);
   CHECK(ix && strstr(ix, "- pdf-forms: Fill PDF forms") &&

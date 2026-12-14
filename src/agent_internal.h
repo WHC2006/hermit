@@ -98,6 +98,11 @@ struct cst_agent {
   int cap_grows;   /* this turn may raise cap_tokens on a cut-off reply */
   char cache_key[128];
   cst_usage_t usage, turn_usage;
+  /* Plugin-suggested next-turn CoT (request-only). Set from turn_end
+   * `next_cot`; consumed as a nudge when no higher-priority core nudge
+   * applies. Never persisted in the session. Sized for
+   * CST_PLUGIN_NEXT_COT_MAX plus an optional "[system] " prefix. */
+  char plugin_next_cot[448];
 };
 
 typedef enum {
@@ -161,7 +166,7 @@ typedef struct {
 
 /* Bumped when the frozen system prompt's shape changes: sessions written by
  * an older version get a new system message (a one-time cache miss). */
-#define PROMPT_VERSION 6
+#define PROMPT_VERSION 7
 
 /* The state the frozen system prompt was written in, so a later change can be
  * reported as a note instead of rewriting the prompt. */

@@ -282,12 +282,17 @@ int main(void) {
 
   cst_skill_t sv[CST_SKILLS_MAX];
   int ns = cst_skills_list(ws, sv, CST_SKILLS_MAX);
-  /* `forge` is compiled into the binary and always listed first; what this
-   * checks is that the plugin's own skills root is in there too. */
-  CHECK(ns == 2 && strcmp(sv[0].name, "forge") == 0 &&
-            strcmp(sv[1].name, "plug-skill") == 0 &&
-            strcmp(sv[1].source, "plugin:echo") == 0,
-        "plugin skills root");
+  /* Built-ins plus the plugin's own skills root. */
+  int saw_plug = 0, saw_forge = 0;
+  for (int i = 0; i < ns; i++) {
+    if (strcmp(sv[i].name, "plug-skill") == 0 &&
+        strcmp(sv[i].source, "plugin:echo") == 0)
+      saw_plug = 1;
+    if (strcmp(sv[i].name, "forge") == 0 &&
+        strcmp(sv[i].source, "builtin") == 0)
+      saw_forge = 1;
+  }
+  CHECK(ns >= 2 && saw_plug && saw_forge, "plugin skills root beside builtins");
 
   cst_mcp_info_t mi[CST_MCP_MAX];
   int nm = cst_mcp_info(mi, CST_MCP_MAX);
@@ -298,10 +303,16 @@ int main(void) {
 
   cst_plugins_unload();
   CHECK(!cst_tool_find("echo_args"), "unload drops tools");
-  /* only the built-in survives: unloading a plugin drops what it contributed */
-  CHECK(cst_skills_list(ws, sv, CST_SKILLS_MAX) == 1 &&
-            strcmp(sv[0].name, "forge") == 0,
-        "unload drops skills");
+  /* only built-ins survive: unloading a plugin drops what it contributed */
+  {
+    int left = cst_skills_list(ws, sv, CST_SKILLS_MAX);
+    int only_builtin = left > 0;
+    for (int i = 0; i < left; i++)
+      if (strcmp(sv[i].source, "builtin") != 0)
+        only_builtin = 0;
+    CHECK(left == cst_builtin_skill_count() && only_builtin,
+          "unload drops plugin skills; builtins remain");
+  }
 
   /* trust the workspace -> its plugin loads too */
   CHECK(cst_settings_trust(ws, 1) == 0 && cst_settings_trusted(ws),
@@ -327,10 +338,17 @@ int main(void) {
   CHECK(!rep[0] && !cst_tool_find("echo_args"), "minimal: no extensions");
   cfg.tool_profile = CST_TOOLS_DEFAULT;
   cst_extensions_load(&cfg, rep, sizeof(rep));
-  /* the count includes the built-in `forge` skill, so it is 2 here */
-  CHECK(strstr(rep, "2 skills") && strstr(rep, "1 plugin (7 tools, hooks)") &&
-            strstr(rep, "untrusted"),
-        "extensions report");
+  /* Built-ins + the always-loaded user plugin's skill; workspace plugin
+   * remains untrusted so its skill is not counted. */
+  {
+    char expect_skills[32];
+    snprintf(expect_skills, sizeof(expect_skills), "%d skills",
+             cst_builtin_skill_count() + 1);
+    CHECK(strstr(rep, expect_skills) &&
+              strstr(rep, "1 plugin (7 tools, hooks)") &&
+              strstr(rep, "untrusted"),
+          "extensions report");
+  }
   CHECK(cst_tool_find("skill") && cst_tool_find("echo_args"),
         "extensions register tools");
   cst_extensions_unload();
