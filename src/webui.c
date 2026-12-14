@@ -381,6 +381,19 @@ static cJSON *wui_state_new(wui_t *w) {
                           cst_tool_profile_name(cfg->tool_profile));
   cJSON_AddNumberToObject(o, "perm_timeout",
                           w->perm_timeout_s > 0 ? w->perm_timeout_s : 600);
+  /* Honest sandbox readout for the chrome gauges (same shape as /api/settings). */
+  {
+    int sk = cst_sandbox_probe();
+    cJSON *sb = cJSON_AddObjectToObject(o, "sandbox");
+    if (sb) {
+      cJSON_AddStringToObject(sb, "kind", cst_sandbox_name(sk));
+      cJSON_AddBoolToObject(sb, "active", sk != CST_SANDBOX_NONE);
+      char *l = cst_sandbox_labels();
+      if (l)
+        cJSON_AddStringToObject(sb, "labels", l);
+      free(l);
+    }
+  }
   /* Each pending image keeps the shape it always had (a human line the TUI
    * also prints) and gains `rel`, the stored name a front end needs to show
    * the thumbnail before the message is sent. Keeping the string form is what
@@ -1919,6 +1932,7 @@ static int h_settings_get(cst_http_conn_t *c, void *ud) {
   if (md) {
     cJSON_AddItemToArray(md, cJSON_CreateString("coding"));
     cJSON_AddItemToArray(md, cJSON_CreateString("general"));
+    cJSON_AddItemToArray(md, cJSON_CreateString("math"));
   }
   cJSON *cf = cJSON_AddObjectToObject(o, "confirm");
   if (cf) {
@@ -2018,7 +2032,7 @@ static int h_settings_x(cst_http_conn_t *c, void *ud) {
     snprintf(bad, sizeof(bad), "未知的工具集（default 或 minimal）");
   else if (mode && (!cJSON_IsString(mode) ||
                     !cst_mode_valid(mode->valuestring)))
-    snprintf(bad, sizeof(bad), "工作模式只能是 coding / general");
+    snprintf(bad, sizeof(bad), "工作模式只能是 coding / general / math");
   else if (tools && !cJSON_IsObject(tools))
     snprintf(bad, sizeof(bad), "tools 要是 {\"名字\": true/false}");
   else if (conf && !cJSON_IsObject(conf))

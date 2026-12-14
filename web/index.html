@@ -20,7 +20,11 @@
     if (!theme) theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
     h.dataset.miuixTheme = theme;
     if (q.get('side') === '0') h.classList.add('no-rail');
-    if (q.get('panel') === '0') h.classList.add('no-panel');
+    /* Default panel off (conversation-first); ?panel=1 forces it open. */
+    var panelQ = q.get('panel');
+    var panelPref = null;
+    try { panelPref = localStorage.getItem('hermit-panel'); } catch (e) { panelPref = null; }
+    if (panelQ === '0' || (panelQ !== '1' && panelPref !== '1')) h.classList.add('no-panel');
     if (window.innerWidth < 900) h.classList.add('is-compact');
     if (window.innerWidth < 640) h.classList.add('is-phone');
   })();
@@ -30,7 +34,7 @@
 
 <div class="app" id="app">
 
-  <!-- ── sessions rail ─────────────────────────────────────────────────── -->
+  <!-- ── workspace + sessions rail ─────────────────────────────────────── -->
   <aside class="rail" id="rail">
     <div class="rail-head">
       <span class="brand">HERMIT</span>
@@ -42,10 +46,20 @@
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
       新会话
     </button>
-    <div class="rail-search">
-      <input class="mx-field" id="session-filter" type="search" placeholder="搜索会话" autocomplete="off">
+    <!-- DSH/Harness: folder = workspace; agents/conversations nest underneath. -->
+    <div class="rail-sec rail-sec-tree">
+      <div class="rail-sec-head">
+        <span>工作区</span>
+        <div class="rail-sec-acts">
+          <button type="button" class="rail-sec-act" id="ws-search-toggle" title="搜索会话" aria-label="搜索会话" aria-expanded="false">⌕</button>
+          <button type="button" class="rail-sec-act" id="ws-add" title="添加工作区">+</button>
+        </div>
+      </div>
+      <div class="rail-search" id="rail-search" hidden>
+        <input class="mx-field" id="session-filter" type="search" placeholder="搜索会话" autocomplete="off">
+      </div>
+      <nav class="ws-tree" id="ws-tree" aria-label="工作区与会话"></nav>
     </div>
-    <nav class="session-list" id="session-list" aria-label="会话列表"></nav>
     <div class="rail-foot">
       <span class="dot" id="conn-dot" title="事件流"></span>
       <span class="rail-foot-text" id="conn-text">连接中…</span>
@@ -59,7 +73,8 @@
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
       </button>
       <div class="topbar-title" id="topbar-title">Hermit</div>
-      <div class="topbar-meta" id="topbar-meta"></div>
+      <div class="topbar-meta" id="topbar-meta" aria-label="运行状态"></div>
+      <div class="topbar-ws" id="topbar-ws" hidden></div>
       <button class="icon-btn" id="more-btn" title="更多（设置 · 扩展 · 工作区）" aria-label="更多">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="12.5" cy="8" r="1.3" fill="currentColor"/></svg>
       </button>
@@ -75,10 +90,10 @@
       </button>
     </header>
 
-    <!-- empty state -->
+    <!-- empty state: brand + short hint; composer below is the rest of the frame -->
     <div class="empty" id="empty">
-      <div class="empty-mark">HERMIT</div>
-      <p class="empty-hint">说点什么。输入 <code>/</code> 执行命令。</p>
+      <div class="empty-mark">HER<span>MIT</span></div>
+      <p class="empty-hint">直接说，或输入 <code>/</code> 执行命令。</p>
     </div>
 
     <!-- transcript -->
@@ -86,6 +101,12 @@
 
     <!-- composer -->
     <div class="composer-wrap">
+      <!-- Panel substitute: one instrument line when the right rail is closed. -->
+      <button type="button" class="pulse-strip" id="pulse-strip" hidden
+              title="打开本轮动态" aria-label="本轮动态">
+        <span class="pulse-kicker">本轮动态</span>
+        <span class="pulse-bits" id="pulse-bits">暂无</span>
+      </button>
       <div class="slash-menu" id="slash-menu" role="listbox" aria-label="命令" hidden></div>
       <div class="skill-chip" id="pending-skill" hidden>
         <span>技能 <span class="skill-chip-name" id="pending-skill-name"></span></span>
@@ -94,24 +115,29 @@
       </div>
       <div class="pending-images" id="pending-images" hidden></div>
       <div class="composer" id="composer">
-        <button class="icon-btn attach-btn" id="attach-btn" title="添加图片" aria-label="添加图片">
-          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M20.5 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.6 5.6l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-        <textarea class="composer-input" id="input" rows="1"
-                  placeholder="给 Hermit 发消息…" spellcheck="false"></textarea>
-        <!-- The approval mode lives here, beside the thing it governs: it
-             decides what happens when the model asks to touch the disk, and
-             that question always arrives right after a message is sent from
-             this box. Tapping cycles ask → auto → yolo; Shift+Tab does the
-             same from anywhere. -->
-        <button class="chip approval-chip" id="approval-chip" type="button"
-                data-mode="auto" title="审批模式（Shift+Tab 循环）" aria-label="审批模式">auto</button>
-        <!-- One button, two states: → send while idle, ■ stop while a turn
-             runs. Both do the obvious thing when tapped. -->
-        <button class="send" id="send" data-mode="send" title="发送 (Enter)" aria-label="发送">
-          <svg class="send-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.5 8h9M8 3.5 12.5 8 8 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <svg class="stop-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor"/></svg>
-        </button>
+        <div class="composer-main">
+          <button class="icon-btn attach-btn" id="attach-btn" title="添加图片" aria-label="添加图片">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M20.5 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.6 5.6l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <textarea class="composer-input" id="input" rows="1"
+                    placeholder="给 Hermit 发消息…" spellcheck="false"></textarea>
+        </div>
+        <!-- Seat row: permission/sandbox · Plan · model · ctx — one arm's reach. -->
+        <div class="composer-seats" id="composer-seats">
+          <button class="seat" id="sandbox-chip" type="button"
+                  data-active="false" title="沙箱（点开设置）" aria-label="沙箱">沙箱 —</button>
+          <button class="seat approval-chip" id="approval-chip" type="button"
+                  data-mode="auto" title="审批模式（Shift+Tab 循环）" aria-label="审批模式">auto</button>
+          <button class="seat" id="seat-plan" type="button" title="切换 Plan / Build" aria-label="Plan 或 Build">Build</button>
+          <button class="seat" id="seat-mode" type="button" title="工作模式" aria-label="工作模式">coding</button>
+          <span class="seat-spacer" aria-hidden="true"></span>
+          <button class="seat seat-ctx" id="seat-ctx" type="button" title="上下文占用" aria-label="上下文">—</button>
+          <button class="seat seat-model" id="seat-model" type="button" title="切换模型" aria-label="模型">模型</button>
+          <button class="send" id="send" data-mode="send" title="发送 (Enter)" aria-label="发送">
+            <svg class="send-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.5 8h9M8 3.5 12.5 8 8 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg class="stop-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor"/></svg>
+          </button>
+        </div>
       </div>
       <input type="file" id="file-input" accept="image/*" multiple hidden>
       <!-- per-message actions: copy / regenerate / edit, shown on hover or focus
@@ -126,25 +152,26 @@
   <!-- ── right panel ──────────────────────────────────────────────────── -->
   <aside class="panel" id="panel">
     <div class="panel-head">
-      <span class="brand">面板</span>
+      <span class="brand">产物</span>
       <button class="icon-btn" id="panel-close" title="收起面板 (Ctrl+J)" aria-label="收起面板">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="3" y="3.5" width="10" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.3" opacity=".45"/><path d="M10.6 3.5v9" fill="none" stroke="currentColor" stroke-width="1.3" opacity=".45"/><path d="M7 5.6 9.4 8 7 10.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
     </div>
+    <!-- Artifacts first: session files / todos — not a settings dump. -->
+    <section class="panel-sec" id="files-sec">
+      <h2>文件改动</h2>
+      <div id="files"><span class="faint">没有未提交的改动</span></div>
+    </section>
     <section class="panel-sec">
       <h2>任务</h2>
       <div class="todo" id="todo"><span class="faint">没有进行中的任务</span></div>
     </section>
-    <section class="panel-sec">
+    <section class="panel-sec panel-sec-meter">
       <h2>上下文</h2>
       <div class="meter"><div class="meter-fill" id="ctx-fill"></div></div>
       <div class="panel-row"><span>已用</span><b id="ctx-used">—</b></div>
       <div class="panel-row"><span>缓存命中</span><b id="cache-hit">—</b></div>
       <div class="panel-row"><span>本轮</span><b id="turn-cost">—</b></div>
-    </section>
-    <section class="panel-sec" id="files-sec" hidden>
-      <h2>文件改动</h2>
-      <div id="files"></div>
     </section>
     <!-- The forge: a spec becomes a real APK with its own package name and
          signature. Lives in the panel (not a sheet) because forging is a

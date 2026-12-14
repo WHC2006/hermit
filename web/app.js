@@ -19,11 +19,22 @@ const dom = {
   empty: $("empty"),
   input: $("input"),
   send: $("send"),
-  sessionList: $("session-list"),
   sessionFilter: $("session-filter"),
+  railSearch: $("rail-search"),
+  wsTree: $("ws-tree"),
+  wsAdd: $("ws-add"),
+  wsSearchToggle: $("ws-search-toggle"),
   topbarTitle: $("topbar-title"),
   topbarMeta: $("topbar-meta"),
+  topbarWs: $("topbar-ws"),
+  sandboxChip: $("sandbox-chip"),
   approvalChip: $("approval-chip"),
+  seatPlan: $("seat-plan"),
+  seatMode: $("seat-mode"),
+  seatCtx: $("seat-ctx"),
+  seatModel: $("seat-model"),
+  pulseStrip: $("pulse-strip"),
+  pulseBits: $("pulse-bits"),
   hintApproval: $("hint-approval"),
   connDot: $("conn-dot"),
   connText: $("conn-text"),
@@ -82,6 +93,11 @@ const state = {
   stickBottom: true,
   /* a skill picked from /extensions: the next message is its task */
   pendingSkill: null,
+  /* workspace git changes for the pulse strip / panel file list */
+  fileCount: 0,
+  filePaths: [],
+  fileRows: [],
+  lastDiff: null,
 };
 
 const tr = new Transcript();
@@ -341,6 +357,17 @@ function fmtTokens(n) {
   return (n / 1e6).toFixed(2) + "M";
 }
 
+/** One instrument chip for the topbar (Plan/Build, mode, model, busy). */
+function gaugeEl(kind, label, withDot, clickable) {
+  const g = el(clickable ? "button" : "span", "gauge");
+  if (clickable) g.type = "button";
+  g.dataset.kind = kind;
+  if (clickable) g.dataset.clickable = "true";
+  if (withDot) g.append(el("span", "gauge-dot"));
+  g.append(document.createTextNode(label));
+  return g;
+}
+
 function fmtCost(u) {
   if (!u || !u.priced) return "—";
   const c = Number(u.cost) || 0;
@@ -358,13 +385,26 @@ function applyState(s) {
   dom.topbarTitle.textContent = title || "Hermit";
   document.title = title ? title + " — Hermit" : "Hermit";
 
-  const bits = [];
-  if (s.model) bits.push(s.model);
-  if (s.workspace) bits.push(s.workspace.replace(/^\/home\/[^/]+/, "~"));
-  if (s.tool_profile) bits.push(s.tool_profile);
-  dom.topbarMeta.textContent = bits.join(" · ");
-  dom.topbarMeta.title = [s.provider, s.model, s.workspace].filter(Boolean).join("\n");
+  /* Gauges: Plan|Build · mode · model · busy — clickable where it matters. */
+  const gauges = document.createDocumentFragment();
+  const planBuild = s.plan_mode ? "Plan" : "Build";
+  gauges.append(gaugeEl(s.plan_mode ? "plan" : "build", planBuild, true, true));
+  if (s.mode) gauges.append(gaugeEl("mode", String(s.mode), false, true));
+  if (s.model) gauges.append(gaugeEl("model", String(s.model), false, true));
+  if (state.busy) gauges.append(gaugeEl("busy", "运行中", true, false));
+  dom.topbarMeta.replaceChildren(gauges);
+  dom.topbarMeta.title = [s.provider, s.model, s.mode, s.workspace, s.tool_profile]
+    .filter(Boolean).join("\n");
+  if (dom.topbarWs) {
+    const ws = s.workspace ? shortPath(s.workspace) : "";
+    dom.topbarWs.textContent = ws;
+    dom.topbarWs.hidden = !ws;
+    dom.topbarWs.title = s.workspace || "";
+  }
+  paintWorkspaceTree();
 
+  paintSandboxChip(s.sandbox);
+  paintComposerSeats(s);
   dom.approvalChip.textContent = s.approval || "auto";
   dom.approvalChip.dataset.mode = s.approval || "auto";
   dom.approvalChip.title = approvalTitle(s.approval || "auto");
@@ -410,8 +450,98 @@ function applyState(s) {
   dom.hintStatus.textContent = state.busy ? "运行中…" : s.plan_mode ? "计划模式" : "就绪";
 
   syncLayout();
+  paintPulseStrip();
 
   if (!state.pending) paintApprovalChip();
+}
+
+function paintSandboxChip(sb) {
+  if (!dom.sandboxChip) return;
+  if (!sb || !sb.kind) {
+    dom.sandboxChip.textContent = "沙箱 —";
+    dom.sandboxChip.dataset.active = "false";
+    dom.sandboxChip.title = "沙箱状态未知 · 点开运行设置";
+    return;
+  }
+  const on = !!sb.active;
+  dom.sandboxChip.dataset.active = on ? "true" : "false";
+  dom.sandboxChip.textContent = on ? sb.kind : "无沙箱";
+  const bits = [
+    on ? "已启用：" + sb.kind : "未启用（" + sb.kind + "）",
+    sb.labels || "",
+    "点开运行设置",
+  ].filter(Boolean);
+  dom.sandboxChip.title = bits.join(" · ");
+}
+
+/** Composer seat row mirrors Harness input seats (Plan / mode / model / ctx). */
+function paintComposerSeats(s) {
+  if (dom.seatPlan) {
+    const plan = !!s.plan_mode;
+    dom.seatPlan.textContent = plan ? "Plan" : "Build";
+    dom.seatPlan.dataset.plan = plan ? "true" : "false";
+    dom.seatPlan.title = plan
+      ? "计划模式（只读）· 点按切回 Build"
+      : "构建模式 · 点按进入 Plan";
+  }
+  if (dom.seatMode) {
+    const mode = s.mode || "coding";
+    dom.seatMode.textContent = mode;
+    dom.seatMode.title = "工作模式：" + mode + " · 点按切换";
+  }
+  if (dom.seatModel) {
+    const model = s.model || "模型";
+    dom.seatModel.textContent = model;
+    dom.seatModel.title = [s.provider, s.model].filter(Boolean).join(" · ") + " · 点按切换";
+  }
+  if (dom.seatCtx) {
+    const used = Number(s.context_tokens) || 0;
+    const limit = (s.model_info && Number(s.model_info.context)) || 0;
+    const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+    dom.seatCtx.textContent = limit > 0 ? pct + "%" : "ctx";
+    dom.seatCtx.dataset.warn = pct >= 60 && pct < 80 ? "true" : "false";
+    dom.seatCtx.dataset.bad = pct >= 80 ? "true" : "false";
+    dom.seatCtx.title = limit > 0
+      ? `上下文已用 ${fmtTokens(used)} / ${fmtTokens(limit)}（${pct}%）· 点开本轮动态`
+      : "上下文占用 · 点开本轮动态";
+  }
+}
+
+/** Open-todo count from the engine's todo string. */
+function countOpenTodos(todo) {
+  const lines = (todo || "").split("\n").map((x) => x.trim()).filter(Boolean);
+  let open = 0;
+  for (const line of lines) {
+    const done = /^\[?[x✓]\]?/i.test(line) || line.startsWith("✓");
+    if (!done) open++;
+  }
+  return { open, total: lines.length };
+}
+
+/** Single-line instrument when the right panel is collapsed. */
+function paintPulseStrip() {
+  if (!dom.pulseStrip || !dom.pulseBits) return;
+  const h = document.documentElement;
+  const panelShown = widePanel()
+    ? !h.classList.contains("no-panel")
+    : h.classList.contains("panel-open");
+  if (panelShown) {
+    dom.pulseStrip.hidden = true;
+    return;
+  }
+  dom.pulseStrip.hidden = false;
+  const s = state.snapshot || {};
+  const { open, total } = countOpenTodos(s.todo);
+  const bits = [];
+  if (state.busy) bits.push("运行中");
+  else if (s.plan_mode) bits.push("计划");
+  if (total) bits.push(open ? open + " 待办" : total + " 已完成");
+  else bits.push("无待办");
+  bits.push(state.fileCount ? state.fileCount + " 改动" : "无改动");
+  const used = Number(s.context_tokens) || 0;
+  const limit = (s.model_info && Number(s.model_info.context)) || 0;
+  if (limit > 0) bits.push(Math.round((used / limit) * 100) + "% ctx");
+  dom.pulseBits.textContent = bits.join(" · ");
 }
 
 function paintApprovalChip() {
@@ -439,49 +569,19 @@ function timeAgo(seconds) {
   return new Date(seconds * 1000).toLocaleDateString("zh-CN");
 }
 
-function paintSessions() {
-  const cur = state.snapshot && state.snapshot.session;
-  const q = state.filter.trim().toLowerCase();
-  const list = state.sessions.filter((s) => !q || (s.title || "").toLowerCase().includes(q));
-  if (!list.length) {
-    dom.sessionList.replaceChildren(el("div", "faint", q ? "没有匹配的会话" : "还没有会话"));
-    return;
-  }
-  const frag = document.createDocumentFragment();
-  for (const s of list) {
-    /* The row is a button, so the whole line switches; the ⋯ beside it opens
-     * rename/delete. Two buttons, not one button with a nested one. */
-    const item = el("div", "session-item");
-    const row = el("button", "session-row");
-    row.type = "button";
-    row.dataset.id = s.id;
-    row.setAttribute("aria-current", s.id === cur ? "true" : "false");
-    row.append(el("span", "session-row-title", s.title || "(未命名)"));
-    const meta = [];
-    if (Number(s.messages) > 0) meta.push(s.messages + " 条");
-    if (s.mtime) meta.push(timeAgo(s.mtime));
-    row.append(el("span", "session-row-meta", meta.join(" · ")));
-    row.addEventListener("click", () => switchSession(s.id));
-    row.addEventListener("dblclick", () => renameSession(s));
+function timeAgoShort(seconds) {
+  if (!seconds) return "";
+  const d = Date.now() - seconds * 1000;
+  if (d < 60e3) return "刚刚";
+  if (d < 3600e3) return Math.floor(d / 60e3) + "分钟";
+  if (d < 86400e3) return Math.floor(d / 3600e3) + "小时";
+  if (d < 30 * 86400e3) return Math.floor(d / 86400e3) + "天";
+  return new Date(seconds * 1000).toLocaleDateString("zh-CN");
+}
 
-    const more = el("button", "session-more", "⋯");
-    more.type = "button";
-    more.title = "会话操作";
-    more.setAttribute("aria-label", "会话操作");
-    more.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const items = [["重命名", () => renameSession(s)]];
-      /* /api/export reads the session the agent is on, so it is only offered
-       * for the current one — exporting another would mean switching to it
-       * behind the user's back. */
-      if (s.id === cur) items.push(["导出 Markdown", () => exportMd()]);
-      items.push(["删除", () => deleteSession(s), "danger"]);
-      openRowMenu(more, items);
-    });
-    item.append(row, more);
-    frag.append(item);
-  }
-  dom.sessionList.replaceChildren(frag);
+/** Compact session rows for the tree (DSH density: title + right-aligned age). */
+function paintSessions() {
+  paintWorkspaceTree();
 }
 
 /* One small popover, anchored to whatever opened it. Used by the session
@@ -545,7 +645,9 @@ async function loadSessions() {
   try {
     const r = await api.sessions();
     state.sessions = (r && r.sessions) || [];
-    paintSessions();
+    const ws = state.snapshot && state.snapshot.workspace;
+    if (ws) cacheSessionsForWorkspace(ws, state.sessions);
+    paintWorkspaceTree();
     applyState(state.snapshot);
   } catch (e) {
     console.warn("sessions", e);
@@ -791,6 +893,7 @@ function handleEvent(ev) {
       }
       paint();
       parkActionsOnLast();
+      refreshFileList({ afterTurn: true });
       break;
     }
 
@@ -1203,7 +1306,7 @@ async function openSettings() {
 
   pick("工具协议", "protocol", s.protocols || [], s.protocol,
        "模型用什么方式报告工具调用，换模型后可能需要改");
-  pick("工作模式", "mode", s.modes || ["coding", "general"], s.mode, "");
+  pick("工作模式", "mode", s.modes || MODE_ORDER, s.mode, "中途乱切建议 /new");
   pick("工具集", "tool_profile", s.profiles || ["default", "minimal"], s.tool_profile,
        "minimal 只留读写文件的工具");
 
@@ -1739,7 +1842,298 @@ async function initWorkspace() {
   }
 }
 
-/* ── workspace sheet ──────────────────────────────────────────────── */
+/* ── workspace sheet + left-rail recent list ──────────────────────── */
+
+const WS_RECENT_KEY = "hermit-workspaces";
+const WS_RECENT_MAX = 12;
+
+function shortPath(path) {
+  if (!path) return "";
+  return path.replace(/^\/home\/[^/]+/, "~");
+}
+
+function workspaceLabel(path) {
+  const p = shortPath(path).replace(/\/+$/, "");
+  const i = p.lastIndexOf("/");
+  return i >= 0 ? p.slice(i + 1) || p : p || "工作区";
+}
+
+function loadRecentWorkspaces() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WS_RECENT_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === "string" && x) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentWorkspaces(list) {
+  setPref(WS_RECENT_KEY, JSON.stringify(list.slice(0, WS_RECENT_MAX)));
+}
+
+const WS_SESS_KEY = "hermit-ws-sessions";
+const WS_OPEN_KEY = "hermit-ws-open";
+
+/** Remember a workspace path (MRU). Browser-local — engine has no recent list. */
+function rememberWorkspace(path) {
+  if (!path) return;
+  const next = [path].concat(loadRecentWorkspaces().filter((p) => p !== path));
+  saveRecentWorkspaces(next);
+}
+
+function forgetWorkspace(path) {
+  saveRecentWorkspaces(loadRecentWorkspaces().filter((p) => p !== path));
+  const map = loadSessionCache();
+  delete map[path];
+  saveSessionCache(map);
+  const open = loadOpenFolders();
+  delete open[path];
+  saveOpenFolders(open);
+  paintWorkspaceTree();
+}
+
+function loadSessionCache() {
+  try {
+    const o = JSON.parse(localStorage.getItem(WS_SESS_KEY) || "{}");
+    return o && typeof o === "object" ? o : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSessionCache(map) {
+  try {
+    localStorage.setItem(WS_SESS_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+function cacheSessionsForWorkspace(path, sessions) {
+  if (!path) return;
+  const map = loadSessionCache();
+  map[path] = (sessions || []).map((s) => ({
+    id: s.id,
+    title: s.title || "(未命名)",
+    messages: Number(s.messages) || 0,
+    mtime: Number(s.mtime) || 0,
+  }));
+  saveSessionCache(map);
+}
+
+function sessionsForWorkspace(path, currentWs) {
+  if (path === currentWs) return state.sessions || [];
+  return loadSessionCache()[path] || [];
+}
+
+function loadOpenFolders() {
+  try {
+    const o = JSON.parse(localStorage.getItem(WS_OPEN_KEY) || "{}");
+    return o && typeof o === "object" ? o : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveOpenFolders(map) {
+  try {
+    localStorage.setItem(WS_OPEN_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+function isFolderOpen(path, currentWs) {
+  const open = loadOpenFolders();
+  if (Object.prototype.hasOwnProperty.call(open, path)) return !!open[path];
+  return path === currentWs; /* current workspace expands by default */
+}
+
+function setFolderOpen(path, on) {
+  const open = loadOpenFolders();
+  open[path] = !!on;
+  saveOpenFolders(open);
+}
+
+function folderIconSvg() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("ws-folder-icon");
+  const p = document.createElementNS(ns, "path");
+  p.setAttribute("d", "M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.2 1.4H12.5A1.5 1.5 0 0 1 14 5.9v5.6A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z");
+  p.setAttribute("fill", "none");
+  p.setAttribute("stroke", "currentColor");
+  p.setAttribute("stroke-width", "1.3");
+  p.setAttribute("stroke-linejoin", "round");
+  svg.append(p);
+  return svg;
+}
+
+/**
+ * DSH/Harness tree: each workspace is a folder; conversations nest under it.
+ * Live sessions for the current workspace; cached titles for others.
+ */
+function paintWorkspaceTree() {
+  if (!dom.wsTree) return;
+  const curWs = (state.snapshot && state.snapshot.workspace) || "";
+  const curSess = state.snapshot && state.snapshot.session;
+  if (curWs) rememberWorkspace(curWs);
+  const paths = loadRecentWorkspaces();
+  const q = (state.filter || "").trim().toLowerCase();
+
+  if (!paths.length) {
+    dom.wsTree.replaceChildren(el("div", "faint", "还没有工作区 · 点 + 添加"));
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  let any = false;
+  for (const path of paths) {
+    const isCur = path === curWs;
+    const open = isFolderOpen(path, curWs);
+    let sessions = sessionsForWorkspace(path, curWs);
+    if (q) {
+      sessions = sessions.filter((s) => (s.title || "").toLowerCase().includes(q));
+      if (!sessions.length && !workspaceLabel(path).toLowerCase().includes(q)
+          && !shortPath(path).toLowerCase().includes(q)) {
+        continue;
+      }
+    }
+    any = true;
+
+    const folder = el("div", "ws-folder");
+    folder.dataset.current = isCur ? "true" : "false";
+    folder.dataset.open = open ? "true" : "false";
+
+    const head = el("div", "ws-folder-head");
+    const twist = el("button", "ws-twist", open ? "▾" : "▸");
+    twist.type = "button";
+    twist.title = open ? "收起" : "展开";
+    twist.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setFolderOpen(path, !open);
+      paintWorkspaceTree();
+    });
+    const main = el("button", "ws-folder-main");
+    main.type = "button";
+    main.title = path + (isCur ? "（当前）" : " · 点按切换并展开");
+    main.append(folderIconSvg());
+    const label = el("span", "ws-folder-label");
+    label.append(el("span", "ws-folder-name", workspaceLabel(path)));
+    label.append(el("span", "ws-folder-path", shortPath(path)));
+    main.append(label);
+    main.addEventListener("click", async () => {
+      if (!isCur) {
+        setFolderOpen(path, true);
+        await switchWorkspace(path);
+        return;
+      }
+      setFolderOpen(path, !open);
+      paintWorkspaceTree();
+    });
+    head.append(twist, main);
+    if (!isCur) {
+      const x = el("button", "ws-row-x", "×");
+      x.type = "button";
+      x.title = "从列表移除";
+      x.addEventListener("click", (e) => {
+        e.stopPropagation();
+        forgetWorkspace(path);
+      });
+      head.append(x);
+    }
+    folder.append(head);
+
+    if (open) {
+      const kids = el("div", "ws-folder-kids");
+      if (!sessions.length) {
+        kids.append(el("div", "ws-empty faint",
+          isCur ? (q ? "没有匹配的会话" : "还没有会话") : "切换到此工作区后加载会话"));
+      } else {
+        for (const s of sessions) {
+          const item = el("div", "tree-session");
+          const row = el("button", "tree-session-row");
+          row.type = "button";
+          row.dataset.id = s.id;
+          const active = isCur && s.id === curSess;
+          row.setAttribute("aria-current", active ? "true" : "false");
+          row.append(el("span", "tree-session-bar"));
+          row.append(el("span", "tree-session-title", s.title || "(未命名)"));
+          row.append(el("span", "tree-session-age", s.mtime ? timeAgoShort(s.mtime) : ""));
+          row.addEventListener("click", () => openSessionInWorkspace(path, s.id));
+          if (isCur) {
+            row.addEventListener("dblclick", () => renameSession(s));
+            const more = el("button", "session-more", "⋯");
+            more.type = "button";
+            more.title = "会话操作";
+            more.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const items = [["重命名", () => renameSession(s)]];
+              if (s.id === curSess) items.push(["导出 Markdown", () => exportMd()]);
+              items.push(["删除", () => deleteSession(s), "danger"]);
+              openRowMenu(more, items);
+            });
+            item.append(row, more);
+          } else {
+            item.append(row);
+          }
+          kids.append(item);
+        }
+      }
+      folder.append(kids);
+    }
+    frag.append(folder);
+  }
+  if (!any) {
+    dom.wsTree.replaceChildren(el("div", "faint", q ? "没有匹配的工作区或会话" : "还没有工作区"));
+    return;
+  }
+  dom.wsTree.replaceChildren(frag);
+}
+
+async function openSessionInWorkspace(wsPath, sessionId) {
+  const curWs = state.snapshot && state.snapshot.workspace;
+  try {
+    if (wsPath !== curWs) {
+      setFolderOpen(wsPath, true);
+      await api.workspace(wsPath);
+      rememberWorkspace(wsPath);
+      applyState(await api.state());
+      await loadSessions();
+      await resync();
+      refreshFileList();
+    }
+    if (sessionId && !(state.snapshot && state.snapshot.session === sessionId)) {
+      await api.switchSession(sessionId);
+      await loadSessions();
+      await resync();
+    }
+    closeDrawers();
+  } catch (e) {
+    toast("打开会话失败：" + e.message);
+  }
+}
+
+async function switchWorkspace(path) {
+  const want = (path || "").trim();
+  if (!want) return;
+  try {
+    await api.workspace(want);
+    toast("已切换到 " + shortPath(want));
+    rememberWorkspace(want);
+    setFolderOpen(want, true);
+    applyState(await api.state());
+    await loadSessions();
+    await resync();
+    refreshFileList();
+  } catch (e) {
+    toast("切换失败：" + e.message);
+  }
+}
 
 /* Switching the workspace re-binds MCP servers, plugins and the task tool and
  * starts a new session there (h_workspace does all three). */
@@ -1762,7 +2156,21 @@ async function openWorkspace() {
   input.autocomplete = "off";
   field.append(el("span", "setup-label", "工作区根目录（绝对路径）"), input);
   body.append(field);
-  body.append(el("div", "faint", "切换会重新加载该目录的扩展，并开始一个新会话。"));
+  body.append(el("div", "faint", "切换会重新加载该目录的扩展，并开始一个新会话。工作区与其下会话树保存在本机浏览器。"));
+
+  const recent = loadRecentWorkspaces().filter((p) => p !== cur);
+  if (recent.length) {
+    body.append(el("div", "setup-label", "最近"));
+    for (const path of recent.slice(0, 6)) {
+      const row = el("button", "diff-file");
+      row.type = "button";
+      row.append(el("span", "diff-name", shortPath(path)));
+      row.addEventListener("click", () => {
+        input.value = path;
+      });
+      body.append(row);
+    }
+  }
 
   const go = el("button", "mx-button", "切换");
   go.type = "button";
@@ -1770,24 +2178,15 @@ async function openWorkspace() {
     const path = input.value.trim();
     if (!path) return;
     go.disabled = true;
-    try {
-      await api.workspace(path);
-      closeSheet();
-      toast("已切换到 " + path);
-      applyState(await api.state());
-      await loadSessions();
-      await resync();
-      refreshFileList();
-    } catch (e) {
-      toast("切换失败：" + e.message);
-      go.disabled = false;
-    }
+    closeSheet();
+    await switchWorkspace(path);
   });
   const close = el("button", "mx-button ghost", "关闭");
   close.type = "button";
   close.addEventListener("click", closeSheet);
   dom.sheetActions.replaceChildren(go, close);
   state.pending = null;
+  setTimeout(() => input.focus(), 0);
 }
 
 /* ── task sheet (runtime controls and jobs) ───────────────────────── */
@@ -1968,6 +2367,7 @@ const cmdCtx = {
   setEffort,
   setApproval,
   setConfig,
+  setMode,
   setToggle,
   setDetails,
   openSettings,
@@ -2015,6 +2415,50 @@ async function setConfig(patch, label) {
   } catch (e) {
     toast("设置失败：" + e.message);
   }
+}
+
+const MODE_ORDER = ["coding", "general", "math"];
+
+async function setMode(arg) {
+  const want = (arg || "").trim().toLowerCase();
+  if (!want) {
+    pickMode();
+    return;
+  }
+  if (!MODE_ORDER.includes(want)) {
+    toast("工作模式只能是 " + MODE_ORDER.join(" / "));
+    return;
+  }
+  const cur = (state.snapshot && state.snapshot.mode) || "coding";
+  if (want === cur) {
+    toast("已是 " + want);
+    return;
+  }
+  try {
+    await api.setSettings({ mode: want });
+    /* SSE state follows; refresh immediately so the gauge flips now. */
+    try {
+      applyState(await api.state());
+    } catch {
+      /* stream will catch up */
+    }
+    toast("工作模式：" + want + "（中途切换可能搅乱工具与原则，换形态优先 /new）");
+  } catch (e) {
+    toast("切换模式失败：" + e.message);
+  }
+}
+
+function pickMode() {
+  const cur = (state.snapshot && state.snapshot.mode) || "coding";
+  openListSheet(
+    "工作模式",
+    MODE_ORDER.map((m) => ({
+      label: m,
+      note: m === "coding" ? "写代码" : m === "general" ? "通用" : "推导 / math",
+      current: m === cur,
+      run: () => setMode(m),
+    })),
+  );
 }
 
 /* on/off flags: an explicit word wins, otherwise flip what is there now. */
@@ -2126,18 +2570,40 @@ async function showDiff(path) {
  * row per changed file, and a click opens that file's diff. A workspace that
  * is not a git repo (or has no changes) hides the whole section instead of
  * saying "0 files" forever. Called at boot and after a workspace switch. */
-async function refreshFileList() {
+function countDiffLines(text) {
+  let add = 0;
+  let del = 0;
+  if (!text) return { add, del };
+  for (const line of text.split("\n")) {
+    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("+")) add++;
+    else if (line.startsWith("-")) del++;
+  }
+  return { add, del };
+}
+
+async function refreshFileList(opts) {
+  const afterTurn = !!(opts && opts.afterTurn);
   let d;
   try {
     d = await api.diff();
   } catch {
-    dom.filesSec.hidden = true;
+    state.fileCount = 0;
+    state.filePaths = [];
+    state.fileRows = [];
+    state.lastDiff = null;
+    if (dom.files) dom.files.replaceChildren(el("span", "faint", "没有未提交的改动"));
+    paintPulseStrip();
     return;
   }
   const files = (d && d.files) || [];
+  state.fileCount = files.length;
+  state.filePaths = files.map((f) => f.path);
+  state.fileRows = files;
+  state.lastDiff = d;
   if (!d || !d.git || !files.length) {
-    dom.filesSec.hidden = true;
-    dom.files.replaceChildren();
+    if (dom.files) dom.files.replaceChildren(el("span", "faint", "没有未提交的改动"));
+    paintPulseStrip();
     return;
   }
   const frag = document.createDocumentFragment();
@@ -2151,8 +2617,122 @@ async function refreshFileList() {
     row.addEventListener("click", () => showDiff(f.path));
     frag.append(row);
   }
-  dom.files.replaceChildren(frag);
-  dom.filesSec.hidden = false;
+  if (dom.files) dom.files.replaceChildren(frag);
+  paintPulseStrip();
+  if (afterTurn && files.length) appendChangeCard(d, files);
+}
+
+/** Tool-card style change summary in the transcript (Harness-like, not KPI). */
+function appendChangeCard(d, files) {
+  const { add, del } = countDiffLines(d && d.diff);
+  const card = el("div", "change-card");
+  card.dataset.kind = "changes";
+  const head = el("button", "change-card-head");
+  head.type = "button";
+  const title = el("span", null, "已改 " + files.length + " 个文件");
+  const stat = el("span", "change-card-stat");
+  if (add || del) {
+    if (add) {
+      const a = el("span", "add", "+" + add);
+      stat.append(a);
+    }
+    if (del) {
+      if (add) stat.append(document.createTextNode(" "));
+      stat.append(el("span", "del", "-" + del));
+    }
+  } else {
+    stat.textContent = "查看 diff";
+  }
+  head.append(title, stat);
+  const body = el("div", "change-card-body");
+  body.hidden = true;
+  for (const f of files.slice(0, 12)) {
+    const row = el("button", "diff-file");
+    row.type = "button";
+    const code = (f.status || "  ").trim();
+    row.append(el("span", "diff-stat " + (code.startsWith("D") ? "diff-del" : code.startsWith("A") || code === "??" ? "diff-add" : ""), code || "M"));
+    row.append(el("span", "diff-name", f.path));
+    row.addEventListener("click", (e) => {
+      e.stopPropagation();
+      showDiff(f.path);
+    });
+    body.append(row);
+  }
+  if (files.length > 12) {
+    body.append(el("div", "faint", "…还有 " + (files.length - 12) + " 个"));
+  }
+  head.addEventListener("click", () => {
+    body.hidden = !body.hidden;
+  });
+  card.append(head, body);
+  dom.empty.hidden = true;
+  dom.thread.append(card);
+  if (state.stickBottom) {
+    dom.thread.scrollTop = dom.thread.scrollHeight;
+  }
+}
+
+/** Sheet that replaces the right panel when it is collapsed. */
+function openPulseSheet() {
+  const s = state.snapshot || {};
+  const todos = (s.todo || "").split("\n").map((x) => x.trim()).filter(Boolean);
+  closeSheet();
+  dom.layer.hidden = false;
+  dom.sheetTitle.textContent = "本轮动态";
+  dom.sheetTool.textContent = state.busy ? "运行中" : s.plan_mode ? "计划模式" : "就绪";
+  dom.sheetPreview.hidden = true;
+  dom.sheetTimer.hidden = true;
+  dom.sheetBody.style.whiteSpace = "normal";
+  const body = dom.sheetBody;
+  body.replaceChildren();
+
+  body.append(el("div", "setup-label", "任务"));
+  if (todos.length) {
+    for (const line of todos) {
+      const done = /^\[?[x✓]\]?/i.test(line) || line.startsWith("✓");
+      const item = el("div", "todo-item");
+      item.dataset.done = done ? "true" : "false";
+      item.append(
+        el("span", "todo-box", done ? "✓" : "○"),
+        el("span", null, line.replace(/^\[?[ x✓]\]?\s*/i, "")),
+      );
+      body.append(item);
+    }
+  } else {
+    body.append(el("div", "faint", "没有进行中的任务"));
+  }
+
+  body.append(el("div", "setup-label", "文件改动"));
+  if (state.filePaths.length) {
+    for (const path of state.filePaths) {
+      const row = el("button", "diff-file");
+      row.type = "button";
+      row.append(el("span", "diff-name", path));
+      row.addEventListener("click", () => showDiff(path));
+      body.append(row);
+    }
+  } else {
+    body.append(el("div", "faint", "没有未提交的改动"));
+  }
+
+  const panel = el("button", "mx-button ghost", "打开右侧面板");
+  panel.type = "button";
+  panel.addEventListener("click", () => {
+    closeSheet();
+    if (widePanel()) {
+      document.documentElement.classList.remove("no-panel");
+      setPref("hermit-panel", "1");
+      syncLayout();
+      paintPulseStrip();
+    } else {
+      openDrawer("panel");
+    }
+  });
+  const close = el("button", "mx-button", "关闭");
+  close.type = "button";
+  close.addEventListener("click", closeSheet);
+  dom.sheetActions.replaceChildren(panel, close);
+  state.pending = null;
 }
 
 /* ── the forge ────────────────────────────────────────────────────── */
@@ -2715,6 +3295,7 @@ function syncLayout() {
   dom.panelBtn.title = panelShown ? "收起面板 (Ctrl+J)" : "展开面板 (Ctrl+J)";
   if (dom.railClose) dom.railClose.title = wideRail() ? "收起会话栏 (Ctrl+B)" : "关闭会话栏";
   if (dom.panelClose) dom.panelClose.title = widePanel() ? "收起面板 (Ctrl+J)" : "关闭面板";
+  paintPulseStrip();
 }
 
 /* ── wiring ───────────────────────────────────────────────────────── */
@@ -2764,6 +3345,22 @@ dom.send.addEventListener("click", () => {
 });
 
 dom.newSession.addEventListener("click", newSession);
+if (dom.wsAdd) dom.wsAdd.addEventListener("click", () => openWorkspace());
+if (dom.wsSearchToggle && dom.railSearch) {
+  dom.wsSearchToggle.addEventListener("click", () => {
+    const open = dom.railSearch.hidden;
+    dom.railSearch.hidden = !open;
+    dom.wsSearchToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      dom.sessionFilter.focus();
+      dom.sessionFilter.select();
+    } else {
+      state.filter = "";
+      dom.sessionFilter.value = "";
+      paintWorkspaceTree();
+    }
+  });
+}
 dom.railClose.addEventListener("click", toggleRail);
 dom.railOpen.addEventListener("click", toggleRail);
 dom.panelBtn.addEventListener("click", togglePanel);
@@ -2837,6 +3434,40 @@ dom.sessionFilter.addEventListener("input", () => {
 });
 
 dom.approvalChip.addEventListener("click", () => setApproval());
+if (dom.sandboxChip) {
+  dom.sandboxChip.addEventListener("click", () => openSettings());
+}
+if (dom.seatPlan) {
+  dom.seatPlan.addEventListener("click", () => {
+    const next = !(state.snapshot && state.snapshot.plan_mode);
+    setConfig({ plan_mode: next }, next ? "计划模式" : "构建模式");
+  });
+}
+if (dom.seatMode) {
+  dom.seatMode.addEventListener("click", () => pickMode());
+}
+if (dom.seatModel) {
+  dom.seatModel.addEventListener("click", () => pickModel());
+}
+if (dom.seatCtx) {
+  dom.seatCtx.addEventListener("click", () => openPulseSheet());
+}
+if (dom.pulseStrip) {
+  dom.pulseStrip.addEventListener("click", () => openPulseSheet());
+}
+dom.topbarMeta.addEventListener("click", (e) => {
+  const g = e.target.closest(".gauge[data-clickable]");
+  if (!g) return;
+  const kind = g.dataset.kind;
+  if (kind === "plan" || kind === "build") {
+    const next = !(state.snapshot && state.snapshot.plan_mode);
+    setConfig({ plan_mode: next }, next ? "计划模式" : "构建模式");
+  } else if (kind === "mode") {
+    pickMode();
+  } else if (kind === "model") {
+    pickModel();
+  }
+});
 
 /* ── image attachments ────────────────────────────────────────────── */
 
@@ -3102,8 +3733,18 @@ dom.lightbox.addEventListener("click", () => {
 (async function boot() {
   applyTheme(document.documentElement.dataset.miuixTheme || pref("hermit-theme", "dark"));
   /* Ctrl+B / Ctrl+J are remembered per browser, like the theme. */
-  if (pref("hermit-rail", "1") === "0") document.documentElement.classList.add("no-rail");
-  if (pref("hermit-panel", "1") === "0") document.documentElement.classList.add("no-panel");
+  {
+    const q = new URLSearchParams(location.search);
+    if (q.get("side") === "0" || (q.get("side") !== "1" && pref("hermit-rail", "1") === "0")) {
+      document.documentElement.classList.add("no-rail");
+    }
+    /* Conversation-first: panel starts collapsed unless URL/pref opens it. */
+    if (q.get("panel") === "1") {
+      document.documentElement.classList.remove("no-panel");
+    } else if (q.get("panel") === "0" || pref("hermit-panel", "0") === "0") {
+      document.documentElement.classList.add("no-panel");
+    }
+  }
   state.showDetails = pref("hermit-details", "0") === "1";
   autosize();
 
