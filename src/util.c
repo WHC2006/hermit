@@ -65,6 +65,10 @@ void cst_buf_free(cst_buf_t *b) {
 char *cst_buf_steal(cst_buf_t *b) {
   if (buf_reserve(b, 0) != 0)
     return NULL;
+  /* An empty buffer was never written to (cst_buf_append sets the NUL), so
+   * stealing it handed back uninitialised bytes to strlen(); terminate here
+   * so the result is always a valid C string. */
+  b->buf[b->len] = 0;
   char *s = b->buf;
   b->buf = NULL;
   b->len = b->cap = 0;

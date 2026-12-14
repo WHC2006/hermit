@@ -4,7 +4,13 @@
 #include "cst_tools.h"
 #include "cst_util.h"
 
-#define READ_FILE_MAX (2 * 1024 * 1024)
+#define READ_FILE_MAX_KIB 2048
+#define READ_FILE_MAX (READ_FILE_MAX_KIB * 1024)
+#define EDIT_FILE_MAX_MIB 8
+#define EDIT_FILE_MAX (EDIT_FILE_MAX_MIB * 1024 * 1024)
+#define GLOB_MAX_DEFAULT 500
+#define GLOB_MAX_CEIL 5000
+#define GREP_PER_FILE 20
 
 /* Value of key, or NULL when absent. */
 const char *tool_arg(const ctl_tool_call_t *call, const char *key);
@@ -25,6 +31,10 @@ void tool_ensure_parent_dirs(const char *workspace_root, const char *rel);
 void tool_append_diff(cst_buf_t *b, const char *relpath, const char *oldc,
                       size_t olen, const char *newc, size_t nlen);
 int tool_is_binary(const char *s, size_t n);
+/* 1 when any component of `path` below the workspace root is a symlink
+ * (parent directories and the leaf alike). Paths are taken as given, so a
+ * not-yet-existing file is only checked up to its deepest existing parent. */
+int tool_path_has_symlink(const char *workspace_root, const char *path);
 /* Workspace-relative display form of an absolute resolved path. */
 const char *tool_rel(const char *workspace_real, const char *full);
 

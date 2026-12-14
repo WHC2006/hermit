@@ -471,6 +471,132 @@ int main(void) {
     EXPECT(access(stage, F_OK) != 0, "no staging file left behind");
   }
 
+  /* review fixes: strict args, binary detection, big files, symlinks,
+   * preview/execute agreement, explicit 256 KiB cut note. */
+  {
+    EXPECT(run(&ctx, mk("read_file", "path", "lines.txt", "line_numbers",
+                        "maybe", NULL),
+               &r) == 1 &&
+               strstr(r.out, "boolean"),
+           "non-boolean value rejected");
+    reset(&r);
+
+    char js[4096];
+    size_t off = 0;
+    off += (size_t)snprintf(js + off, sizeof(js) - off, "{");
+    for (int i = 0; i < CTL_MAX_ARGS + 1; i++)
+      off += (size_t)snprintf(js + off, sizeof(js) - off, "%s\"k%d\":\"v\"",
+                              i ? "," : "", i);
+    snprintf(js + off, sizeof(js) - off, "}");
+    ctl_tool_call_t nc;
+    EXPECT(cst_tool_call_from_native(&nc, "x", "write_file", js) != 0,
+           "too many native arguments fail the call");
+
+    char pbig[512];
+    snprintf(pbig, sizeof(pbig), "%s/late-nul.txt", g_ws);
+    FILE *fp = fopen(pbig, "wb");
+    if (fp) {
+      for (int i = 0; i < 9000; i++)
+        fputc('a', fp);
+      fputc(0, fp);
+      fputs("tail\n", fp);
+      fclose(fp);
+    }
+    EXPECT(run(&ctx, mk("read_file", "path", "late-nul.txt", NULL), &r) == 1 &&
+               strstr(r.out, "binary"),
+           "NUL after 8 KiB still counts as binary");
+    reset(&r);
+    EXPECT(run(&ctx, mk("grep", "pattern", "tail", NULL), &r) == 0 &&
+               strstr(r.out, "binary file"),
+           "grep counts a late-NUL file as binary");
+    reset(&r);
+
+    char p3[512];
+    snprintf(p3, sizeof(p3), "%s/big3.txt", g_ws);
+    fp = fopen(p3, "wb");
+    if (fp) {
+      for (int i = 0; i < 3 * 1024 * 1024; i++)
+        fputc('a', fp);
+      fclose(fp);
+    }
+    EXPECT(run(&ctx, mk("write_file", "path", "big3.txt", "content", "hi\n",
+                        NULL),
+               &r) == 0 &&
+               strstr(r.out, "diff omitted") && strstr(r.out, "3145728"),
+           "write over a >2 MiB file skips the diff and says so");
+    reset(&r);
+    fp = fopen(p3, "wb");
+    if (fp) {
+      for (int i = 0; i < 3 * 1024 * 1024; i++)
+        fputc('a', fp);
+      fclose(fp);
+    }
+    EXPECT(run(&ctx, mk("delete_file", "path", "big3.txt", NULL), &r) == 0 &&
+               strstr(r.out, "3145728 bytes") &&
+               strstr(r.out, "diff omitted"),
+           "delete reports the real size of a >2 MiB file");
+    reset(&r);
+    char p9[512];
+    snprintf(p9, sizeof(p9), "%s/big9.txt", g_ws);
+    fp = fopen(p9, "wb");
+    if (fp) {
+      fseek(fp, 9L * 1024 * 1024 - 1, SEEK_SET);
+      fputc('x', fp);
+      fclose(fp);
+    }
+    EXPECT(run(&ctx, mk("delete_file", "path", "big9.txt", NULL), &r) == 1 &&
+               strstr(r.out, "undo snapshot"),
+           "delete refuses a file too large for /undo");
+    reset(&r);
+    EXPECT(exists("big9.txt"), "refused delete left the file alone");
+
+    char reald[512], linkd[512];
+    snprintf(reald, sizeof(reald), "%s/realdir", g_ws);
+    snprintf(linkd, sizeof(linkd), "%s/linkdir", g_ws);
+    test_mkdir(reald, 0755);
+    if (symlink("realdir", linkd) == 0) {
+      EXPECT(run(&ctx, mk("write_file", "path", "linkdir/x.txt", "content",
+                          "x", NULL),
+                 &r) == 1 &&
+                 strstr(r.out, "symlink"),
+             "write through a symlinked parent refused");
+      reset(&r);
+    }
+    char *pv = NULL;
+    ctl_tool_call_t pc =
+        mk("move_file", "from", "lines.txt", "to", "../escape2.txt", NULL);
+    EXPECT(cst_tool_preview(&ctx, &pc, &pv) == -1 && pv &&
+               strstr(pv, "outside workspace"),
+           "move preview refuses an escaping destination");
+    free(pv);
+
+    char pcut[512];
+    snprintf(pcut, sizeof(pcut), "%s/wide.txt", g_ws);
+    fp = fopen(pcut, "wb");
+    if (fp) {
+      for (int i = 0; i < 1500; i++) {
+        for (int k = 0; k < 240; k++)
+          fputc('x', fp);
+        fputc('\n', fp);
+      }
+      fclose(fp);
+    }
+    EXPECT(run(&ctx, mk("read_file", "path", "wide.txt", "offset", "1",
+                        "limit", "2000", NULL),
+               &r) == 0 &&
+               strstr(r.out, "range cut at 256 KiB"),
+           "read names the 256 KiB range cut");
+    reset(&r);
+    ctx.compact = 1;
+    EXPECT(run(&ctx, mk("read_file", "path", "wide.txt", "limit", "2000",
+                        NULL),
+               &r) == 0 &&
+               strstr(r.out, "range cut at 256 KiB"),
+           "compact read names the 256 KiB range cut");
+    reset(&r);
+    ctx.compact = 0;
+  }
+
   /* undo targets */
   {
     char paths[CST_TOOL_MAX_TARGETS][1024];

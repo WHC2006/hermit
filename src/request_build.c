@@ -187,9 +187,9 @@ int agent_window_start(cst_agent_t *a, int n) {
      * starting on a note frame splits a user turn in half. */
     while (start < n) {
       const cst_message_t *m = cst_session_get(a->session, start);
-      if (!m || m->role == CST_ROLE_SYSTEM ||
-          m->role == CST_ROLE_TOOL ||
-          (m->role == CST_ROLE_USER && m->tool_call_id[0]))
+      if (!m || m->role == CST_ROLE_SYSTEM || m->role == CST_ROLE_TOOL ||
+          (m->role == CST_ROLE_USER && m->tool_call_id[0]) ||
+          cst_message_is_note(m))
         start++;
       else
         break;
@@ -233,7 +233,26 @@ int agent_build_request_msgs(cst_agent_t *a, cst_protocol_t proto,
 
   int text_proto = cst_protocol_is_text(proto);
   int leading = 1;
-  for (int i = agent_window_start(a, n); i < n; i++) {
+  int wstart = agent_window_start(a, n);
+  /* The window trims the oldest half when the prompt grows; the original
+   * task message is not "oldest half" material, it is what the whole session
+   * is answering. Carry it ahead of the surviving window when the cut would
+   * have dropped it. */
+  if (wstart > 0) {
+    for (int i = 0; i < n && i < wstart; i++) {
+      const cst_message_t *m = cst_session_get(a->session, i);
+      if (m && m->role == CST_ROLE_USER && !m->tool_call_id[0] &&
+          !cst_message_is_note(m) &&
+          (strncmp(m->content ? m->content : "", "[session compacted", 18) !=
+           0)) {
+        cst_message_t tm = *m;
+        tm.prefix = 0;
+        r->msgs[r->n++] = tm;
+        break;
+      }
+    }
+  }
+  for (int i = wstart; i < n; i++) {
     const cst_message_t *m = cst_session_get(a->session, i);
     if (m->role == CST_ROLE_SYSTEM)
       continue;

@@ -22,11 +22,9 @@
 #include "os_compat.h"
 #include "tools_internal.h"
 
-#define EDIT_FILE_MAX (8 * 1024 * 1024)
 #define RANGE_OUT_MAX (256 * 1024)
 #define RANGE_DEFAULT_LINES 2000
 #define LIST_MAX 500
-#define GLOB_MAX_DEFAULT 500
 #define GREP_MAX_MATCHES_DEFAULT 500
 #define GREP_MAX_FILES 20000
 #define GREP_LINE_MAX 300
@@ -36,8 +34,8 @@ static int glob_max_hits(void) {
   int n = e && e[0] ? atoi(e) : GLOB_MAX_DEFAULT;
   if (n < 50)
     n = 50;
-  if (n > 5000)
-    n = 5000;
+  if (n > GLOB_MAX_CEIL)
+    n = GLOB_MAX_CEIL;
   return n;
 }
 static int grep_max_matches(void) {
@@ -53,6 +51,88 @@ static int grep_max_matches(void) {
 static int resolve(const cst_tool_ctx_t *ctx, const char *path, char *full,
                    size_t n) {
   return cst_sandbox_resolve(ctx->workspace_root, path, full, n);
+}
+
+/* Resolve `path` even when intermediate directories do not exist yet (the
+ * move preview has to reach the same verdict as the real call before the
+ * directories are created): fold . and .. lexically under the workspace root,
+ * then realpath the deepest existing ancestor to verify containment. */
+static int resolve_planned(const cst_tool_ctx_t *ctx, const char *path,
+                           char *out, size_t out_sz) {
+  if (resolve(ctx, path, out, out_sz) == 0)
+    return 0;
+  if (!path || !path[0])
+    return -1;
+  char root[OS_PATH_MAX];
+  if (os_realpath(ctx->workspace_root, root, sizeof(root)) != 0)
+    return -1;
+  os_path_norm_slashes(root);
+  char cand[OS_PATH_MAX];
+  if (os_path_is_abs(path))
+    snprintf(cand, sizeof(cand), "%s", path);
+  else if (os_path_join(cand, sizeof(cand), root, path) != 0)
+    return -1;
+  os_path_norm_slashes(cand);
+  char norm[OS_PATH_MAX];
+  size_t olen = 0;
+  for (const char *p = cand; *p;) {
+    while (*p == '/')
+      p++;
+    if (!*p)
+      break;
+    const char *e = p;
+    while (*e && *e != '/')
+      e++;
+    size_t sl = (size_t)(e - p);
+    char seg[OS_PATH_MAX];
+    if (sl >= sizeof(seg))
+      return -1;
+    memcpy(seg, p, sl);
+    seg[sl] = 0;
+    if (strcmp(seg, ".") == 0) {
+    } else if (strcmp(seg, "..") == 0) {
+      while (olen > 0 && norm[olen - 1] != '/')
+        olen--;
+      if (olen > 0)
+        olen--;
+    } else {
+      if (olen + 1 + sl >= sizeof(norm))
+        return -1;
+      norm[olen++] = '/';
+      memcpy(norm + olen, seg, sl);
+      olen += sl;
+    }
+    p = e;
+  }
+  norm[olen] = 0;
+  size_t rl = strlen(root);
+  if (olen == 0 || strncmp(norm, root, rl) != 0 ||
+      (norm[rl] != '/' && norm[rl] != 0))
+    return -1;
+  char probe[OS_PATH_MAX], suffix[OS_PATH_MAX] = "";
+  snprintf(probe, sizeof(probe), "%s", norm);
+  for (;;) {
+    char real[OS_PATH_MAX];
+    if (os_realpath(probe, real, sizeof(real)) == 0) {
+      os_path_norm_slashes(real);
+      if (!os_path_under(root, real) && strcmp(real, root) != 0)
+        return -1;
+      int n = suffix[0] ? snprintf(out, out_sz, "%s%s", real, suffix)
+                        : snprintf(out, out_sz, "%s", real);
+      return (n > 0 && (size_t)n < out_sz) ? 0 : -1;
+    }
+    char *sl = strrchr(probe, '/');
+    if (!sl)
+      return -1;
+    if (strlen(sl) + strlen(suffix) >= sizeof(suffix))
+      return -1;
+    char tail[OS_PATH_MAX];
+    snprintf(tail, sizeof(tail), "%s%s", sl, suffix);
+    snprintf(suffix, sizeof(suffix), "%s", tail);
+    if (sl == probe)
+      return -1;
+    *sl = 0;
+  }
 }
 
 static int is_dir(const char *full) {
@@ -148,6 +228,10 @@ static int read_compact(FILE *fp, const char *path, long offset, long limit,
   if (shown && last < lineno)
     cst_buf_printf(&out, "… %ld more line%s; continue with offset=%ld\n",
                    lineno - last, lineno - last == 1 ? "" : "s", last + 1);
+  if (full)
+    cst_buf_printf(&out, "(range cut at %d KiB — the reply is full, not your "
+                         "limit; continue with offset=%ld)\n",
+                   RANGE_OUT_MAX / 1024, last + 1);
   if (cut_lines)
     cst_buf_printf(&out, "(%ld long line%s cut at %d bytes)\n", cut_lines,
                    cut_lines == 1 ? "" : "s", READ_LINE_MAX);
@@ -260,6 +344,10 @@ int cst_tool_read_file2(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   else if (last < lineno)
     cst_buf_printf(&b, "... (lines %ld-%ld of %ld; next offset=%ld)\n",
                    offset, last, lineno, last + 1);
+  if (truncated)
+    cst_buf_printf(&b, "(range cut at %d KiB — the reply is full, not your "
+                       "limit; continue with offset=%ld)\n",
+                   RANGE_OUT_MAX / 1024, last + 1);
   return tool_take_buf(r, &b, 0);
 }
 
@@ -540,6 +628,10 @@ static int plan_edit(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
     snprintf(err, err_sz, "error: old_string and new_string are identical");
     return -1;
   }
+  if (tool_path_has_symlink(ctx->workspace_root, path)) {
+    snprintf(err, err_sz, "error: %.200s goes through a symlink", path);
+    return -1;
+  }
   if (resolve(ctx, path, pl->full, sizeof(pl->full)) != 0 ||
       !is_regular(pl->full)) {
     snprintf(err, err_sz, "error: no such file: %.200s", path);
@@ -675,34 +767,45 @@ int cst_preview_edit_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
 /* --- delete_file / move_file --------------------------------------------- */
 
 static int reject_symlink(const cst_tool_ctx_t *ctx, const char *path) {
-  char root[OS_PATH_MAX], joined[OS_PATH_MAX];
-  if (os_realpath(ctx->workspace_root, root, sizeof(root)) != 0)
-    return 1;
-  if (os_path_is_abs(path))
-    snprintf(joined, sizeof(joined), "%s", path);
-  else if (os_path_join(joined, sizeof(joined), root, path) != 0)
-    return 1;
-  os_stat_t st;
-  if (os_lstat(joined, &st) == 0 && st.is_link)
-    return 1;
-  return 0;
+  return tool_path_has_symlink(ctx->workspace_root, path);
 }
 
 int cst_preview_delete_file(const cst_tool_ctx_t *ctx,
                             const ctl_tool_call_t *c, char **out) {
   const char *path = tool_arg(c, "path");
   char full[OS_PATH_MAX];
+  if (path && reject_symlink(ctx, path)) {
+    char msg[300];
+    snprintf(msg, sizeof(msg), "error: %.200s goes through a symlink", path);
+    *out = strdup(msg);
+    return -1;
+  }
   if (!path || resolve(ctx, path, full, sizeof(full)) != 0 ||
       !is_regular(full)) {
     *out = strdup("error: no such file");
     return -1;
   }
+  os_stat_t ost;
+  if (os_stat(full, &ost) == 0 && ost.size > (long long)CST_UNDO_FILE_MAX) {
+    char msg[400];
+    snprintf(msg, sizeof(msg),
+             "error: %.200s is %lld bytes — over the %d MiB undo snapshot "
+             "limit; remove it with run_shell `rm` instead",
+             path, ost.size, (int)(CST_UNDO_FILE_MAX / (1024 * 1024)));
+    *out = strdup(msg);
+    return -1;
+  }
+  size_t real_size = os_stat(full, &ost) == 0 ? (size_t)ost.size : 0;
   size_t n = 0;
   char *old = tool_slurp(full, &n, READ_FILE_MAX);
   cst_buf_t b = {0};
-  cst_buf_printf(&b, "delete %s (%zu bytes)\n", path, n);
+  cst_buf_printf(&b, "delete %s (%zu bytes)\n", path, real_size);
   if (old)
     tool_append_diff(&b, path, old, n, "", 0);
+  else
+    cst_buf_printf(&b, "(diff omitted: file is %zu bytes, over the %d KiB "
+                       "diff limit)\n",
+                   real_size, READ_FILE_MAX / 1024);
   free(old);
   *out = cst_buf_steal(&b);
   return 0;
@@ -715,7 +818,8 @@ int cst_tool_delete_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   if (!path || !path[0])
     return tool_set_result(r, "error: missing path", 1);
   if (reject_symlink(ctx, path))
-    return tool_set_resultf(r, 1, "error: %.200s is a symlink; not deleted",
+    return tool_set_resultf(r, 1,
+                            "error: %.200s goes through a symlink; not deleted",
                             path);
   if (resolve(ctx, path, full, sizeof(full)) != 0)
     return tool_set_resultf(r, 1, "error: path outside workspace: %.200s",
@@ -727,6 +831,16 @@ int cst_tool_delete_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                             path);
   if (!is_regular(full))
     return tool_set_resultf(r, 1, "error: no such file: %.200s", path);
+  os_stat_t ost;
+  if (os_stat(full, &ost) != 0)
+    return tool_set_resultf(r, 1, "error: cannot stat %.200s", path);
+  if (ost.size > (long long)CST_UNDO_FILE_MAX)
+    return tool_set_resultf(
+        r, 1,
+        "error: %.200s is %lld bytes — over the %d MiB undo snapshot limit; "
+        "remove it with run_shell `rm` instead",
+        path, ost.size, (int)(CST_UNDO_FILE_MAX / (1024 * 1024)));
+  size_t real_size = (size_t)ost.size;
   size_t n = 0;
   char *old = tool_slurp(full, &n, READ_FILE_MAX);
   if (remove(full) != 0) {
@@ -735,9 +849,13 @@ int cst_tool_delete_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                             strerror(errno));
   }
   cst_buf_t b = {0};
-  cst_buf_printf(&b, "deleted %s (%zu bytes)\n", path, n);
+  cst_buf_printf(&b, "deleted %s (%zu bytes)\n", path, real_size);
   if (old)
     tool_append_diff(&b, path, old, n, "", 0);
+  else
+    cst_buf_printf(&b, "(diff omitted: file is %zu bytes, over the %d KiB "
+                       "diff limit)\n",
+                   real_size, READ_FILE_MAX / 1024);
   free(old);
   return tool_take_buf(r, &b, 0);
 }
@@ -752,22 +870,32 @@ static int plan_move(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
     return -1;
   }
   if (reject_symlink(ctx, from)) {
-    snprintf(err, err_sz, "error: %.200s is a symlink", from);
+    snprintf(err, err_sz, "error: %.200s goes through a symlink", from);
+    return -1;
+  }
+  if (reject_symlink(ctx, to)) {
+    snprintf(err, err_sz, "error: destination goes through a symlink: %.200s",
+             to);
     return -1;
   }
   if (resolve(ctx, from, src, OS_PATH_MAX) != 0 || !is_regular(src)) {
     snprintf(err, err_sz, "error: no such file: %.200s", from);
     return -1;
   }
-  if (mkdirs)
-    tool_ensure_parent_dirs(ctx->workspace_root, to);
-  if (resolve(ctx, to, dst, OS_PATH_MAX) != 0) {
-    if (!mkdirs) {
-      snprintf(dst, OS_PATH_MAX, "%s", to);
-      return 0;
-    }
+  /* The preview (mkdirs=0) must reach the same verdict as the real call:
+   * validate the destination even though its parent directories do not exist
+   * yet, instead of accepting "move a → ../../etc/x" on paper. */
+  if (resolve_planned(ctx, to, dst, OS_PATH_MAX) != 0) {
     snprintf(err, err_sz, "error: destination outside workspace: %.200s", to);
     return -1;
+  }
+  if (mkdirs) {
+    tool_ensure_parent_dirs(ctx->workspace_root, to);
+    if (resolve(ctx, to, dst, OS_PATH_MAX) != 0) {
+      snprintf(err, err_sz, "error: destination outside workspace: %.200s",
+               to);
+      return -1;
+    }
   }
   struct stat st;
   if (stat(dst, &st) == 0) {

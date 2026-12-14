@@ -60,6 +60,22 @@ struct cst_http_conn {
   cst_http_conn_t *prev, *next;
 };
 
+/* Path segments: reject ".." as a segment, not as a substring. The old
+ * strstr() also refused legitimate names containing two dots ("a..b"). */
+static int path_has_dotdot(const char *p) {
+  while (*p) {
+    while (*p == '/')
+      p++;
+    const char *e = p;
+    while (*e && *e != '/')
+      e++;
+    if (e - p == 2 && p[0] == '.' && p[1] == '.')
+      return 1;
+    p = e;
+  }
+  return 0;
+}
+
 static const char *status_text(int code) {
   switch (code) {
   case 200: return "OK";
@@ -289,7 +305,7 @@ static int read_request(cst_http_conn_t *c, size_t *want_body) {
     if (url_decode(raw, r->path, sizeof(r->path), 0) != 0)
       return -1;
     size_t plen = strlen(r->path);
-    if (plen == 0 || strstr(r->path, ".."))
+    if (plen == 0 || path_has_dotdot(r->path))
       return -1;
   }
   size_t hdr_bytes = 0;

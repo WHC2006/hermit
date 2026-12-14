@@ -982,8 +982,24 @@ static int read_file_all(const char *path, char **out, size_t *out_len) {
   return 0;
 }
 
+/* True when any '/'-separated segment is "..". A substring test also
+ * rejected legitimate names like "a..b.js". */
+static int wui_path_escapes(const char *p) {
+  while (p && *p) {
+    while (*p == '/')
+      p++;
+    const char *e = p;
+    while (*e && *e != '/')
+      e++;
+    if (e - p == 2 && p[0] == '.' && p[1] == '.')
+      return 1;
+    p = e;
+  }
+  return 0;
+}
+
 static int wui_serve_file(cst_http_conn_t *c, wui_t *w, const char *path) {
-  if (!w->root || !path || !path[0] || strstr(path, ".."))
+  if (!w->root || !path || !path[0] || wui_path_escapes(path))
     return -1;
   char full[4096];
   const char *rel = path[0] == '/' ? path + 1 : path;
@@ -992,9 +1008,19 @@ static int wui_serve_file(cst_http_conn_t *c, wui_t *w, const char *path) {
   if (snprintf(full, sizeof(full), "%s/%s", w->root, rel) >=
       (int)sizeof(full))
     return -1;
+  /* A symlink inside the served directory must not lead outside the root. */
+  char root_real[OS_PATH_MAX], full_real[OS_PATH_MAX];
+  if (os_realpath(w->root, root_real, sizeof(root_real)) != 0)
+    return -1;
+  if (os_realpath(full, full_real, sizeof(full_real)) != 0)
+    return -1;
+  os_path_norm_slashes(root_real);
+  os_path_norm_slashes(full_real);
+  if (!os_path_under(root_real, full_real) && strcmp(root_real, full_real) != 0)
+    return -1;
   char *data = NULL;
   size_t len = 0;
-  if (read_file_all(full, &data, &len) != 0)
+  if (read_file_all(full_real, &data, &len) != 0)
     return -1;
   const char *ctype = "application/octet-stream";
   size_t n = strlen(rel);

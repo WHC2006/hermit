@@ -158,6 +158,28 @@ static void test_cap(const char *root) {
   EXPECT(strstr(st.last, "budget 262K") != NULL ||
              strstr(st.compact_msg, "budget 262K") != NULL,
          "cap reported");
+  {
+    char arch[1400];
+    snprintf(arch, sizeof(arch), "%s/deepseek-v4-pro.jsonl.archive", dir);
+    FILE *af = fopen(arch, "rb");
+    EXPECT(af != NULL, "pre-compaction transcript archived beside the session");
+    if (af) {
+      fseek(af, 0, SEEK_END);
+      long alen = ftell(af);
+      rewind(af);
+      char *abuf = alen > 0 && alen < (4 << 20) ? malloc((size_t)alen + 1)
+                                                : NULL;
+      int found = 0;
+      if (abuf) {
+        size_t an = fread(abuf, 1, (size_t)alen, af);
+        abuf[an] = 0;
+        found = strstr(abuf, "hello") != NULL;
+        free(abuf);
+      }
+      fclose(af);
+      EXPECT(found, "archive holds the old transcript");
+    }
+  }
   cst_agent_destroy(a);
 }
 

@@ -113,6 +113,13 @@ static void test_wide(void) {
   c1 = 4, c2 = 1;
   cst_textsel_snap(s, 1, &c1, &c2);
   CHECK(c1 == 3 && c2 == 2);
+  /* emoji is two columns wide too */
+  CHECK(cst_wcwidth(L'\U0001F600') == 2);
+  CHECK(strcmp(slice("\U0001F600x", 0, 0, 1, 1), "\U0001F600") == 0);
+  CHECK(strcmp(slice("\U0001F600x", 0, 2, 2, 1), "x") == 0);
+  /* joiners and variation selectors take no column */
+  CHECK(cst_wcwidth(L'\u200D') == 0);
+  CHECK(cst_wcwidth(L'\uFE0F') == 0);
 }
 
 static void test_join(void) {
@@ -139,6 +146,8 @@ static void test_c_locale_width(void) {
   CHECK(cst_wcwidth(L'\u4E2D') == 2);  /* 中 */
   CHECK(cst_wcwidth(L'\uAC00') == 2);  /* 가 */
   CHECK(cst_wcwidth(L'\u2503') == 1);  /* ┃ stays narrow */
+  CHECK(cst_wcwidth(L'\u2764') == 2);  /* ❤ emoji block is wide */
+  CHECK(cst_wcwidth(L'\uFE0F') == 0);  /* variation selector */
   CHECK(cst_wcwidth(L'A') == 1);
   CHECK(cst_utf8_width(L'\u4E2D') == 2);
   if (saved[0])

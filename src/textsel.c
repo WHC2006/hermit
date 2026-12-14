@@ -29,17 +29,48 @@ int cst_utf8_decode(const char *s, size_t avail, wchar_t *wc, size_t *eaten) {
   return 0;
 }
 
+static int emoji_wide(unsigned long c);
+
 /* East-Asian wide / fullwidth blocks. Also the fallback when libc cannot
  * answer: outside a UTF-8 locale wcwidth() returns -1 for every non-ASCII
  * character, and calling 中 one column wide lets the line overrun its panel. */
 static int wide_cell(unsigned long c) {
-  return c >= 0x1100 &&
-         (c <= 0x115f || c == 0x2329 || c == 0x232a ||
-          (c >= 0x2e80 && c <= 0xa4cf && c != 0x303f) ||
-          (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
-          (c >= 0xfe10 && c <= 0xfe19) || (c >= 0xfe30 && c <= 0xfe6f) ||
-          (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) ||
-          (c >= 0x20000 && c <= 0x2fffd) || (c >= 0x30000 && c <= 0x3fffd));
+  return (c >= 0x1100 &&
+          (c <= 0x115f || c == 0x2329 || c == 0x232a ||
+           (c >= 0x2e80 && c <= 0xa4cf && c != 0x303f) ||
+           (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
+           (c >= 0xfe10 && c <= 0xfe19) || (c >= 0xfe30 && c <= 0xfe6f) ||
+           (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) ||
+           (c >= 0x20000 && c <= 0x2fffd) || (c >= 0x30000 && c <= 0x3fffd))) ||
+         emoji_wide(c);
+}
+
+/* Emoji blocks terminals draw two columns wide. glibc's wcwidth() still
+ * answers 1 for most of them (the locale tables predate emoji 2.0), which
+ * shifted selection and wrapping by a column per emoji. */
+static int emoji_wide(unsigned long c) {
+  return (c >= 0x1f000 && c <= 0x1faff) ||
+         (c >= 0x2600 && c <= 0x27bf) || (c >= 0x231a && c <= 0x231b) ||
+         (c >= 0x23e9 && c <= 0x23ec) || c == 0x23f0 || c == 0x23f3 ||
+         (c >= 0x25fd && c <= 0x25fe) || c == 0x267f || c == 0x2693 ||
+         c == 0x26a1 || (c >= 0x26aa && c <= 0x26ab) ||
+         (c >= 0x26bd && c <= 0x26be) || (c >= 0x26c4 && c <= 0x26c5) ||
+         c == 0x26ce || c == 0x26d4 || c == 0x26ea ||
+         (c >= 0x26f2 && c <= 0x26f3) || c == 0x26f5 || c == 0x26fa ||
+         c == 0x26fd || c == 0x2705 || (c >= 0x270a && c <= 0x270b) ||
+         c == 0x2728 || c == 0x274c || c == 0x274e ||
+         (c >= 0x2753 && c <= 0x2755) || c == 0x2757 ||
+         (c >= 0x2795 && c <= 0x2797) || c == 0x27b0 || c == 0x27bf ||
+         (c >= 0x2b1b && c <= 0x2b1c) || c == 0x2b50 || c == 0x2b55;
+}
+
+/* Zero-width code points that do occupy no column: joiners, variation
+ * selectors, skin-tone modifiers, tag characters. */
+static int zero_width(unsigned long c) {
+  return (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) ||
+         (c >= 0x2060 && c <= 0x2064) || (c >= 0xfe00 && c <= 0xfe0f) ||
+         c == 0xfeff || (c >= 0xe0020 && c <= 0xe007f) ||
+         (c >= 0xe0100 && c <= 0xe01ef) || (c >= 0x1f3fb && c <= 0x1f3ff);
 }
 
 int cst_wcwidth(wchar_t wc) {
@@ -48,6 +79,10 @@ int cst_wcwidth(wchar_t wc) {
     return 0;
   if (c < 32 || (c >= 0x7f && c < 0xa0))
     return -1;
+  if (zero_width(c))
+    return 0;
+  if (emoji_wide(c))
+    return 2;
 #ifdef _WIN32
   return wide_cell(c) ? 2 : 1;
 #else

@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE
 #endif
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -68,26 +69,58 @@ long tool_arg_long(const ctl_tool_call_t *call, const char *key, long def) {
   const char *v = tool_arg(call, key);
   if (!v)
     return def;
-  while (*v == ' ' || *v == '"')
+  while (*v == ' ' || *v == '"' || *v == '\'')
     v++;
   if (!*v)
     return def;
   char *end = NULL;
   long x = strtol(v, &end, 10);
-  return end == v ? def : x;
+  if (end == v)
+    return def;
+  while (*end == ' ' || *end == '"' || *end == '\'' || *end == '\n' ||
+         *end == '\r' || *end == '\t')
+    end++;
+  return *end ? def : x;
+}
+
+/* Full word only: "trueish" or "yeah" is not a boolean. Returns 0 when the
+ * value was recognised. */
+static int parse_bool_word(const char *v, int *out) {
+  char w[16];
+  size_t n = 0;
+  while (*v == ' ' || *v == '"' || *v == '\'')
+    v++;
+  while (*v && *v != ' ' && *v != '"' && *v != '\'' && *v != '\n' &&
+         *v != '\r' && *v != '\t') {
+    if (n + 1 >= sizeof(w))
+      return -1;
+    w[n++] = (char)tolower((unsigned char)*v++);
+  }
+  w[n] = 0;
+  while (*v == ' ' || *v == '"' || *v == '\'' || *v == '\n' || *v == '\r' ||
+         *v == '\t')
+    v++;
+  if (*v)
+    return -1;
+  if (strcmp(w, "true") == 0 || strcmp(w, "yes") == 0 ||
+      strcmp(w, "on") == 0 || strcmp(w, "1") == 0) {
+    *out = 1;
+    return 0;
+  }
+  if (strcmp(w, "false") == 0 || strcmp(w, "no") == 0 ||
+      strcmp(w, "off") == 0 || strcmp(w, "0") == 0) {
+    *out = 0;
+    return 0;
+  }
+  return -1;
 }
 
 int tool_arg_bool(const ctl_tool_call_t *call, const char *key, int def) {
   const char *v = tool_arg(call, key);
   if (!v || !*v)
     return def;
-  while (*v == ' ' || *v == '"')
-    v++;
-  if (*v == 't' || *v == 'T' || *v == 'y' || *v == 'Y' || *v == '1')
-    return 1;
-  if (*v == 'f' || *v == 'F' || *v == 'n' || *v == 'N' || *v == '0')
-    return 0;
-  return def;
+  int out;
+  return parse_bool_word(v, &out) == 0 ? out : def;
 }
 
 int tool_set_result(cst_tool_result_t *r, const char *s, int code) {
@@ -205,8 +238,70 @@ int tool_write_whole(const char *full, const char *data, size_t n) {
 }
 
 int tool_is_binary(const char *s, size_t n) {
-  size_t lim = n < 8192 ? n : 8192;
-  return s && memchr(s, 0, lim) != NULL;
+  /* NUL anywhere, not just in the first 8 KiB: a file whose head looks like
+   * text but which has NUL bytes later still must not be shown/diffed as
+   * text (it produced raw NULs and garbage diffs). */
+  return s && memchr(s, 0, n) != NULL;
+}
+
+int tool_path_has_symlink(const char *workspace_root, const char *path) {
+  char root[OS_PATH_MAX];
+  if (!workspace_root || !path ||
+      os_realpath(workspace_root, root, sizeof(root)) != 0)
+    return 1;
+  os_path_norm_slashes(root);
+  char rel[OS_PATH_MAX];
+  if (os_path_is_abs(path)) {
+    char norm[OS_PATH_MAX];
+    snprintf(norm, sizeof(norm), "%s", path);
+    os_path_norm_slashes(norm);
+    size_t rl = strlen(root);
+    if (strncmp(norm, root, rl) != 0 || (norm[rl] != '/' && norm[rl] != 0))
+      return 0; /* outside the workspace: the sandbox resolver rejects it */
+    snprintf(rel, sizeof(rel), "%s", norm[rl] == '/' ? norm + rl + 1 : "");
+  } else {
+    snprintf(rel, sizeof(rel), "%s", path);
+    os_path_norm_slashes(rel);
+  }
+  char cur[OS_PATH_MAX];
+  snprintf(cur, sizeof(cur), "%s", root);
+  const char *p = rel;
+  while (*p) {
+    while (*p == '/')
+      p++;
+    if (!*p)
+      break;
+    const char *e = p;
+    while (*e && *e != '/')
+      e++;
+    size_t sl = (size_t)(e - p);
+    char seg[OS_PATH_MAX];
+    if (sl >= sizeof(seg))
+      return 1;
+    memcpy(seg, p, sl);
+    seg[sl] = 0;
+    p = e;
+    if (strcmp(seg, ".") == 0)
+      continue;
+    if (strcmp(seg, "..") == 0) {
+      char *slash = strrchr(cur, '/');
+      if (!slash || (size_t)(slash - cur) < strlen(root))
+        return 0; /* escapes the workspace: resolved/rejected elsewhere */
+      *slash = 0;
+      continue;
+    }
+    size_t cl = strlen(cur);
+    if (cl + 1 + sl + 1 > sizeof(cur))
+      return 1;
+    cur[cl] = '/';
+    memcpy(cur + cl + 1, seg, sl + 1);
+    os_stat_t st;
+    if (os_lstat(cur, &st) != 0)
+      return 0; /* nothing deeper exists yet, so nothing deeper is a link */
+    if (st.is_link)
+      return 1;
+  }
+  return 0;
 }
 
 const char *tool_rel(const char *workspace_real, const char *full) {
@@ -316,11 +411,26 @@ int cst_preview_write_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
     *out = strdup("error: missing path or content");
     return -1;
   }
+  if (tool_path_has_symlink(ctx->workspace_root, path)) {
+    char msg[300];
+    snprintf(msg, sizeof(msg),
+             "error: %.200s goes through a symlink; not written", path);
+    *out = strdup(msg);
+    return -1;
+  }
   char full[OS_PATH_MAX];
   size_t olen = 0;
   char *oldc = NULL;
-  if (cst_sandbox_resolve(ctx->workspace_root, path, full, sizeof(full)) == 0)
-    oldc = tool_slurp(full, &olen, 0);
+  int old_kind = 0; /* 0 new, 1 overwrite, 2 too large for a diff */
+  if (cst_sandbox_resolve(ctx->workspace_root, path, full, sizeof(full)) == 0) {
+    os_stat_t ost;
+    if (os_stat(full, &ost) == 0 && ost.is_reg) {
+      oldc = tool_slurp(full, &olen, READ_FILE_MAX);
+      old_kind = oldc ? 1 : 2;
+      if (!oldc)
+        olen = (size_t)ost.size;
+    }
+  }
   size_t sn = 0;
   char *styled = keep_text_style(oldc, olen, content, n, &sn);
   if (styled) {
@@ -328,9 +438,17 @@ int cst_preview_write_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
     n = sn;
   }
   cst_buf_t b = {0};
-  cst_buf_printf(&b, "%s %s (%zu bytes)\n", oldc ? "overwrite" : "create",
+  cst_buf_printf(&b, "%s %s (%zu bytes)\n",
+                 old_kind == 1   ? "overwrite"
+                 : old_kind == 2 ? "overwrite"
+                                 : "create",
                  path, n);
-  tool_append_diff(&b, path, oldc, olen, content, n);
+  if (old_kind == 2)
+    cst_buf_printf(&b, "(diff omitted: old file is %zu bytes, over the %d KiB "
+                       "diff limit)\n",
+                   olen, READ_FILE_MAX / 1024);
+  else
+    tool_append_diff(&b, path, oldc, olen, content, n);
   free(oldc);
   free(styled);
   *out = cst_buf_steal(&b);
@@ -344,6 +462,10 @@ int cst_tool_write_file(const char *workspace_root, const ctl_tool_call_t *call,
   size_t n;
   if (!path || !path[0] || write_content(call, &content, &n) != 0)
     return tool_set_result(r, "error: missing path or content", 1);
+  if (tool_path_has_symlink(workspace_root, path))
+    return tool_set_resultf(r, 1,
+                            "error: %.200s goes through a symlink; not written",
+                            path);
   tool_ensure_parent_dirs(workspace_root, path);
   char full[OS_PATH_MAX];
   if (cst_sandbox_resolve(workspace_root, path, full, sizeof(full)) != 0)
@@ -351,7 +473,15 @@ int cst_tool_write_file(const char *workspace_root, const ctl_tool_call_t *call,
                             path);
 
   size_t olen = 0;
-  char *oldc = tool_slurp(full, &olen, 0);
+  char *oldc = tool_slurp(full, &olen, READ_FILE_MAX);
+  int old_too_big = 0;
+  if (!oldc) {
+    os_stat_t ost;
+    if (os_stat(full, &ost) == 0 && ost.is_reg) {
+      old_too_big = 1;
+      olen = (size_t)ost.size;
+    }
+  }
   size_t sn = 0;
   char *styled = keep_text_style(oldc, olen, content, n, &sn);
   if (styled) {
@@ -365,7 +495,12 @@ int cst_tool_write_file(const char *workspace_root, const ctl_tool_call_t *call,
   }
   cst_buf_t b = {0};
   cst_buf_printf(&b, "wrote %s (%zu bytes)\n", path, n);
-  tool_append_diff(&b, path, oldc, olen, content, n);
+  if (old_too_big)
+    cst_buf_printf(&b, "(diff omitted: old file is %zu bytes, over the %d KiB "
+                       "diff limit)\n",
+                   olen, READ_FILE_MAX / 1024);
+  else
+    tool_append_diff(&b, path, oldc, olen, content, n);
   free(oldc);
   free(styled);
   int rc = tool_take_buf(r, &b, 0);
@@ -709,6 +844,10 @@ static int plan_patch(const char *ws, const char *patch, patch_plan_t *pl,
       snprintf(err, err_sz, "error: empty path in file header");
       return -1;
     }
+    if (tool_path_has_symlink(ws, target)) {
+      snprintf(err, err_sz, "error: %.200s goes through a symlink", target);
+      return -1;
+    }
     if (!pl->del[i] && !dry)
       tool_ensure_parent_dirs(ws, target);
     pl->full[i] = malloc(OS_PATH_MAX);
@@ -934,10 +1073,15 @@ int cst_tool_call_from_native(ctl_tool_call_t *out, const char *id,
     return -1;
   }
   cJSON *it = NULL;
+  int bad = 0;
   cJSON_ArrayForEach(it, root) {
+    /* Dropping an argument silently changes what the tool does ("move this
+     * file, but not really"); fail the call instead. */
     if (out->nargs >= CTL_MAX_ARGS || !it->string ||
-        strlen(it->string) >= CTL_MAX_KEY)
-      continue;
+        strlen(it->string) >= CTL_MAX_KEY) {
+      bad = 1;
+      break;
+    }
     char *val = NULL;
     if (cJSON_IsString(it))
       val = strdup(it->valuestring ? it->valuestring : "");
@@ -945,14 +1089,20 @@ int cst_tool_call_from_native(ctl_tool_call_t *out, const char *id,
       continue;
     else
       val = cJSON_PrintUnformatted(it);
-    if (!val)
-      continue;
+    if (!val) {
+      bad = 1;
+      break;
+    }
     ctl_arg_t *a = &out->args[out->nargs++];
     snprintf(a->key, sizeof(a->key), "%s", it->string);
     a->value = val;
     a->value_len = strlen(val);
   }
   cJSON_Delete(root);
+  if (bad) {
+    cst_tool_call_clear(out);
+    return -1;
+  }
   return 0;
 }
 

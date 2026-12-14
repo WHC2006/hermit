@@ -186,6 +186,10 @@ int cst_session_count(const cst_session_t *s);
 const cst_message_t *cst_session_get(const cst_session_t *s, int i);
 const char *cst_session_path(const cst_session_t *s);
 int cst_session_clear(cst_session_t *s, int keep_system);
+/* Largest file /undo snapshots; larger files are refused by destructive tools
+ * and reported as too large by the snapshot itself. */
+#define CST_UNDO_FILE_MAX (8 * 1024 * 1024)
+
 int cst_session_rewrite(cst_session_t *s, const cst_message_t *msgs, int n);
 /* Tool output: role=tool, or a text-protocol user message answering a call. */
 int cst_message_is_tool_result(const cst_message_t *m);

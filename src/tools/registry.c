@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE
 #endif
 
+#include <ctype.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,9 @@
 #include "cst_tools.h"
 #include "cst_util.h"
 #include "tools_internal.h"
+
+#define STR_(x) #x
+#define STR(x) STR_(x)
 
 static int run_read_file(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
                          cst_tool_result_t *r) {
@@ -63,7 +67,9 @@ static const cst_tool_def_t TOOLS[] = {
     {"read_file",
      "Read a text file. Output starts with `path · lines a-b of N` and "
      "prefixes lines with `N|` (not part of the file — never copy it into "
-     "edits). Returns up to 2000 lines; continue with the offset it prints.",
+     "edits). Returns up to 2000 lines and at most 256 KiB per response; "
+     "continue with the offset it prints. Files over " STR(READ_FILE_MAX_KIB)
+     " KiB are refused (read them with offset/limit or run_shell).",
      "Read a UTF-8 text file under the workspace.",
      {{"path", S, 1, "file path relative to the workspace"},
       {"offset", I, 0, "first line to return (1-based)"},
@@ -121,7 +127,8 @@ static const cst_tool_def_t TOOLS[] = {
     {"edit_file",
      "Replace an exact snippet in a file — the default for small edits. "
      "old_string must match byte-for-byte (indentation included, without "
-     "read_file's `N|` prefixes) and be unique unless replace_all=true.",
+     "read_file's `N|` prefixes) and be unique unless replace_all=true. "
+     "Files over " STR(EDIT_FILE_MAX_MIB) " MiB are refused.",
      NULL,
      {{"path", S, 1, "file path"},
       {"old_string", S, 1, "exact text to replace"},
@@ -137,7 +144,8 @@ static const cst_tool_def_t TOOLS[] = {
       {"depth", I, 0, "levels to descend (default 2, max 6)"}},
      CST_TP_READ, 0, cst_tool_list_dir, NULL, NO_DYN, NO_META},
     {"glob",
-     "Find files by name, newest first (max 200). `*`/`?` stay within one "
+     "Find files by name, newest first (max " STR(GLOB_MAX_DEFAULT)
+     "; GLOB_MAX raises it up to " STR(GLOB_MAX_CEIL) "). `*`/`?` stay within one "
      "path segment, `**` spans directories (`src/**/*.c`); a pattern without "
      "/ matches file names at any depth.",
      NULL,
@@ -147,7 +155,9 @@ static const cst_tool_def_t TOOLS[] = {
     {"grep",
      "Search file contents with an extended regex (\\d \\w \\s work). "
      "Results are grouped by file as `line:text` under each path, with a "
-     "total count first; narrow with path/glob when it is cut.",
+     "total count first; narrow with path/glob when it is cut. Shows at most "
+     STR(GREP_PER_FILE) " matches per file; files over " STR(READ_FILE_MAX_KIB)
+     " KiB and binary files are skipped and counted in a partial-search note.",
      NULL,
      {{"pattern", S, 1, "extended regular expression"},
       {"path", S, 0, "file or directory (default: workspace root)"},
@@ -922,6 +932,30 @@ static int parse_int_value(const char *v, long *out) {
   return 0;
 }
 
+static int parse_bool_value(const char *v) {
+  char w[16];
+  size_t n = 0;
+  while (*v == ' ' || *v == '"' || *v == '\'')
+    v++;
+  while (*v && *v != ' ' && *v != '"' && *v != '\'' && *v != '\n' &&
+         *v != '\r' && *v != '\t') {
+    if (n + 1 >= sizeof(w))
+      return -1;
+    w[n++] = (char)tolower((unsigned char)*v++);
+  }
+  w[n] = 0;
+  while (*v == ' ' || *v == '"' || *v == '\'' || *v == '\n' || *v == '\r' ||
+         *v == '\t')
+    v++;
+  if (*v)
+    return -1;
+  if (strcmp(w, "true") == 0 || strcmp(w, "false") == 0 ||
+      strcmp(w, "yes") == 0 || strcmp(w, "no") == 0 || strcmp(w, "on") == 0 ||
+      strcmp(w, "off") == 0 || strcmp(w, "1") == 0 || strcmp(w, "0") == 0)
+    return 0;
+  return -1;
+}
+
 int cst_tool_validate(const cst_tool_def_t *t, const ctl_tool_call_t *call,
                       char *err, size_t err_sz) {
   if (t->schema_json) {
@@ -956,6 +990,12 @@ int cst_tool_validate(const cst_tool_def_t *t, const ctl_tool_call_t *call,
     long x;
     if (strcmp(p->type, "integer") == 0 && v[0] && parse_int_value(v, &x)) {
       snprintf(err, err_sz, "error: %s: argument \"%s\" must be an integer",
+               t->name, p->name);
+      return -1;
+    }
+    if (strcmp(p->type, "boolean") == 0 && v[0] && parse_bool_value(v) != 0) {
+      snprintf(err, err_sz,
+               "error: %s: argument \"%s\" must be a boolean (true|false)",
                t->name, p->name);
       return -1;
     }

@@ -242,13 +242,28 @@ int cst_agent_compact(cst_agent_t *a, char *err, size_t err_sz) {
     return -1;
   }
 
+  /* Re-sending the whole oversized transcript on the cache-prefix route has
+   * no size bound: past 70% of the window it is certain to be rejected, so go
+   * straight to the bounded tail sample. */
+  int use_prefix = 1;
+  long win = cst_model_context_tokens(a->cfg.model);
+  if (win > 0 && agent_approx_tokens(a, 0, n) * 100 > win * 70)
+    use_prefix = 0;
+
   cst_buf_t acc = {0};
   char lerr[512];
   lerr[0] = 0;
-  int rc = compact_same_prefix(a, &acc, lerr, sizeof(lerr));
-  if ((rc != 0 || clean_summary(&acc) < 8) && !a->cancel) {
-    cst_buf_free(&acc);
-    lerr[0] = 0;
+  int rc;
+  if (use_prefix) {
+    rc = compact_same_prefix(a, &acc, lerr, sizeof(lerr));
+    if ((rc != 0 || clean_summary(&acc) < 8) && !a->cancel) {
+      cst_buf_free(&acc);
+      lerr[0] = 0;
+      rc = compact_blob(a, &acc, lerr, sizeof(lerr));
+      if (rc == 0)
+        clean_summary(&acc);
+    }
+  } else {
     rc = compact_blob(a, &acc, lerr, sizeof(lerr));
     if (rc == 0)
       clean_summary(&acc);
@@ -288,6 +303,32 @@ int cst_agent_compact(cst_agent_t *a, char *err, size_t err_sz) {
       cst_buf_printf(&summary, COMPACT_HEAD "%s", agent_trim_left(b2));
     }
     cst_plugin_hook_out_free(&out);
+  }
+
+  /* Compaction replaces the whole transcript; keep the old one beside the
+   * session file so the history is still recoverable. Best effort: a full
+   * disk must not stop compaction from rescuing the context window. */
+  {
+    const char *sp = cst_session_path(a->session);
+    if (sp && sp[0]) {
+      char arch[OS_PATH_MAX];
+      if (snprintf(arch, sizeof(arch), "%s.archive", sp) <
+          (int)sizeof(arch)) {
+        FILE *in = fopen(sp, "rb");
+        FILE *out = in ? fopen(arch, "ab") : NULL;
+        if (in && out) {
+          char buf[8192];
+          size_t got;
+          while ((got = fread(buf, 1, sizeof(buf), in)) > 0)
+            fwrite(buf, 1, got, out);
+          fputc('\n', out);
+        }
+        if (out)
+          fclose(out);
+        if (in)
+          fclose(in);
+      }
+    }
   }
 
   pstate_t st;

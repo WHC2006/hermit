@@ -2145,15 +2145,19 @@ static void maybe_auto_compact(cst_agent_t *a, const cst_agent_hooks_t *hooks) {
     a->last_prompt_tokens = 0;
     if (hooks && hooks->on_status)
       hooks->on_status("context compacted", hooks->userdata);
-  } else if (hooks && hooks->on_status) {
+  } else {
     /* Staying quiet here means the turn continues on a prompt that is already
-     * over the window and the next request fails with a bare 400. */
+     * over the window and the next request fails with a bare 400. Surface the
+     * failure to both the status line and structured on_error. */
     char msg[512];
     snprintf(msg, sizeof(msg),
              "compaction failed: %s — the next request may exceed the "
              "context window; consider /new or a smaller task",
              err[0] ? err : "unknown error");
-    hooks->on_status(msg, hooks->userdata);
+    if (hooks && hooks->on_status)
+      hooks->on_status(msg, hooks->userdata);
+    if (hooks && hooks->on_error)
+      hooks->on_error("compact", msg, hooks->userdata);
   }
 }
 

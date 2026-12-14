@@ -752,9 +752,11 @@ static void draw_log(tui_t *t) {
     if (li < 0 || li >= dl.n)
       continue;
     dline_t *L = &dl.lines[li];
-    if (L->fill && HAS_COLOR())
-      for (int x = 0; x < w; x++)
-        put_wc(t->logw, row, x, L' ', (int)COLOR_PAIR(L->fill));
+    if (L->fill && HAS_COLOR()) {
+      wattrset(t->logw, COLOR_PAIR(L->fill));
+      mvwhline(t->logw, row, 0, ' ', w);
+      wattrset(t->logw, A_NORMAL);
+    }
     draw_ansi_at(t->logw, row, L->indent, w - L->indent, L->text, L->pair,
                  L->bold, L->dim);
     if (L->bar)

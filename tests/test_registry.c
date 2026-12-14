@@ -206,6 +206,18 @@ int main(void) {
          "parse minimal");
   EXPECT(cst_tool_profile_parse("bogus", &prof) != 0, "parse bogus");
 
+  {
+    const cst_tool_def_t *gt = cst_tool_find("glob");
+    EXPECT(gt && strstr(gt->desc, "500") && !strstr(gt->desc, "max 200"),
+           "glob description matches GLOB_MAX_DEFAULT");
+    const cst_tool_def_t *grt = cst_tool_find("grep");
+    EXPECT(grt && strstr(grt->desc, "20") && strstr(grt->desc, "2048 KiB"),
+           "grep description names its limits");
+    const cst_tool_def_t *edt = cst_tool_find("edit_file");
+    EXPECT(edt && strstr(edt->desc, "8 MiB"),
+           "edit_file description names the size cap");
+  }
+
   if (nfail) {
     fprintf(stderr, "test_registry: %d failure(s)\n", nfail);
     return 1;

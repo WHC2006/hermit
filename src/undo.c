@@ -16,7 +16,7 @@
 #include "cst_util.h"
 #include "os_compat.h"
 
-#define UNDO_FILE_MAX (8 * 1024 * 1024)
+#define UNDO_FILE_MAX CST_UNDO_FILE_MAX
 
 static int undo_root(const char *ws, const char *sid, char *out, size_t n) {
   int k = snprintf(out, n, "%s/.agent/undo/%s", ws, sid && sid[0] ? sid : "_");

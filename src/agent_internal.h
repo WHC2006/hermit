@@ -193,6 +193,7 @@ char *agent_req_own(req_msgs_t *r, char *s);
 const char *agent_tools_json(cst_agent_t *a);
 void agent_reset_prefix_state(cst_agent_t *a);
 /* The request for this step: frozen system prompt + window + nudge/prefix. */
+long agent_approx_tokens(cst_agent_t *a, int start, int n);
 int agent_build_request_msgs(cst_agent_t *a, cst_protocol_t proto,
                              const char *nudge, req_msgs_t *r);
 /* Fill an llm request from the agent's config and the built messages. */

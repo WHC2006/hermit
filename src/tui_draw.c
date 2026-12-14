@@ -38,26 +38,41 @@ int utf8_decode(const char *s, size_t avail, wchar_t *wc, size_t *eaten) {
 int utf8_width(wchar_t wc) { return cst_utf8_width(wc); }
 
 int utf8_cols(const char *s, size_t n) {
-  int cols = 0;
-  size_t i = 0;
-  while (i < n) {
-    wchar_t wc;
-    size_t eaten;
-    utf8_decode(s + i, n - i, &wc, &eaten);
-    cols += utf8_width(wc);
-    i += eaten;
-  }
-  return cols;
-}
-
-size_t utf8_fit_cols(const char *s, size_t n, int max_cols) {
-  int cols = 0;
+  int cols = 0, join = 0;
   size_t i = 0;
   while (i < n) {
     wchar_t wc;
     size_t eaten;
     utf8_decode(s + i, n - i, &wc, &eaten);
     int w = utf8_width(wc);
+    if (wc == 0x200d) {
+      join = 1;
+      w = 0;
+    } else if (join) {
+      w = 0; /* the joined half of a ZWJ emoji sequence shares one cell */
+      join = 0;
+    }
+    cols += w;
+    i += eaten;
+  }
+  return cols;
+}
+
+size_t utf8_fit_cols(const char *s, size_t n, int max_cols) {
+  int cols = 0, join = 0;
+  size_t i = 0;
+  while (i < n) {
+    wchar_t wc;
+    size_t eaten;
+    utf8_decode(s + i, n - i, &wc, &eaten);
+    int w = utf8_width(wc);
+    if (wc == 0x200d) {
+      join = 1;
+      w = 0;
+    } else if (join) {
+      w = 0;
+      join = 0;
+    }
     if (cols + w > max_cols)
       break;
     cols += w;
@@ -1139,28 +1154,55 @@ static void dlines_push_box(dlines_t *dl, const char *text, int pair,
   }
 }
 
+static int cjk_closing(wchar_t wc) {
+  switch (wc) {
+  case 0x3001: case 0x3002: case 0xFF0C: case 0xFF0E: case 0xFF1A:
+  case 0xFF1B: case 0xFF01: case 0xFF1F: case 0xFF09: case 0xFF3D:
+  case 0xFF5D: case 0x300D: case 0x300F: case 0x3011: case 0x3015:
+  case 0x3009: case 0x300B: case 0x3017: case 0x2026: case 0x2014:
+  case 0x2015: case 0xFF5E: case 0x201D: case 0x2019:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+static int cjk_opening(wchar_t wc) {
+  switch (wc) {
+  case 0xFF08: case 0xFF3B: case 0xFF5B: case 0x300C: case 0x300E:
+  case 0x3010: case 0x3014: case 0x3008: case 0x300A: case 0x3016:
+  case 0x3018: case 0x201C: case 0x2018:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
 void push_wrapped(dlines_t *dl, const char *prefix, const char *body,
                          int width, int pair, int bold, int dim, int ansi) {
   (void)ansi;
-  char line[4096];
   int pref_cols = prefix ? utf8_cols(prefix, strlen(prefix)) : 0;
   int body_w = width - pref_cols;
   if (body_w < 8)
     body_w = 8;
 
   if (!body || !body[0]) {
-    snprintf(line, sizeof(line), "%s", prefix ? prefix : "");
-    dlines_push(dl, line, pair, bold, dim);
+    dlines_push(dl, prefix ? prefix : "", pair, bold, dim);
     return;
   }
 
-  /* Walk body; for ANSI text, wrap on visible columns skipping SGR. */
+  /* Walk body; for ANSI text, wrap on visible columns skipping SGR. Break at
+   * a space or between wide (CJK) characters when there is one, so words and
+   * URLs are not split mid-token; CJK closing punctuation never starts a line
+   * and opening brackets never end one. */
   size_t n = strlen(body);
   size_t i = 0;
   int first = 1, soft = 0;
   while (i < n && dl->n < MAX_RENDER_LINES) {
     size_t start = i;
-    int col = 0, pad = 0;
+    int col = 0;
+    size_t brk_cut = (size_t)-1, brk_next = (size_t)-1;
+    int saw_newline = 0;
     while (i < n) {
       size_t sg = 0;
       if ((unsigned char)body[i] == 0x1b) {
@@ -1175,6 +1217,7 @@ void push_wrapped(dlines_t *dl, const char *prefix, const char *body,
       }
       if (body[i] == '\n') {
         i++;
+        saw_newline = 1;
         break;
       }
       wchar_t wc;
@@ -1183,44 +1226,90 @@ void push_wrapped(dlines_t *dl, const char *prefix, const char *body,
       int cw = utf8_width(wc);
       if (col + cw > body_w && col > 0)
         break;
+      if (wc == L' ' && i > start) {
+        brk_cut = i;
+        brk_next = i + eaten;
+      }
       col += cw;
       i += eaten;
+      if (cw == 2) {
+        brk_cut = i;
+        brk_next = i;
+      }
       if (col >= body_w)
         break;
     }
-    size_t chunk = i - start;
-    /* trim trailing newline already consumed */
-    if (chunk > 0 && body[start + chunk - 1] == '\n')
-      chunk--;
-    if (first && prefix) {
-      if (chunk + strlen(prefix) + 1 < sizeof(line)) {
-        memcpy(line, prefix, strlen(prefix));
-        memcpy(line + strlen(prefix), body + start, chunk);
-        line[strlen(prefix) + chunk] = 0;
-      } else {
-        snprintf(line, sizeof(line), "%s", prefix);
+    size_t end = i;
+    if (!saw_newline && i < n && brk_cut != (size_t)-1 && brk_cut > start) {
+      end = brk_cut;
+      i = brk_next;
+    }
+    if (end > start && body[end - 1] == '\n')
+      end--;
+    /* Kinsoku for wide punctuation: pull a closing mark onto the previous
+     * line's tail (by moving the previous char down with it) and push an
+     * opening bracket down instead of leaving it at the line end. */
+    if (end > start && end < n) {
+      size_t pl = utf8_prev_len(body + start, end - start);
+      if (pl > 0 && end - pl > start) {
+        wchar_t wc;
+        size_t eat;
+        utf8_decode(body + end - pl, pl, &wc, &eat);
+        if (cjk_opening(wc)) {
+          end -= pl;
+          i = end;
+        }
       }
-      first = 0;
+    }
+    if (i < n && i > start) {
+      wchar_t wc;
+      size_t eat;
+      utf8_decode(body + i, n - i, &wc, &eat);
+      if (cjk_closing(wc) && end > start) {
+        size_t pl = utf8_prev_len(body + start, end - start);
+        if (pl > 0 && end - pl > start) {
+          end -= pl;
+          i = end;
+        }
+      }
+    }
+    size_t chunk = end - start;
+    size_t plen = 0, pad = 0;
+    if (first) {
+      plen = prefix ? strlen(prefix) : 0;
     } else {
       /* continuation indent matching prefix visual width */
-      pad = pref_cols;
-      if (pad < 0)
-        pad = 0;
+      pad = pref_cols < 0 ? 0 : (size_t)pref_cols;
       if (pad > 40)
         pad = 40;
-      memset(line, ' ', (size_t)pad);
-      if (chunk + (size_t)pad + 1 < sizeof(line)) {
-        memcpy(line + pad, body + start, chunk);
-        line[pad + chunk] = 0;
-      } else {
-        line[pad] = 0;
-      }
+      plen = pad;
     }
+    char *line = malloc(plen + chunk + 1);
+    if (!line)
+      break;
+    if (first) {
+      if (plen)
+        memcpy(line, prefix, plen);
+    } else if (pad) {
+      memset(line, ' ', pad);
+    }
+    if (chunk)
+      memcpy(line + plen, body + start, chunk);
+    line[plen + chunk] = 0;
     if (dlines_push(dl, line, pair, bold, dim) == 0 && soft) {
       dl->lines[dl->n - 1].cont = 1;
-      dl->lines[dl->n - 1].cont_pad = pad;
+      dl->lines[dl->n - 1].cont_pad = first ? 0 : (int)pad;
     }
-    soft = body[i - 1] != '\n';
+    free(line);
+    first = 0;
+    soft = !saw_newline;
+  }
+  if (i < n) {
+    char note[160];
+    snprintf(note, sizeof(note),
+             "%s… (truncated at %d display lines; %zu bytes omitted)",
+             pref_cols > 0 ? "  " : "", MAX_RENDER_LINES, n - i);
+    dlines_push(dl, note, pair, 0, 1);
   }
 }
 

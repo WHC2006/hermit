@@ -201,7 +201,7 @@ static void test_spec(void) {
   char err[256] = "";
   cst_forge_spec_t s;
   memset(&s, 0, sizeof(s));
-  EXPECT(cst_forge_spec_parse("{\"id\":\"x\"}", 12, &s, err, sizeof(err)) == 0,
+  EXPECT(cst_forge_spec_parse("{\"id\":\"x\"}", strlen("{\"id\":\"x\"}"), &s, err, sizeof(err)) == 0,
          "minimal spec");
   EXPECT(strcmp(s.id, "x") == 0, "id read");
   EXPECT(strcmp(s.label, "x") == 0, "label defaults to the id");
@@ -211,14 +211,15 @@ static void test_spec(void) {
   cst_forge_spec_free(&s);
 
   memset(&s, 0, sizeof(s));
-  EXPECT(cst_forge_spec_parse("{\"id\":\"Bad Id\"}", 15, &s, err, sizeof(err)) != 0,
+  EXPECT(cst_forge_spec_parse("{\"id\":\"Bad Id\"}", strlen("{\"id\":\"Bad Id\"}"), &s, err, sizeof(err)) != 0,
          "an id with a space is refused");
   memset(&s, 0, sizeof(s));
   EXPECT(cst_forge_spec_parse("{\"id\":\"x\",\"label\":\"123456789012345678901234567890123\"}",
-                              50, &s, err, sizeof(err)) != 0,
+                              strlen("{\"id\":\"x\",\"label\":\"123456789012345678901234567890123\"}"),
+                              &s, err, sizeof(err)) != 0,
          "a 33-unit label is refused (the slot is 32)");
   memset(&s, 0, sizeof(s));
-  EXPECT(cst_forge_spec_parse("not json", 8, &s, err, sizeof(err)) != 0,
+  EXPECT(cst_forge_spec_parse("not json", strlen("not json"), &s, err, sizeof(err)) != 0,
          "garbage is refused");
 
   /* A label is measured in UTF-16 units, which is what the manifest slot
