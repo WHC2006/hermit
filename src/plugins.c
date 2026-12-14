@@ -868,6 +868,7 @@ void cst_plugin_hook_out_free(cst_plugin_hook_out_t *out) {
   free(out->args);
   free(out->output);
   free(out->reason);
+  free(out->next_cot);
   memset(out, 0, sizeof(*out));
 }
 
@@ -928,6 +929,7 @@ static int hook_apply(const char *json, size_t len, cst_plugin_hook_out_t *out,
   const cJSON *args = cJSON_GetObjectItemCaseSensitive(root, "args");
   const cJSON *output = cJSON_GetObjectItemCaseSensitive(root, "output");
   const cJSON *reason = cJSON_GetObjectItemCaseSensitive(root, "reason");
+  const cJSON *next_cot = cJSON_GetObjectItemCaseSensitive(root, "next_cot");
   if (cJSON_IsString(act)) {
     if (strcmp(act->valuestring, "deny") == 0)
       out->deny = 1;
@@ -957,6 +959,30 @@ static int hook_apply(const char *json, size_t len, cst_plugin_hook_out_t *out,
   if (cJSON_IsString(reason) && reason->valuestring[0]) {
     free(out->reason);
     out->reason = strdup(reason->valuestring);
+  }
+  /* next_cot: short deferred nudge text. Wrong type is ignored (fail-open);
+   * overlong strings are truncated at a UTF-8 boundary. Control chars other
+   * than tab/LF are stripped so a plugin cannot smuggle binary into the
+   * request. */
+  if (cJSON_IsString(next_cot) && next_cot->valuestring &&
+      next_cot->valuestring[0]) {
+    const char *src = next_cot->valuestring;
+    char buf[CST_PLUGIN_NEXT_COT_MAX + 1];
+    size_t o = 0;
+    for (size_t i = 0; src[i] && o < CST_PLUGIN_NEXT_COT_MAX; i++) {
+      unsigned char c = (unsigned char)src[i];
+      if (c == '\n' || c == '\t' || c >= 0x20)
+        buf[o++] = (char)c;
+    }
+    o = cst_utf8_floor(buf, o);
+    while (o && (buf[o - 1] == ' ' || buf[o - 1] == '\n' ||
+                 buf[o - 1] == '\t' || buf[o - 1] == '\r'))
+      o--;
+    buf[o] = 0;
+    if (o) {
+      free(out->next_cot);
+      out->next_cot = strdup(buf);
+    }
   }
   cJSON_Delete(root);
   return bad ? -1 : 0;

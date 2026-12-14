@@ -1,19 +1,17 @@
-/* The skill that ships with the binary: `forge`.
+/* Built-in skills shipped with the binary.
  *
  * A skill is normally a directory with a SKILL.md, found by scanning the
  * workspace or the config dir. That works for the user's own skills but not
- * for one the tool itself depends on: a fresh workspace has no
+ * for ones the tool itself depends on: a fresh workspace has no
  * `.agent/skills/`, the Android build has no checkout at all, and an app
  * forged on a phone must be able to read the spec vocabulary without one.
  *
- * So this one is compiled in. It is listed after the scanned roots, which
- * means a workspace that writes its own `forge` skill shadows it — the same
- * rule as everywhere else (the first skill of a name wins).
+ * So these are compiled in. They are listed after the scanned roots, which
+ * means a workspace that writes its own skill of the same name shadows the
+ * built-in — the same rule as everywhere else (the first skill of a name
+ * wins).
  *
- * The body is deliberately a reference, not a tutorial: the renderer's
- * vocabulary is small, and what an agent gets wrong is the *constraints*
- * (label units, the id charset, that a screen is data and cannot run code),
- * not the syntax.
+ * Keep playbook bodies short: command loops and evidence, not armor essays.
  */
 #include <string.h>
 
@@ -179,13 +177,79 @@ static const char FORGE_BODY[] =
     "`examples/forge/timer.json`, and every device action is together in "
     "`examples/forge/device-panel.json`.\n";
 
+/* G6 execution playbooks: short, command-first, evidence on disk. */
+static const char DEBUG_LOOP_BODY[] =
+    "# Debug loop\n"
+    "\n"
+    "Use when a bug, failing test, or unexpected behavior needs diagnosis.\n"
+    "\n"
+    "1. **Reproduce** — run the failing command or test with `run_shell`; "
+    "capture the exact error.\n"
+    "2. **Hypothesize** — name one concrete cause (file, function, or "
+    "input).\n"
+    "3. **Minimal experiment** — change or inspect the smallest thing that "
+    "could confirm or kill that hypothesis (one `read_file` / one edit / "
+    "one command).\n"
+    "4. **Evidence** — keep the command output or a short note in the "
+    "workspace (or quote it in the summary). Do not claim a cause without "
+    "a run that supports it.\n"
+    "5. Repeat until the failure is gone or blocked; then verify with the "
+    "original failing command.\n"
+    "\n"
+    "Do not end on advice alone (\"try running X locally\"). Call tools.\n";
+
+static const char REPRO_THEN_FIX_BODY[] =
+    "# Repro then fix\n"
+    "\n"
+    "Use when asked to fix a bug or make a failing suite green.\n"
+    "\n"
+    "1. **Stabilize the repro first** — run the failing test or command "
+    "before editing. If it does not fail, stop and say so.\n"
+    "2. **Only then change code** — smallest fix that addresses the "
+    "observed failure.\n"
+    "3. **Re-run the same command** — green is evidence; \"should work\" is "
+    "not.\n"
+    "4. If the fix is multi-step, keep a todo and tick items as they land.\n"
+    "\n"
+    "Never skip step 1. A fix without a prior failing run is a guess.\n";
+
+static const char VERIFY_BEFORE_CLAIM_BODY[] =
+    "# Verify before claim\n"
+    "\n"
+    "Use before saying a coding task is done.\n"
+    "\n"
+    "Checklist (run what applies via `run_shell`):\n"
+    "- project build (`make`, `cmake --build`, …)\n"
+    "- relevant tests (`make test`, `pytest`, `cargo test`, …)\n"
+    "- the specific command the user named\n"
+    "\n"
+    "When you claim done, list the commands you actually ran, or write "
+    "`not run: …` with the reason. Do not invent pass/fail from reading "
+    "code alone.\n"
+    "\n"
+    "If verification is impossible in this environment, say that plainly "
+    "and stop — do not tell the user to \"just run it locally\" as a "
+    "substitute for finishing.\n";
+
 static const builtin_skill_t BUILTIN[] = {
+    {"debug-loop",
+     "Reproduce → hypothesize → smallest experiment → evidence. Use for "
+     "bugs, failing tests, and unexpected behavior.",
+     DEBUG_LOOP_BODY},
     {"forge",
      "Design and build a real Android app (APK) from a declarative JSON "
      "spec: screen tree, state, actions. Use when asked for a small app, a "
      "widget, a calculator, a timer, a tracker, or to put something on the "
      "phone's launcher.",
      FORGE_BODY},
+    {"repro-then-fix",
+     "Stabilize the failing command before editing; re-run the same command "
+     "after the fix. Use when fixing bugs or greening a test suite.",
+     REPRO_THEN_FIX_BODY},
+    {"verify-before-claim",
+     "Before claiming done: run build/tests (or say not run). Use at the "
+     "end of coding tasks to keep completion auditable.",
+     VERIFY_BEFORE_CLAIM_BODY},
 };
 
 int cst_builtin_skill_count(void) { return (int)(sizeof(BUILTIN) / sizeof(BUILTIN[0])); }

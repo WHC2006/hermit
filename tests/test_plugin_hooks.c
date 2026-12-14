@@ -152,7 +152,10 @@ int main(void) {
       "d=$(cat)\n"
       "case \"$d\" in\n"
       "  *'\"hook\":\"turn_begin\"'*) echo begin >> \"$CST_WORKSPACE/turns.log\";;\n"
-      "  *'\"hook\":\"turn_end\"'*) echo end >> \"$CST_WORKSPACE/turns.log\";;\n"
+      "  *'\"hook\":\"turn_end\"'*)\n"
+      "    echo end >> \"$CST_WORKSPACE/turns.log\"\n"
+      "    printf '%s' '{\"action\":\"allow\",\"next_cot\":\"Call a tool if work "
+      "remains.\"}';;\n"
       "esac\n");
   put(root, "cfg/cst-agent/plugins/guard/prompt.sh",
       "cat >/dev/null\n"
@@ -294,6 +297,36 @@ int main(void) {
     fclose(lf);
   }
   EXPECT(begins == 1 && ends == 1, "turn_begin and turn_end ran once");
+
+  /* turn_end next_cot queues a request-only nudge for the next turn. */
+  {
+    char sse2[1200], rec2[1200];
+    snprintf(sse2, sizeof(sse2), "%s/sse2", root);
+    snprintf(rec2, sizeof(rec2), "%s/rec2", root);
+    os_mkdir_p(sse2, 0755);
+    put(root, "sse2/0000.sse", TEXT("second turn reply"));
+    setenv("CST_REPLAY_SSE", sse2, 1);
+    setenv("CST_RECORD_SSE", rec2, 1);
+    setenv("CST_IDLE_RETRIES", "0", 1); /* do not let idle override next_cot */
+    cst_llm_trace_reset();
+    rc = cst_agent_run_turn(a, "continue please", err, sizeof(err));
+    if (rc != 0)
+      fprintf(stderr, "  second turn failed: %s\n", err);
+    EXPECT(rc == 0, "second turn ran");
+    cJSON *r2 = load_req(rec2, 0);
+    EXPECT(r2 && msg_has(r2, "Call a tool if work remains"),
+           "next_cot from prior turn_end is on the next request");
+    /* And it must not land in the session. */
+    int cot_persisted = 0;
+    for (int i = 0; i < cst_session_count(sess); i++) {
+      const cst_message_t *m = cst_session_get(sess, i);
+      if (m->content && strstr(m->content, "Call a tool if work remains"))
+        cot_persisted = 1;
+    }
+    EXPECT(!cot_persisted, "next_cot is request-only");
+    cJSON_Delete(r2);
+    unsetenv("CST_IDLE_RETRIES");
+  }
 
   /* a broken hook is fail-open and reported, not fatal */
   put(root, "cfg/cst-agent/plugins/guard/before.sh",

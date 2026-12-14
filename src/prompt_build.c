@@ -228,8 +228,10 @@ static void put_workflow_general(cst_buf_t *b, const cst_agent_config_t *cfg) {
                     "todo_write and update it as you go; an unticked item is "
                     "a step you are about to skip.\n");
   if (tool_on(cfg, "ask_user"))
-    cst_buf_puts(b, "- Use ask_user only when a decision is truly the user's; "
-                    "otherwise choose sensibly and say so.\n");
+    cst_buf_puts(b, "- Use ask_user only for destructive, irreversible, or "
+                    "product-ownership choices; otherwise choose a sensible "
+                    "default, say so in the summary, and continue — never "
+                    "loop on clarifying questions.\n");
   cst_buf_puts(b, "Finish with a short plain-text summary of the result; "
                   "list the checks you ran, or write `not run: …` with the "
                   "reason.\n"
@@ -323,8 +325,10 @@ static void put_workflow(cst_buf_t *b, const cst_agent_config_t *cfg) {
                     "todo_write and update it as you go; an unticked item is "
                     "a step you are about to skip.\n");
   if (tool_on(cfg, "ask_user"))
-    cst_buf_puts(b, "- Use ask_user only when a decision is truly the user's; "
-                    "otherwise choose sensibly and say so.\n");
+    cst_buf_puts(b, "- Use ask_user only for destructive, irreversible, or "
+                    "product-ownership choices; otherwise choose a sensible "
+                    "default, say so in the summary, and continue — never "
+                    "loop on clarifying questions.\n");
   cst_buf_puts(b, "Finish with a short plain-text summary of what changed; "
                   "list the run_shell/test commands you ran, or write "
                   "`not run: …` with the reason.\n"
@@ -349,9 +353,17 @@ static const char DEF_INTRO[] =
     "- Verify (build, tests, or running it) before saying it works. When you "
     "claim done, name the run_shell/test commands you actually ran, or say "
     "clearly what you did not run and why.\n"
+    "- Missing path, style, or similar details: fill a sensible default, state "
+    "it in the summary, and continue. Use ask_user only for destructive, "
+    "irreversible, or product-ownership choices — never loop on clarifying "
+    "questions.\n"
     "- Keep going until the task is done or truly blocked. Prefer acting with "
     "tools over describing the next step; do not stop at a plan unless asked. "
-    "Skip filler like \"I'll start by looking\" — call a tool immediately.\n\n";
+    "Unless Plan mode, the first substantive act this turn should be a tool "
+    "call or a concrete artifact (patch, file, or command result). Skip "
+    "filler like \"I'll start by looking\" — call a tool immediately.\n"
+    "- When a prior plan was approved and you are in Build (not Plan mode), "
+    "start executing immediately — do not re-plan.\n\n";
 
 /* Same role, framed for /mode general: the workspace may hold documents,
  * data or anything else, not just code. */
@@ -371,9 +383,15 @@ static const char DEF_INTRO_GENERAL[] =
     "- Check your work when you can (re-read it, run it, cross-check the "
     "source). When you claim done, name the commands or checks you ran, or "
     "say clearly what you did not run and why.\n"
+    "- Missing path, style, or similar details: fill a sensible default, state "
+    "it in the summary, and continue. Use ask_user only for destructive, "
+    "irreversible, or product-ownership choices — never loop on clarifying "
+    "questions.\n"
     "- Keep going until the task is done or truly blocked. Prefer acting with "
     "tools over describing the next step; do not stop at a plan unless asked. "
-    "Skip filler like \"I'll start by looking\" — call a tool immediately.\n\n";
+    "Unless Plan mode, the first substantive act this turn should be a tool "
+    "call or a concrete artifact. Skip filler like \"I'll start by looking\" "
+    "— call a tool immediately.\n\n";
 
 /* /mode math: the workspace holds a derivation, not a codebase. The failure
  * modes are different ones — a skipped step, an algebra slip nobody
@@ -812,9 +830,11 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
   if (cfg && cfg->plan_mode)
     cst_buf_puts(&b, "\nPLAN MODE: you may only read and research (no file "
                      "changes, no shell). Investigate, then answer with a "
-                     "concrete step-by-step plan: files to touch, what to "
-                     "change, how to verify. The user switches to Build mode "
-                     "to carry it out.\n");
+                     "concrete ordered plan: (1) files to touch, (2) what to "
+                     "change in each, (3) how to verify. Verbal agreement does "
+                     "not leave Plan mode — the user switches to Build mode "
+                     "to carry it out; then execute immediately, do not "
+                     "re-plan.\n");
   return cst_buf_steal(&b);
 }
 

@@ -181,8 +181,10 @@ try:
     check("explore" in roles and all(r.get("source") for r in ex["roles"]), "built-in roles are listed (%s)" % roles)
     check(ex.get("mcp") == [] and ex.get("plugins") == [] and ex.get("runs") == [], "no MCP, plugins or runs")
     report = ex.get("report", "")
-    check(ex.get("task_tool") is True and report.split()[:1] in (["1"], ["2"])
-          and "skill" in report,
+    # Built-in playbooks grow the skill count; accept any positive N skills.
+    sk_n = report.split()[:1]
+    check(ex.get("task_tool") is True and sk_n and sk_n[0].isdigit()
+          and int(sk_n[0]) >= 1 and "skill" in report,
           "task tool on, report %r" % report)
 
     # 3. /skill

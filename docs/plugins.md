@@ -154,7 +154,7 @@ print(f"hello {args['name']}")
 | `before_tool` | 参数校验通过、审批之前 | `deny` 拒绝这次调用，或 `rewrite` 换掉参数 |
 | `after_tool` | 工具跑完、结果写进会话之前 | `output` 换掉模型看到的文本（脱敏、补上下文） |
 | `turn_begin` | 一条用户消息开始处理时 | 只能观察（写日志、通知）；回复不会被采用 |
-| `turn_end` | 这一轮结束 | 只能观察；`rc` 是这一轮的返回码 |
+| `turn_end` | 这一轮结束 | 可观察；也可回 `next_cot` 建议**下一轮**请求侧引导（见下） |
 | `prompt` | 系统提示词写入会话时（每会话一次，或 rebase 时） | `output` 整体替换系统提示词 |
 | `compact` | 压缩出一条摘要之后、写入会话之前 | `output` 换掉摘要正文 |
 
@@ -169,11 +169,13 @@ print(f"hello {args['name']}")
 {"action":"deny","reason":"no writes to vendor/"}
 {"action":"rewrite","args":{"path":"a.c","content":"/* x */\n…"}}
 {"output":"the replacement text"}
+{"action":"allow","next_cot":"If workspace work remains, call a tool now."}
 ```
 
 - `action` 只能是 `allow`（默认）/ `deny` / `rewrite`；不认识的值算作答失败。
 - `args` 必须是合法 JSON 对象；不合法时整条答复被忽略。
 - `before_tool` 的 `rewrite` 会**替换调用本身**：审批、执行、去重指纹都用改写后的参数。
+- **`next_cot`（延后伪 CoT）**：短文本（≤ 400 字节，超长截断），只进**下一轮** API 请求的 nudge 槽，**不**写入会话历史。核心仍有最终触发权：若同一步已有 `NUDGE_FINAL` / `completion_repair` / `NUDGE_EMPTY` / `NUDGE_IDLE`，插件建议被忽略。未带 `[system]` 前缀时核心会补上。推荐在 `turn_end` 使用（例如发现「建议式完结」后排队 idle 引导）。示例见 `examples/plugins/next-cot-nudge/`（默认不启用）。
 - 多个插件注册同一个钩子时按加载顺序串成一条链，后一个看到前一个的改写结果；某个 `deny` 立即终止链。
 - 钩子环境变量：`CST_PLUGIN_DIR`、`CST_WORKSPACE`；另外钩子默认在插件目录里运行，可用
   `{"cwd": …}` 改。
