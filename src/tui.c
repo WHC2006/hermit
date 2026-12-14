@@ -366,8 +366,7 @@ static void draw_home(tui_t *t) {
   int ty = brand_y + 1;
   if (ty < box_top) {
     const char *tag =
-        g_ascii ? "workshop instrument — code . plan . seats"
-                : "工坊仪表 — code · plan · seats";
+        g_ascii ? "code . plan . seats" : "code · plan · seats";
     int tw = vis_cols(tag);
     int x = (w - tw) / 2;
     if (x < 0)
@@ -499,10 +498,7 @@ static void draw_side(tui_t *t) {
   {
     int dx = x;
     dx += draw_ansi_at(s, y, dx, 3, "HER", CP_SIDE_PRIMARY, 1, 0);
-    dx += draw_ansi_at(s, y, dx, 3, "MIT", CP_SIDE_BRIGHT, 1, 0);
-    if (dx + 2 < x + mw)
-      draw_ansi_at(s, y, dx + 1, x + mw - (dx + 1),
-                   g_ascii ? "workshop" : "工坊", CP_SIDE_MUTED, 0, 0);
+    draw_ansi_at(s, y, dx, 3, "MIT", CP_SIDE_BRIGHT, 1, 0);
     y++;
   }
 
