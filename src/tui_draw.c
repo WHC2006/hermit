@@ -1747,11 +1747,17 @@ static void block_cache_store(block_t *b, int width, int details_all) {
 
 /* Flattens the transcript for the current width. Finished blocks keep their
  * wrapped lines between frames — a streaming tick only re-wraps the live
- * block — and `dl` borrows those lines instead of copying them. */
+ * block — and `dl` borrows those lines instead of copying them.
+ * When `dl` is already a borrowed buffer (resident disp_dl), keep its array
+ * capacity and only reset the length so spinner ticks avoid realloc churn. */
 void build_display(tui_t *t, dlines_t *dl, int width) {
-  dlines_free(dl);
-  dl->lines = NULL;
-  dl->n = dl->cap = 0;
+  if (dl->borrowed && dl->lines) {
+    dl->n = 0;
+  } else {
+    dlines_free(dl);
+    dl->lines = NULL;
+    dl->n = dl->cap = 0;
+  }
   dl->borrowed = 1;
   for (int i = 0; i < t->hist.n; i++) {
     block_t *b = &t->hist.items[i];
@@ -2047,13 +2053,15 @@ void draw_status(tui_t *t) {
     rw = utf8_cols(right, strlen(right));
     draw_ansi_at(t->status, 0, w - rw, rw, right, CP_MUTED, 0, 0);
   } else {
-    snprintf(right, sizeof(right), "\033[97mctrl+p\033[39m commands");
+    snprintf(right, sizeof(right),
+             g_ascii ? "\033[97mctrl+p\033[39m  /settings"
+                     : "\033[97mctrl+p\033[39m  /settings");
     rw = vis_cols(right);
     if (rw > w)
       rw = w;
     draw_ansi_at(t->status, 0, w - rw, rw, right, CP_MUTED, 0, 0);
     t->cmd_x1 = sx + w - 1;
-    t->cmd_x0 = t->cmd_x1 - (int)strlen("ctrl+p commands") + 1;
+    t->cmd_x0 = t->cmd_x1 - (int)strlen("ctrl+p  /settings") + 1;
   }
   int lw = w - rw - 2;
   if (lw < 1)
@@ -2066,7 +2074,16 @@ void draw_status(tui_t *t) {
   } else if (t->status_msg[0]) {
     draw_ansi_at(t->status, 0, 0, lw, t->status_msg, CP_MUTED, 0, 0);
   } else {
-    draw_ansi_at(t->status, 0, 0, lw, t->where, CP_MUTED, 0, 0);
+    /* Idle: workspace path first so navigation stays visible without the side
+     * deck (narrow terminals hide it). */
+    char left[360];
+    const cst_agent_config_t *cfg = cst_agent_config(t->agent);
+    if (cfg && cfg->plan_mode)
+      snprintf(left, sizeof(left), "%s  %s", t->where,
+               g_ascii ? "[Plan]" : "[Plan]");
+    else
+      snprintf(left, sizeof(left), "%s", t->where);
+    draw_ansi_at(t->status, 0, 0, lw, left, CP_MUTED, 0, 0);
   }
   wnoutrefresh(t->status);
 }
