@@ -586,41 +586,74 @@ button.gauge[data-clickable="true"]:focus-visible {
  * border, no baseline shift when the textarea wraps to three lines, and the
  * same height as the send button beside it. `align-self:flex-end` keeps it
  * on the last line, where the finger already is. */
-.approval-chip,
-.sandbox-chip {
-  flex: none;
-  align-self: flex-end;
-  margin-bottom: 1px;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-}
-
 .approval-chip {
-  /* ask / auto / yolo are different lengths, and a chip that changes width
-   * moves the send button under the user's thumb mid-tap. */
-  min-width: 5.2em;
+  /* ask / auto / yolo — keep width stable so seats don't jump. */
+  min-width: 4.4em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--mx-onTertiaryContainer);
+  background: var(--mx-tertiaryContainer);
+  border-color: color-mix(in srgb, var(--hermit-teal) 28%, transparent);
 }
+.approval-chip[data-mode="yolo"] {
+  color: var(--mx-onErrorContainer);
+  background: var(--mx-errorContainer);
+  border-color: transparent;
+}
+.approval-chip[data-mode="ask"] {
+  color: var(--mx-onSecondaryVariant);
+  background: var(--mx-secondaryContainer);
+  border-color: transparent;
+}
+.approval-chip:hover { filter: brightness(1.08); }
 
-.sandbox-chip {
-  min-width: 0;
-  max-width: 9.5em;
+/* Transcript instrument: one change card, not a KPI wall. */
+.change-card {
+  align-self: stretch;
+  max-width: 520px;
+  margin: 2px 0;
+  padding: 0;
+  border: 1px solid var(--ui-divider);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ui-surface) 92%, transparent);
   overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--ui-text-dim);
-  background: color-mix(in srgb, var(--ui-surface-alt) 80%, transparent);
-  border-color: var(--ui-divider);
 }
-.sandbox-chip[data-active="true"] {
-  color: var(--hermit-teal-soft);
-  border-color: color-mix(in srgb, var(--hermit-teal) 35%, var(--ui-divider));
-  background: color-mix(in srgb, var(--hermit-teal) 14%, transparent);
+.change-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mx-gap);
+  width: 100%;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: var(--mx-text-footnote1);
+  font-weight: 600;
+  color: var(--ui-text);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
 }
-.sandbox-chip[data-active="false"] {
-  color: var(--ui-text-faint);
+.change-card-head:hover { background: var(--mx-surfaceContainerHigh); }
+.change-card-stat {
+  flex: none;
+  font-family: var(--ui-font-mono);
+  font-size: var(--mx-text-footnote2);
+  font-weight: 600;
 }
-
-.approval-chip:hover,
-.sandbox-chip:hover { filter: brightness(1.12); }
+.change-card-stat .add { color: var(--ui-ok); }
+.change-card-stat .del { color: var(--ui-err); }
+.change-card-body {
+  border-top: 1px solid var(--ui-divider);
+  padding: 4px 0;
+}
+.change-card-body[hidden] { display: none; }
+.change-card .diff-file {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
 
 /* Panel substitute: one instrument line above the composer. */
 .pulse-strip {
@@ -1115,9 +1148,9 @@ button.gauge[data-clickable="true"]:focus-visible {
 
 .composer {
   display: flex;
-  align-items: flex-end;
-  gap: var(--mx-gap-sm);
-  padding: 7px 7px 7px var(--mx-gap-lg);
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px 8px 12px;
   border: 1px solid var(--ui-border);
   border-radius: var(--mx-radius);
   corner-shape: var(--mx-corner-shape, round);
@@ -1131,11 +1164,18 @@ button.gauge[data-clickable="true"]:focus-visible {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--hermit-teal) 22%, transparent);
 }
 
+.composer-main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--mx-gap-sm);
+  min-width: 0;
+}
+
 .composer-input {
   flex: 1;
   min-width: 0;
   max-height: 220px;
-  padding: 6px 0;
+  padding: 4px 0;
   font: inherit;
   font-size: var(--mx-text-body1);
   line-height: 1.5;
@@ -1149,12 +1189,72 @@ button.gauge[data-clickable="true"]:focus-visible {
 
 .composer-input::placeholder { color: var(--ui-text-faint); }
 
+/* Harness-like seat row: controls within one arm's reach of send. */
+.composer-seats {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.seat-spacer { flex: 1; min-width: 8px; }
+
+.seat {
+  flex: none;
+  max-width: 11em;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: var(--mx-text-footnote2);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ui-text-dim);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard);
+}
+.seat:hover {
+  color: var(--ui-text);
+  border-color: var(--ui-divider);
+  background: color-mix(in srgb, var(--ui-surface-alt) 70%, transparent);
+}
+.seat:focus-visible {
+  outline: 2px solid var(--hermit-teal);
+  outline-offset: 1px;
+}
+.seat[data-kind="plan"],
+#seat-plan[data-plan="true"] {
+  color: var(--hermit-teal-soft);
+  border-color: color-mix(in srgb, var(--hermit-teal) 35%, transparent);
+}
+#sandbox-chip[data-active="true"] {
+  color: var(--hermit-teal-soft);
+}
+#sandbox-chip[data-active="false"] {
+  color: var(--ui-text-faint);
+}
+.seat-model { max-width: 14em; color: var(--ui-text); }
+.seat-ctx {
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text-faint);
+}
+.seat-ctx[data-warn="true"] { color: var(--ui-warn); }
+.seat-ctx[data-bad="true"] { color: var(--ui-err); }
+
 .send {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   flex: none;
+  margin-left: 2px;
   color: var(--mx-onPrimary);
   background: var(--mx-primary);
   border: 0;
@@ -1564,8 +1664,8 @@ button.gauge[data-clickable="true"]:focus-visible {
 /* ── composer extras: attach button, hint keys, `/` menu ───────────── */
 
 .attach-btn {
-  align-self: flex-end;
-  margin-bottom: 1px;
+  align-self: flex-start;
+  margin-top: 1px;
   color: var(--ui-text-faint);
 }
 
@@ -1729,6 +1829,11 @@ button.gauge[data-clickable="true"]:focus-visible {
 
 .panel-sec { padding: 0 var(--mx-gap-lg) var(--mx-gap-lg); }
 .panel-sec[hidden] { display: none; }
+.panel-sec-meter {
+  opacity: 0.92;
+  border-top: 1px solid var(--ui-divider);
+  padding-top: var(--mx-gap);
+}
 
 .panel h2 {
   margin: var(--mx-gap-sm) 0 var(--mx-gap-sm);

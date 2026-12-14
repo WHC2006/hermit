@@ -26,6 +26,10 @@ const dom = {
   topbarWs: $("topbar-ws"),
   sandboxChip: $("sandbox-chip"),
   approvalChip: $("approval-chip"),
+  seatPlan: $("seat-plan"),
+  seatMode: $("seat-mode"),
+  seatCtx: $("seat-ctx"),
+  seatModel: $("seat-model"),
   pulseStrip: $("pulse-strip"),
   pulseBits: $("pulse-bits"),
   hintApproval: $("hint-approval"),
@@ -89,6 +93,8 @@ const state = {
   /* workspace git changes for the pulse strip / panel file list */
   fileCount: 0,
   filePaths: [],
+  fileRows: [],
+  lastDiff: null,
 };
 
 const tr = new Transcript();
@@ -394,6 +400,7 @@ function applyState(s) {
   }
 
   paintSandboxChip(s.sandbox);
+  paintComposerSeats(s);
   dom.approvalChip.textContent = s.approval || "auto";
   dom.approvalChip.dataset.mode = s.approval || "auto";
   dom.approvalChip.title = approvalTitle(s.approval || "auto");
@@ -454,13 +461,46 @@ function paintSandboxChip(sb) {
   }
   const on = !!sb.active;
   dom.sandboxChip.dataset.active = on ? "true" : "false";
-  dom.sandboxChip.textContent = on ? "沙箱 " + sb.kind : "无沙箱";
+  dom.sandboxChip.textContent = on ? sb.kind : "无沙箱";
   const bits = [
     on ? "已启用：" + sb.kind : "未启用（" + sb.kind + "）",
     sb.labels || "",
     "点开运行设置",
   ].filter(Boolean);
   dom.sandboxChip.title = bits.join(" · ");
+}
+
+/** Composer seat row mirrors Harness input seats (Plan / mode / model / ctx). */
+function paintComposerSeats(s) {
+  if (dom.seatPlan) {
+    const plan = !!s.plan_mode;
+    dom.seatPlan.textContent = plan ? "Plan" : "Build";
+    dom.seatPlan.dataset.plan = plan ? "true" : "false";
+    dom.seatPlan.title = plan
+      ? "计划模式（只读）· 点按切回 Build"
+      : "构建模式 · 点按进入 Plan";
+  }
+  if (dom.seatMode) {
+    const mode = s.mode || "coding";
+    dom.seatMode.textContent = mode;
+    dom.seatMode.title = "工作模式：" + mode + " · 点按切换";
+  }
+  if (dom.seatModel) {
+    const model = s.model || "模型";
+    dom.seatModel.textContent = model;
+    dom.seatModel.title = [s.provider, s.model].filter(Boolean).join(" · ") + " · 点按切换";
+  }
+  if (dom.seatCtx) {
+    const used = Number(s.context_tokens) || 0;
+    const limit = (s.model_info && Number(s.model_info.context)) || 0;
+    const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+    dom.seatCtx.textContent = limit > 0 ? pct + "%" : "ctx";
+    dom.seatCtx.dataset.warn = pct >= 60 && pct < 80 ? "true" : "false";
+    dom.seatCtx.dataset.bad = pct >= 80 ? "true" : "false";
+    dom.seatCtx.title = limit > 0
+      ? `上下文已用 ${fmtTokens(used)} / ${fmtTokens(limit)}（${pct}%）· 点开本轮动态`
+      : "上下文占用 · 点开本轮动态";
+  }
 }
 
 /** Open-todo count from the engine's todo string. */
@@ -877,7 +917,7 @@ function handleEvent(ev) {
       }
       paint();
       parkActionsOnLast();
-      refreshFileList();
+      refreshFileList({ afterTurn: true });
       break;
     }
 
@@ -2258,23 +2298,39 @@ async function showDiff(path) {
  * row per changed file, and a click opens that file's diff. A workspace that
  * is not a git repo (or has no changes) hides the whole section instead of
  * saying "0 files" forever. Called at boot and after a workspace switch. */
-async function refreshFileList() {
+function countDiffLines(text) {
+  let add = 0;
+  let del = 0;
+  if (!text) return { add, del };
+  for (const line of text.split("\n")) {
+    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("+")) add++;
+    else if (line.startsWith("-")) del++;
+  }
+  return { add, del };
+}
+
+async function refreshFileList(opts) {
+  const afterTurn = !!(opts && opts.afterTurn);
   let d;
   try {
     d = await api.diff();
   } catch {
-    dom.filesSec.hidden = true;
     state.fileCount = 0;
     state.filePaths = [];
+    state.fileRows = [];
+    state.lastDiff = null;
+    if (dom.files) dom.files.replaceChildren(el("span", "faint", "没有未提交的改动"));
     paintPulseStrip();
     return;
   }
   const files = (d && d.files) || [];
   state.fileCount = files.length;
   state.filePaths = files.map((f) => f.path);
+  state.fileRows = files;
+  state.lastDiff = d;
   if (!d || !d.git || !files.length) {
-    dom.filesSec.hidden = true;
-    dom.files.replaceChildren();
+    if (dom.files) dom.files.replaceChildren(el("span", "faint", "没有未提交的改动"));
     paintPulseStrip();
     return;
   }
@@ -2289,9 +2345,59 @@ async function refreshFileList() {
     row.addEventListener("click", () => showDiff(f.path));
     frag.append(row);
   }
-  dom.files.replaceChildren(frag);
-  dom.filesSec.hidden = false;
+  if (dom.files) dom.files.replaceChildren(frag);
   paintPulseStrip();
+  if (afterTurn && files.length) appendChangeCard(d, files);
+}
+
+/** Tool-card style change summary in the transcript (Harness-like, not KPI). */
+function appendChangeCard(d, files) {
+  const { add, del } = countDiffLines(d && d.diff);
+  const card = el("div", "change-card");
+  card.dataset.kind = "changes";
+  const head = el("button", "change-card-head");
+  head.type = "button";
+  const title = el("span", null, "已改 " + files.length + " 个文件");
+  const stat = el("span", "change-card-stat");
+  if (add || del) {
+    if (add) {
+      const a = el("span", "add", "+" + add);
+      stat.append(a);
+    }
+    if (del) {
+      if (add) stat.append(document.createTextNode(" "));
+      stat.append(el("span", "del", "-" + del));
+    }
+  } else {
+    stat.textContent = "查看 diff";
+  }
+  head.append(title, stat);
+  const body = el("div", "change-card-body");
+  body.hidden = true;
+  for (const f of files.slice(0, 12)) {
+    const row = el("button", "diff-file");
+    row.type = "button";
+    const code = (f.status || "  ").trim();
+    row.append(el("span", "diff-stat " + (code.startsWith("D") ? "diff-del" : code.startsWith("A") || code === "??" ? "diff-add" : ""), code || "M"));
+    row.append(el("span", "diff-name", f.path));
+    row.addEventListener("click", (e) => {
+      e.stopPropagation();
+      showDiff(f.path);
+    });
+    body.append(row);
+  }
+  if (files.length > 12) {
+    body.append(el("div", "faint", "…还有 " + (files.length - 12) + " 个"));
+  }
+  head.addEventListener("click", () => {
+    body.hidden = !body.hidden;
+  });
+  card.append(head, body);
+  dom.empty.hidden = true;
+  dom.thread.append(card);
+  if (state.stickBottom) {
+    dom.thread.scrollTop = dom.thread.scrollHeight;
+  }
 }
 
 /** Sheet that replaces the right panel when it is collapsed. */
@@ -3042,6 +3148,21 @@ dom.sessionFilter.addEventListener("input", () => {
 dom.approvalChip.addEventListener("click", () => setApproval());
 if (dom.sandboxChip) {
   dom.sandboxChip.addEventListener("click", () => openSettings());
+}
+if (dom.seatPlan) {
+  dom.seatPlan.addEventListener("click", () => {
+    const next = !(state.snapshot && state.snapshot.plan_mode);
+    setConfig({ plan_mode: next }, next ? "计划模式" : "构建模式");
+  });
+}
+if (dom.seatMode) {
+  dom.seatMode.addEventListener("click", () => pickMode());
+}
+if (dom.seatModel) {
+  dom.seatModel.addEventListener("click", () => pickModel());
+}
+if (dom.seatCtx) {
+  dom.seatCtx.addEventListener("click", () => openPulseSheet());
 }
 if (dom.pulseStrip) {
   dom.pulseStrip.addEventListener("click", () => openPulseSheet());
