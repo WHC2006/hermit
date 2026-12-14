@@ -126,11 +126,13 @@ api = ThreadingHTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=api.serve_forever, daemon=True).start()
 ws = tempfile.mkdtemp(prefix="cst-ask-")
 log = open(ws + "/server.log", "w+")
+env = dict(os.environ)
+env.setdefault("CST_IDLE_RETRIES", "0")
 p = subprocess.Popen([BIN, "--web", "--web-port", "0", "--workspace", ws, "--new",
                       "--api-key", "sk-x", "--provider", "deepseek", "--model", "deepseek-flash",
                       "--api-base", "http://127.0.0.1:%d/v1" % api.server_address[1],
                       "--protocol", "native-eos", "--approval", "auto"],
-                     stdout=log, stderr=subprocess.STDOUT)
+                     stdout=log, stderr=subprocess.STDOUT, env=env)
 try:
     def port():
         log.seek(0)
