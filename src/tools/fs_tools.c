@@ -124,11 +124,13 @@ static int resolve_planned(const cst_tool_ctx_t *ctx, const char *path,
     char *sl = strrchr(probe, '/');
     if (!sl)
       return -1;
-    if (strlen(sl) + strlen(suffix) >= sizeof(suffix))
+    size_t sl_len = strlen(sl), sf_len = strlen(suffix);
+    if (sl_len + sf_len >= sizeof(suffix))
       return -1;
     char tail[OS_PATH_MAX];
-    snprintf(tail, sizeof(tail), "%s%s", sl, suffix);
-    snprintf(suffix, sizeof(suffix), "%s", tail);
+    memcpy(tail, sl, sl_len);
+    memcpy(tail + sl_len, suffix, sf_len + 1);
+    memcpy(suffix, tail, sl_len + sf_len + 1);
     if (sl == probe)
       return -1;
     *sl = 0;
