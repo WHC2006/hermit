@@ -169,17 +169,20 @@ echo "==> align + sign"
 mkdir -p "$OUT"
 APK="$OUT/hermit-$VERSION-$ABI.apk"
 
-# One key, every build. The release keystore is checked in next to the
-# manifest, so a fresh CI checkout, a rebuild on another machine and a local
-# build all sign with the same certificate and an installed APK can be
-# updated in place. HERMIT_KEYSTORE / _PASS / _ALIAS / _KEY_PASS override it
-# (CI points those at a private key through the ANDROID_KEYSTORE_B64 secret).
-# --debug signs with a throwaway key in the build tree instead, so a debug
-# APK never matches a release one.
-KS="${HERMIT_KEYSTORE:-$ROOT/app/android/hermit-release.jks}"
-KS_PASS="${HERMIT_KEYSTORE_PASS:-hermit-release}"
-KEY_ALIAS="${HERMIT_KEY_ALIAS:-hermit}"
-KEY_PASS="${HERMIT_KEY_PASS:-$KS_PASS}"
+# One key, every build, so a fresh CI checkout, a rebuild on another machine
+# and a local build all sign with the same certificate and an installed APK
+# can be updated in place. Priority:
+#   1. --debug                       throwaway key in the build tree, so a
+#                                    debug APK never matches a release one
+#   2. HERMIT_SIGNING_SEED / HERMIT_SIGNING_SEED_FILE
+#                                    RSA key + self-signed cert derived
+#                                    deterministically from the seed by
+#                                    scripts/android_signing_key.py (CI writes
+#                                    the SHA_512_KEY secret to
+#                                    HERMIT_SIGNING_SEED_FILE)
+#   3. HERMIT_KEYSTORE / _PASS / _ALIAS / _KEY_PASS
+#                                    an existing .jks (CI: ANDROID_KEYSTORE_B64)
+#   4. app/android/hermit-release.jks checked in next to the manifest
 if [[ "$DEBUG" == 1 ]]; then
   KS="$WORK/keystore-debug.jks"
   KS_PASS=android
@@ -188,13 +191,36 @@ if [[ "$DEBUG" == 1 ]]; then
   [[ -f "$KS" ]] || keytool -genkeypair -keystore "$KS" -storepass "$KS_PASS" \
     -keypass "$KEY_PASS" -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
     -validity 10000 -dname "CN=Hermit Debug" >/dev/null 2>&1
-elif [[ ! -f "$KS" ]]; then
-  echo "missing keystore $KS (set HERMIT_KEYSTORE or restore app/android/hermit-release.jks)" >&2
-  exit 1
+  "$APKSIGNER" sign --ks "$KS" --ks-pass "pass:$KS_PASS" \
+    --key-pass "pass:$KEY_PASS" --ks-key-alias "$KEY_ALIAS" \
+    --out "$APK" "$WORK/apk/aligned.apk"
+elif [[ -n "${HERMIT_SIGNING_SEED:-}" || -n "${HERMIT_SIGNING_SEED_FILE:-}" ]]; then
+  command -v python3 >/dev/null || { echo "python3 needed to derive the signing key" >&2; exit 1; }
+  SIGN_DIR="$WORK/signing"
+  rm -rf "$SIGN_DIR"
+  if [[ -n "${HERMIT_SIGNING_SEED_FILE:-}" ]]; then
+    python3 "$ROOT/scripts/android_signing_key.py" \
+      --seed-file "$HERMIT_SIGNING_SEED_FILE" --out-dir "$SIGN_DIR" >/dev/null
+  else
+    printf '%s' "$HERMIT_SIGNING_SEED" | python3 "$ROOT/scripts/android_signing_key.py" \
+      --seed-file - --out-dir "$SIGN_DIR" >/dev/null
+  fi
+  "$APKSIGNER" sign --key "$SIGN_DIR/hermit-signing.pk8" \
+    --cert "$SIGN_DIR/hermit-signing.x509.pem" \
+    --out "$APK" "$WORK/apk/aligned.apk"
+else
+  KS="${HERMIT_KEYSTORE:-$ROOT/app/android/hermit-release.jks}"
+  KS_PASS="${HERMIT_KEYSTORE_PASS:-hermit-release}"
+  KEY_ALIAS="${HERMIT_KEY_ALIAS:-hermit}"
+  KEY_PASS="${HERMIT_KEY_PASS:-$KS_PASS}"
+  [[ -f "$KS" ]] || {
+    echo "missing keystore $KS (set HERMIT_SIGNING_SEED_FILE, HERMIT_KEYSTORE or restore app/android/hermit-release.jks)" >&2
+    exit 1
+  }
+  "$APKSIGNER" sign --ks "$KS" --ks-pass "pass:$KS_PASS" \
+    --key-pass "pass:$KEY_PASS" --ks-key-alias "$KEY_ALIAS" \
+    --out "$APK" "$WORK/apk/aligned.apk"
 fi
-"$APKSIGNER" sign --ks "$KS" --ks-pass "pass:$KS_PASS" \
-  --key-pass "pass:$KEY_PASS" --ks-key-alias "$KEY_ALIAS" \
-  --out "$APK" "$WORK/apk/aligned.apk"
 
 echo
 echo "built $APK"

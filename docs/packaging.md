@@ -152,13 +152,19 @@ HTTP。
 * `aapt2` 不接受空的 `mipmap-*` 目录。
 * 静态 libcurl 的依赖要走 `CMAKE_SHARED_LINKER_FLAGS`：共享库不吃
   `CMAKE_EXE_LINKER_FLAGS`。
-* 签名用仓库里固定的自签 key `app/android/hermit-release.jks`（别名 `hermit`，
-  口令 `hermit-release`，证书 `CN=Hermit`），所以 CI 的新检出和本地构建签出来的
-  证书一致，已安装的 APK 可以原地覆盖升级。CI 若定义了 `ANDROID_KEYSTORE_B64`
-  （`.jks` 的 base64）与可选的 `ANDROID_KEYSTORE_PASS`，release 工作流会用它覆盖
-  仓库里的 key；`--debug` 则用构建树里一次性的 `CN=Hermit Debug` 调试 key。
-  仓库里的是公开的测试 key：能改 GitHub release 的人本来就能发布 APK，它挡不住
-  那个，只保证各次构建同签；要防伪造就换成自己的 key + 上面两个 secret。
+* 签名密钥由 secret `SHA_512_KEY` 确定性派生：release 工作流把它写到
+  `$RUNNER_TEMP/sha512.key`，经 `HERMIT_SIGNING_SEED_FILE` 交给
+  `scripts/android_signing_key.py`，得到固定的 RSA-2048 私钥（PKCS#8 DER）与
+  自签证书（`CN=Hermit`，有效期 2026-01-01 至 2049-12-31），再用
+  `apksigner sign --key/--cert` 签 APK。同一 secret 在每台机器、每次 CI 上都得到
+  同一张证书，本地也可以复现：
+  `python3 scripts/android_signing_key.py --seed-file <file> --out-dir DIR`。
+  优先级：`--debug`（构建树里一次性的 `CN=Hermit Debug` key）→
+  `HERMIT_SIGNING_SEED` / `HERMIT_SIGNING_SEED_FILE` →
+  `HERMIT_KEYSTORE`（CI 的 `ANDROID_KEYSTORE_B64`，`.jks` 的 base64，可选
+  `ANDROID_KEYSTORE_PASS`）→ 仓库里公开的测试 key
+  `app/android/hermit-release.jks`（别名 `hermit`，口令 `hermit-release`）。
+  有 `SHA_512_KEY` 时它就是发布签名身份，因此 protected 环境里别让 secret 泄露。
 * 1.4.1 及更早的 APK 是每次构建现生成 key 签的（证书各不相同），与这把固定
   key 不匹配，所以换到 1.4.2 起第一次安装要先卸载旧版：`adb uninstall xyz.whcself.hermit`。
 

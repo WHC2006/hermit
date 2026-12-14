@@ -312,14 +312,23 @@ jobs:
 
       - name: Signing key
         env:
+          SEED: ${{ secrets.SHA_512_KEY }}
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
         run: |
-          # Default: app/android/hermit-release.jks, the public test key, so
-          # every release is signed with the same certificate. A private key
-          # overrides it when the repository defines ANDROID_KEYSTORE_B64
-          # (base64 of the .jks) and optionally ANDROID_KEYSTORE_PASS.
-          if [ -n "$KEYSTORE_B64" ]; then
+          # The APK signing key is derived from SHA_512_KEY: the secret is
+          # written to a runner-temp file, build_apk.sh hands it to
+          # scripts/android_signing_key.py, and the same secret always yields
+          # the same RSA key + certificate. If SHA_512_KEY is not defined,
+          # ANDROID_KEYSTORE_B64 (base64 of a .jks, plus optional
+          # ANDROID_KEYSTORE_PASS) overrides the checked-in
+          # app/android/hermit-release.jks instead.
+          if [ -n "$SEED" ]; then
+            printf '%s' "$SEED" > "$RUNNER_TEMP/sha512.key"
+            chmod 600 "$RUNNER_TEMP/sha512.key"
+            echo "HERMIT_SIGNING_SEED_FILE=$RUNNER_TEMP/sha512.key" >> "$GITHUB_ENV"
+            echo "signing with SHA_512_KEY"
+          elif [ -n "$KEYSTORE_B64" ]; then
             printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/hermit-release.jks"
             echo "HERMIT_KEYSTORE=$RUNNER_TEMP/hermit-release.jks" >> "$GITHUB_ENV"
             echo "HERMIT_KEYSTORE_PASS=$KEYSTORE_PASS" >> "$GITHUB_ENV"
