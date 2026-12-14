@@ -366,12 +366,13 @@ static void draw_home(tui_t *t) {
   int ty = brand_y + 1;
   if (ty < box_top) {
     const char *tag =
-        g_ascii ? "code . plan . parliament" : "code · plan · parliament";
-    int tw = (int)strlen(tag);
+        g_ascii ? "workshop instrument — code . plan . seats"
+                : "工坊仪表 — code · plan · seats";
+    int tw = vis_cols(tag);
     int x = (w - tw) / 2;
     if (x < 0)
       x = 0;
-    draw_ansi_at(t->logw, ty, x, tw, tag, CP_MUTED, 0, 0);
+    draw_ansi_at(t->logw, ty, x, tw > w ? w : tw, tag, CP_MUTED, 0, 0);
   }
   /* Compact parliament chip — never dump full status_text on the home. */
   if (cst_parliament_is_active() && ty + 1 < box_top) {
@@ -458,6 +459,25 @@ static int collect_modified(const tui_t *t, mod_file_t *out, int max) {
   return n;
 }
 
+/* Basename of workspace for chrome (folder leaf, not full path). */
+static void ws_leaf(const char *ws, char *out, size_t sz) {
+  if (!ws || !ws[0] || !sz) {
+    if (sz)
+      out[0] = 0;
+    return;
+  }
+  const char *slash = strrchr(ws, '/');
+  const char *leaf = slash && slash[1] ? slash + 1 : ws;
+  if (!leaf[0] && slash > ws) {
+    /* trailing slash: step back one segment */
+    const char *p = slash;
+    while (p > ws && p[-1] != '/')
+      p--;
+    leaf = p;
+  }
+  snprintf(out, sz, "%.40s", leaf[0] ? leaf : ws);
+}
+
 static void draw_side(tui_t *t) {
   if (!t->side)
     return;
@@ -468,93 +488,66 @@ static void draw_side(tui_t *t) {
   int h, w;
   getmaxyx(s, h, w);
   /* No rail: the panel and the sidebar are two adjacent colour blocks. */
-  int x = 1, mw = w - 2, y = 1;
+  int x = 1, mw = w - 2, y = 0;
   if (mw < 8)
     mw = w > 2 ? w - 2 : 1;
   char line[512];
-  int bottom = h - 3; /* where + version */
+  int bottom = h - 3; /* workspace + version */
+  const cst_agent_config_t *cfg = cst_agent_config(t->agent);
 
-  /* Seat deck labels: readable short words (not fleet/ctx jargon). */
-  draw_ansi_at(s, y++, x, mw, g_ascii ? "seat" : "座位", CP_SIDE_MUTED, 0, 0);
+  /* Brand strip — teal mark, crab accent on "MIT". */
   {
-    char sid[64] = {0};
-    int sess = cst_parliament_session_ok(sid, sizeof(sid));
-    int chair = sess && cst_parliament_is_chair();
-    const char *role = !sess ? "logged-out" : chair ? "chair" : "member";
-    int pair = !sess ? CP_SIDE_MUTED
-                     : chair ? CP_SIDE_SUCCESS : CP_SIDE_PRIMARY;
     int dx = x;
-    dx += draw_ansi_at(s, y, dx, 2, seat_pulse_dot(t), pair, 0, 0);
-    dx += draw_ansi_at(s, y, dx, 1, " ", pair, 0, 0);
-    draw_ansi_at(s, y, dx, mw - (dx - x), role, pair, 1, 0);
+    dx += draw_ansi_at(s, y, dx, 3, "HER", CP_SIDE_PRIMARY, 1, 0);
+    dx += draw_ansi_at(s, y, dx, 3, "MIT", CP_SIDE_BRIGHT, 1, 0);
+    if (dx + 2 < x + mw)
+      draw_ansi_at(s, y, dx + 1, x + mw - (dx + 1),
+                   g_ascii ? "workshop" : "工坊", CP_SIDE_MUTED, 0, 0);
     y++;
-    int ix = x + 2; /* align under role text, past the pulse */
-    int imw = mw - 2;
-    if (imw < 6) {
-      ix = x;
-      imw = mw;
-    }
-    if (!sid[0])
-      cst_parliament_default_instance(sid, sizeof(sid));
-    if (sid[0] && y < bottom) {
-      size_t fit = utf8_fit_cols(sid, strlen(sid), imw);
-      snprintf(line, sizeof(line), "%.*s", (int)fit, sid);
-      draw_ansi_at(s, y++, ix, imw, line, CP_SIDE_MUTED, 0, 0);
-    }
-    char fp[9];
-    if (realm_fp_short(fp) == 0 && y < bottom) {
-      snprintf(line, sizeof(line), "realm %.8s", fp);
-      draw_ansi_at(s, y++, ix, imw, line, CP_SIDE_MUTED, 0, 0);
+  }
+
+  /* Workspace leaf — clearer than burying the path only at the footer. */
+  if (y < bottom && cfg) {
+    char leaf[48];
+    ws_leaf(cfg->workspace_root, leaf, sizeof(leaf));
+    snprintf(line, sizeof(line), "%s %s", g_ascii ? "ws" : "区",
+             leaf[0] ? leaf : ".");
+    draw_ansi_at(s, y++, x, mw, line, CP_SIDE_BRIGHT, 0, 0);
+  }
+
+  /* Run gauges — denser seats aligned with Web composer (Plan · mode ·
+   * approval · sandbox). One or two rows, no jargon headers. */
+  if (y + 1 < bottom && cfg) {
+    int a = approval_mode(t);
+    const char *appr =
+        a == CST_APPROVAL_YOLO ? "YOLO" : a == CST_APPROVAL_AUTO ? "auto" : "ask";
+    const char *plan = cfg->plan_mode ? "Plan" : "Build";
+    const char *mode = cst_mode_name(cfg->mode);
+    int dx = x;
+    dx += draw_ansi_at(s, y, dx, mw - (dx - x), plan,
+                       cfg->plan_mode ? CP_SIDE_PRIMARY : CP_SIDE_SUCCESS, 1,
+                       0);
+    dx += draw_ansi_at(s, y, dx, 3, g_ascii ? " " : " · ", CP_SIDE_MUTED, 0, 0);
+    dx += draw_ansi_at(s, y, dx, mw - (dx - x), mode, CP_SIDE, 0, 0);
+    y++;
+    if (y < bottom) {
+      dx = x;
+      dx += draw_ansi_at(s, y, dx, mw - (dx - x), appr,
+                         a == CST_APPROVAL_YOLO ? CP_SIDE_PRIMARY : CP_SIDE, 0,
+                         0);
+      dx +=
+          draw_ansi_at(s, y, dx, 3, g_ascii ? " " : " · ", CP_SIDE_MUTED, 0, 0);
+      draw_ansi_at(s, y, dx, mw - (dx - x),
+                   t->sandbox_name ? t->sandbox_name : "rules", CP_SIDE_MUTED,
+                   0, 0);
+      y++;
     }
   }
   y++;
 
-  /* Peers / daemon / revision */
+  /* Context meter — compact single block. */
   if (y + 1 < bottom) {
-    draw_ansi_at(s, y++, x, mw, g_ascii ? "peers" : "同伴", CP_SIDE_MUTED, 0, 0);
-    int pid = 0, port = 0;
-    char diid[64] = {0};
-    int svc = cst_parliament_daemon_info(&pid, diid, sizeof(diid), &port) == 0;
-    cst_parliament_meta_t meta;
-    memset(&meta, 0, sizeof(meta));
-    int have_meta = cst_parliament_load(&meta) == 0;
-    cst_peer_info_t peers[16];
-    int np = cst_discover_local_list(NULL, peers, 16);
-    if (!svc) {
-      draw_ansi_at(s, y++, x, mw, "offline", CP_SIDE_MUTED, 0, 0);
-    } else {
-      snprintf(line, sizeof(line), "port %d · %d peer%s", port, np,
-               np == 1 ? "" : "s");
-      draw_ansi_at(s, y++, x, mw, line, CP_SIDE, 0, 0);
-      if (have_meta && y < bottom) {
-        int dx = x;
-        snprintf(line, sizeof(line), "rev=%lu", meta.revision);
-        dx += draw_ansi_at(s, y, x, mw, line, CP_SIDE_BRIGHT, 0, 0);
-        if (t->motion_on && np > 0 && dx + 8 < x + mw)
-          draw_ansi_at(s, y, dx + 1, x + mw - (dx + 1), motion_fleet_frame(t),
-                       CP_SIDE_PRIMARY, 0, 0);
-        y++;
-      }
-      if (np == 0 && y < bottom)
-        draw_ansi_at(s, y++, x, mw, "no peers", CP_SIDE_MUTED, 0, 0);
-      else {
-        for (int i = 0; i < np && y < bottom && i < 4; i++) {
-          int is_chair =
-              have_meta && meta.chair_instance[0] &&
-              !strcmp(peers[i].instance_id, meta.chair_instance);
-          snprintf(line, sizeof(line), "%s%.28s", is_chair ? "+ " : "  ",
-                   peers[i].instance_id);
-          draw_ansi_at(s, y++, x, mw, line,
-                       is_chair ? CP_SIDE_SUCCESS : CP_SIDE_MUTED, 0, 0);
-        }
-      }
-    }
-    y++;
-  }
-
-  /* Context meter */
-  if (y + 2 < bottom) {
-    draw_ansi_at(s, y++, x, mw, g_ascii ? "context" : "上下文", CP_SIDE_MUTED, 0,
+    draw_ansi_at(s, y++, x, mw, g_ascii ? "ctx" : "上下文", CP_SIDE_MUTED, 0,
                  0);
     long used;
     int pct = ctx_percent(t, &used);
@@ -562,27 +555,60 @@ static void draw_side(tui_t *t) {
     fmt_tokens(used, tok, sizeof(tok));
     int pulse = t->motion_on && pct >= 80 && (t->spin % 2) == 0;
     draw_ctx_bar(bar, sizeof(bar), pct, pulse);
-    snprintf(line, sizeof(line), "%s %d%% %s%s", bar, pct, g_ascii ? "" : "· ",
-             tok);
-    draw_ansi_at(s, y++, x, mw, line, pct >= 80 ? CP_SIDE_PRIMARY : CP_SIDE,
-                 0, 0);
+    snprintf(line, sizeof(line), "%s %d%% %s", bar, pct, tok);
+    draw_ansi_at(s, y++, x, mw, line, pct >= 80 ? CP_SIDE_PRIMARY : CP_SIDE, 0,
+                 0);
     y++;
   }
 
-  /* Todo + modified files, or a designed idle line (no empty void). */
-  if (y + 2 < bottom) {
-    if (t->jobs_done > 0) {
-      snprintf(line, sizeof(line), "%s  %d done", g_ascii ? "changes" : "改动",
-               t->jobs_done);
+  /* Sessions — short list for this workspace (DSH-tree light; no multi-ws). */
+  if (y + 2 < bottom && cfg) {
+    draw_ansi_at(s, y++, x, mw, g_ascii ? "sessions" : "会话", CP_SIDE_MUTED, 0,
+                 0);
+    char ids[8][128];
+    int ns = cst_agent_store_list(cfg->workspace_root, ids, 8);
+    char cur[128] = {0};
+    cst_agent_session_id(t->agent, cur, sizeof(cur));
+    int shown = 0;
+    for (int i = 0; i < ns && y < bottom && shown < 5; i++) {
+      cst_session_info_t in;
+      char short_title[48];
+      const char *label = g_ascii ? "New session" : "新会话";
+      if (cst_agent_store_info(cfg->workspace_root, ids[i], &in) == 0) {
+        const char *src = in.title[0] ? in.title : in.first_user;
+        if (src[0]) {
+          size_t fit = utf8_fit_cols(src, strlen(src), mw - 2);
+          snprintf(short_title, sizeof(short_title), "%.*s", (int)fit, src);
+          label = short_title;
+        }
+      }
+      int on = cur[0] && !strcmp(ids[i], cur);
+      snprintf(line, sizeof(line), "%s%s", on ? (g_ascii ? ">" : "›") : " ",
+               label);
+      draw_ansi_at(s, y++, x, mw, line, on ? CP_SIDE_BRIGHT : CP_SIDE_MUTED,
+                   on, 0);
+      shown++;
+    }
+    if (shown == 0 && y < bottom)
+      draw_ansi_at(s, y++, x, mw, g_ascii ? "(none — /new)" : "(空 — /new)",
+                   CP_SIDE_MUTED, 0, 0);
+    else if (ns > shown && y < bottom) {
+      snprintf(line, sizeof(line), g_ascii ? "  +%d  /session" : "  +%d  /session",
+               ns - shown);
       draw_ansi_at(s, y++, x, mw, line, CP_SIDE_MUTED, 0, 0);
-    } else
-      draw_ansi_at(s, y++, x, mw, g_ascii ? "changes" : "改动", CP_SIDE_MUTED, 0,
-                   0);
+    }
+    y++;
+  }
+
+  /* Changes — todo + modified files. */
+  if (y + 2 < bottom) {
+    draw_ansi_at(s, y++, x, mw, g_ascii ? "changes" : "改动", CP_SIDE_MUTED, 0,
+                 0);
     int total = 0;
     int todo_n = 0;
     if (t->show_todo && t->todo && todo_open_items(t->todo, &total) >= 0 &&
         total > 0) {
-      for (const char *p = t->todo; *p && y < bottom - 1 && todo_n < 4;) {
+      for (const char *p = t->todo; *p && y < bottom - 1 && todo_n < 3;) {
         const char *nl = strchr(p, '\n');
         size_t len = nl ? (size_t)(nl - p) : strlen(p);
         if (len >= 3) {
@@ -605,8 +631,8 @@ static void draw_side(tui_t *t) {
     }
     mod_file_t mods[16];
     int nm = collect_modified(t, mods, 16);
-    if (nm > 5)
-      nm = 5;
+    if (nm > 4)
+      nm = 4;
     for (int i = 0; i < nm && y < bottom; i++) {
       char pl[16], mi[16];
       snprintf(pl, sizeof(pl), "+%d", mods[i].add);
@@ -623,27 +649,48 @@ static void draw_side(tui_t *t) {
     y++;
   }
 
-  /* SYNC — parliament pending/quiet, or solo (local workers) */
+  /* Seat / peers — compact; only expand when parliament is live. */
   if (y + 1 < bottom) {
-    if (t->jobs_done > 0 && !cst_parliament_is_active()) {
-      snprintf(line, sizeof(line), "sync  %d done", t->jobs_done);
-      draw_ansi_at(s, y++, x, mw, line, CP_SIDE_MUTED, 0, 0);
-    } else
-      draw_ansi_at(s, y++, x, mw, "sync", CP_SIDE_MUTED, 0, 0);
-    if (!cst_parliament_is_active())
-      draw_ansi_at(s, y++, x, mw, "solo", CP_SIDE_MUTED, 0, 0);
-    else if (cst_parliament_sync_pending())
-      draw_ansi_at(s, y++, x, mw, "pending", CP_SIDE_PRIMARY, 0, 0);
-    else
-      draw_ansi_at(s, y++, x, mw, "quiet", CP_SIDE_MUTED, 0, 0);
+    char sid[64] = {0};
+    int sess = cst_parliament_session_ok(sid, sizeof(sid));
+    int chair = sess && cst_parliament_is_chair();
+    const char *role = !sess ? "solo" : chair ? "chair" : "member";
+    int pair = !sess ? CP_SIDE_MUTED
+                     : chair ? CP_SIDE_SUCCESS : CP_SIDE_PRIMARY;
+    int dx = x;
+    dx += draw_ansi_at(s, y, dx, mw, g_ascii ? "seat " : "座位 ", CP_SIDE_MUTED,
+                       0, 0);
+    dx += draw_ansi_at(s, y, dx, 2, seat_pulse_dot(t), pair, 0, 0);
+    dx += draw_ansi_at(s, y, dx, 1, " ", pair, 0, 0);
+    draw_ansi_at(s, y, dx, mw - (dx - x), role, pair, 1, 0);
+    y++;
+    if (cst_parliament_is_active() && y + 1 < bottom) {
+      int pid = 0, port = 0;
+      char diid[64] = {0};
+      int svc = cst_parliament_daemon_info(&pid, diid, sizeof(diid), &port) == 0;
+      cst_peer_info_t peers[8];
+      int np = cst_discover_local_list(NULL, peers, 8);
+      if (!svc)
+        draw_ansi_at(s, y++, x, mw, "offline", CP_SIDE_MUTED, 0, 0);
+      else {
+        if (g_ascii)
+          snprintf(line, sizeof(line), ":%d  %d peer%s", port, np,
+                   np == 1 ? "" : "s");
+        else
+          snprintf(line, sizeof(line), ":%d  %d 同伴", port, np);
+        draw_ansi_at(s, y++, x, mw, line, CP_SIDE, 0, 0);
+        if (t->motion_on && np > 0 && y < bottom)
+          draw_ansi_at(s, y++, x, mw, motion_fleet_frame(t), CP_SIDE_PRIMARY, 0,
+                       0);
+      }
+    }
     y++;
   }
 
-  /* KEYS — always one designed hint row */
+  /* Hint row */
   if (y + 1 < bottom) {
-    draw_ansi_at(s, y++, x, mw, "keys", CP_SIDE_MUTED, 0, 0);
     draw_ansi_at(s, y++, x, mw,
-                 g_ascii ? "tab mode . ^p cmd" : "tab mode · ^p cmd",
+                 g_ascii ? "tab plan  ^p  /settings" : "tab 计划  ^p  /settings",
                  CP_SIDE_MUTED, 0, 0);
   }
 
@@ -706,18 +753,48 @@ static void draw_selection(tui_t *t, const dlines_t *dl, int h, int w) {
   }
 }
 
+/* Content fingerprint for one display line (D5 incremental paint). */
+static unsigned long dline_fp(const dline_t *L) {
+  unsigned long h = 2166136261u;
+  if (!L)
+    return 0;
+  const unsigned char *p = (const unsigned char *)(L->text ? L->text : "");
+  for (; *p; p++)
+    h = (h ^ *p) * 16777619u;
+  h ^= (unsigned long)L->pair * 131u;
+  h ^= (unsigned long)L->bold << 1;
+  h ^= (unsigned long)L->dim << 2;
+  h ^= (unsigned long)L->indent << 3;
+  h ^= (unsigned long)L->fill << 8;
+  h ^= (unsigned long)L->bar << 16;
+  return h ? h : 1u;
+}
+
 static void draw_log(tui_t *t) {
   if (!t->logw)
     return;
-  werase(t->logw);
   if (HAS_COLOR())
     wbkgd(t->logw, COLOR_PAIR(CP_PANEL));
   int h, w;
   getmaxyx(t->logw, h, w);
   if (h < 1 || w < 1)
     return;
+
+  /* Selection / completion overlay the window; resize invalidates fingerprints. */
+  int force = t->paint_force || t->home || h != t->paint_h || w != t->paint_w ||
+              t->sel_state == SEL_DRAG || t->sel_state == SEL_SHOWN ||
+              t->comp_n > 0 || t->comp_drawn > 0;
+  if (force) {
+    werase(t->logw);
+    t->paint_force = 0;
+  }
+
   if (t->home) {
     draw_home(t);
+    t->paint_h = h;
+    t->paint_w = w;
+    if (t->paint_fp && t->paint_fp_cap > 0)
+      memset(t->paint_fp, 0, (size_t)t->paint_fp_cap * sizeof(unsigned long));
     wnoutrefresh(t->logw);
     if (t->input) {
       touchwin(t->input);
@@ -726,9 +803,9 @@ static void draw_log(tui_t *t) {
     return;
   }
 
-  dlines_t dl = {0};
-  build_display(t, &dl, w);
-  int total = dl.n > 0 ? dl.n : 1;
+  build_display(t, &t->disp_dl, w);
+  dlines_t *dl = &t->disp_dl;
+  int total = dl->n > 0 ? dl->n : 1;
   int max_scroll = total - h;
   if (max_scroll < 0)
     max_scroll = 0;
@@ -748,35 +825,65 @@ static void draw_log(tui_t *t) {
       t->row_blk_cap = h;
     }
   }
+  if (t->paint_fp_cap < h) {
+    unsigned long *nf =
+        realloc(t->paint_fp, (size_t)h * sizeof(unsigned long));
+    if (nf) {
+      for (int i = t->paint_fp_cap; i < h; i++)
+        nf[i] = 0;
+      t->paint_fp = nf;
+      t->paint_fp_cap = h;
+    }
+  }
+
+  int more_on = t->log_scroll > 0 && h > 2;
+  char more[64];
+  int more_w = 0;
+  if (more_on) {
+    snprintf(more, sizeof(more), g_ascii ? " v%d" : " ↓%d", t->log_scroll);
+    more_w = utf8_cols(more, strlen(more));
+  }
+
   for (int row = 0; row < h; row++) {
     int li = start + row;
     if (row < t->row_blk_cap)
-      t->row_blk[row] = li >= 0 && li < dl.n ? dl.lines[li].blk : -1;
-    if (li < 0 || li >= dl.n)
-      continue;
-    dline_t *L = &dl.lines[li];
-    if (L->fill && HAS_COLOR()) {
-      wattrset(t->logw, COLOR_PAIR(L->fill));
-      mvwhline(t->logw, row, 0, ' ', w);
-      wattrset(t->logw, A_NORMAL);
+      t->row_blk[row] = li >= 0 && li < dl->n ? dl->lines[li].blk : -1;
+    unsigned long fp = 0;
+    dline_t *L = NULL;
+    if (li >= 0 && li < dl->n) {
+      L = &dl->lines[li];
+      fp = dline_fp(L);
     }
-    draw_ansi_at(t->logw, row, L->indent, w - L->indent, L->text, L->pair,
-                 L->bold, L->dim);
-    if (L->bar)
-      put_wc(t->logw, row, 0, L'┃', HAS_COLOR() ? (int)COLOR_PAIR(L->bar) : 0);
-  }
-  draw_selection(t, &dl, h, w);
-  if (t->log_scroll > 0 && h > 2) {
-    char more[64];
-    snprintf(more, sizeof(more), g_ascii ? " v%d" : " ↓%d", t->log_scroll);
-    wmove(t->logw, h - 1, 0);
+    if (more_on && row == h - 1)
+      fp ^= (unsigned long)t->log_scroll * 0x9e3779b9u + 0x100u;
+    if (!force && t->paint_fp && row < t->paint_fp_cap &&
+        t->paint_fp[row] == fp)
+      continue;
+    wmove(t->logw, row, 0);
     wclrtoeol(t->logw);
-    int mw = utf8_cols(more, strlen(more));
-    draw_ansi_at(t->logw, h - 1, w - mw - 1 > 0 ? w - mw - 1 : 0, mw, more,
-                 CP_MUTED, 0, 0);
+    if (L) {
+      if (L->fill && HAS_COLOR()) {
+        wattrset(t->logw, COLOR_PAIR(L->fill));
+        mvwhline(t->logw, row, 0, ' ', w);
+        wattrset(t->logw, A_NORMAL);
+      }
+      draw_ansi_at(t->logw, row, L->indent, w - L->indent, L->text, L->pair,
+                   L->bold, L->dim);
+      if (L->bar)
+        put_wc(t->logw, row, 0, L'┃',
+               HAS_COLOR() ? (int)COLOR_PAIR(L->bar) : 0);
+    }
+    if (t->paint_fp && row < t->paint_fp_cap)
+      t->paint_fp[row] = fp;
   }
-  dlines_free(&dl);
+  draw_selection(t, dl, h, w);
+  if (more_on) {
+    int mx = w - more_w - 1 > 0 ? w - more_w - 1 : 0;
+    draw_ansi_at(t->logw, h - 1, mx, more_w, more, CP_MUTED, 0, 0);
+  }
   draw_completion(t, h - 1, 0, w < 90 ? w : 90, h - 1, 1);
+  t->paint_h = h;
+  t->paint_w = w;
   wnoutrefresh(t->logw);
 }
 
@@ -816,20 +923,33 @@ static void draw_topbar(tui_t *t) {
     if (hexish)
       title = "New session";
   }
-  /* HERMIT mark + title on the left; model on the right. Role lives only in
-   * the Seat Deck. */
+  /* HERMIT · workspace · title | Plan · mode · model */
   int x = 1;
   x += draw_ansi_at(w, 0, x, 6, "HERMIT", CP_TOPBAR_ACCENT, 1, 0);
   x += draw_ansi_at(w, 0, x, 1, " ", CP_TOPBAR_MUTED, 0, 0);
 
+  char leaf[48] = "";
+  if (cfg)
+    ws_leaf(cfg->workspace_root, leaf, sizeof(leaf));
   char mid[160] = "";
-  int model_room = 0;
+  int right_room = 0;
   if (cfg) {
-    snprintf(mid, sizeof(mid), "%.40s%s%.20s", cfg->model,
-             cfg->provider[0] ? " · " : "", cfg->provider);
-    model_room = utf8_cols(mid, strlen(mid)) + 2;
+    const char *plan = cfg->plan_mode ? "Plan" : "Build";
+    const char *mode = cst_mode_name(cfg->mode);
+    snprintf(mid, sizeof(mid), "%s · %s · %.28s", plan, mode, cfg->model);
+    right_room = utf8_cols(mid, strlen(mid)) + 2;
   }
-  int title_max = bw - x - 1 - model_room;
+  if (leaf[0]) {
+    int lmax = bw - x - 1 - right_room - 12;
+    if (lmax < 6)
+      lmax = 6;
+    size_t lfit = utf8_fit_cols(leaf, strlen(leaf), lmax);
+    snprintf(left, sizeof(left), "%.*s", (int)lfit, leaf);
+    x += draw_ansi_at(w, 0, x, bw - x, left, CP_TOPBAR_MUTED, 0, 0);
+    x += draw_ansi_at(w, 0, x, 3, g_ascii ? " / " : " · ", CP_TOPBAR_MUTED, 0,
+                      0);
+  }
+  int title_max = bw - x - 1 - right_room;
   if (title_max < 8)
     title_max = 8;
   size_t tfit = utf8_fit_cols(title, strlen(title), title_max);
@@ -1222,6 +1342,9 @@ static void layout(tui_t *t) {
     t->cols = 20;
   theme_paint_root();
   free_windows(t);
+  /* Windows were recreated — fingerprints no longer match the pad. */
+  t->paint_force = 1;
+  t->paint_h = t->paint_w = 0;
   t->home = is_home(t);
   t->side_w = 0;
   t->todo_rows = 0;
@@ -3303,8 +3426,10 @@ static void tui_free(tui_t *t) {
   live_end_cleanup(t);
   free_windows(t);
   free(t->row_blk);
+  free(t->paint_fp);
   blocks_free(&t->hist);
   dlines_free(&t->live_dl);
+  dlines_free(&t->disp_dl);
   pthread_mutex_destroy(&t->mu);
 }
 

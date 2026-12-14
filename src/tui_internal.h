@@ -232,6 +232,12 @@ typedef struct {
   int log_x, log_y;           /* logw origin, screen coords */
   int *row_blk;               /* logw row → hist block (-1 none) */
   int row_blk_cap;
+  /* D5: skip full-window werase when only a few transcript rows changed. */
+  unsigned long *paint_fp;    /* fingerprint of last painted logw row */
+  int paint_fp_cap;
+  int paint_h, paint_w;       /* logw size when paint_fp was last valid */
+  int paint_force;            /* next draw_log must werase + repaint all */
+  dlines_t disp_dl;           /* resident flatten; capacity reused across frames */
   int cmd_x0, cmd_x1;         /* "ctrl+p commands" in the status row */
   int mouse_on;
   int log_start;              /* display line shown in logw row 0 */

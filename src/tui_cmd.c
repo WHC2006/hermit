@@ -178,7 +178,7 @@ static int session_labels(tui_t *t, char ids[][128], char labels[][128],
       struct tm tm;
       os_localtime(&tt, &tm);
       strftime(when, sizeof(when), "%m-%d %H:%M", &tm);
-      snprintf(labels[i], 128, "%s  %3d msgs  %.60s", when, in.messages,
+      snprintf(labels[i], 128, "%s  %3d  %.64s", when, in.messages,
                in.title[0] ? in.title : in.first_user);
     } else {
       snprintf(labels[i], 128, "%s", ids[i]);
@@ -909,6 +909,61 @@ static void cmd_realm(tui_t *t, char *arg, int *quit) {
     return;
   }
   push_system_line(t, "Usage: /realm [status|login|join|stop]");
+}
+
+/* Unified run-settings entry — cheap hub over existing slash commands so
+ * users need not memorize /model /mode /approval /sandbox … separately. */
+static void cmd_settings(tui_t *t, char *arg, int *quit) {
+  (void)arg;
+  enum {
+    S_MODEL = 0,
+    S_PROVIDER,
+    S_KEY,
+    S_MODE,
+    S_EFFORT,
+    S_APPROVAL,
+    S_SANDBOX,
+    S_PROTOCOL,
+    S_TOOLS,
+    S_THINKING,
+    S_MAX_STEPS,
+    S_STATUS,
+    S_N
+  };
+  static const char *const names[S_N] = {
+      "model",     "provider", "key",      "mode",     "effort",
+      "approval",  "sandbox",  "protocol", "tools",    "thinking",
+      "max-steps", "status"};
+  static const char *const labels[S_N] = {
+      "Model — pick or set the model",
+      "Provider — switch API provider",
+      "API key — enter or replace",
+      "Mode — coding / general / math",
+      "Effort — reasoning budget",
+      "Approval — ask / auto / yolo",
+      "Sandbox — shell sandbox status",
+      "Protocol — tool-call protocol",
+      "Tools — enable or disable tools",
+      "Thinking — expand Thought blocks",
+      "Max steps — tool steps per turn",
+      "Status — full session dump"};
+  char items[S_N][128];
+  for (int i = 0; i < S_N; i++) {
+    const char *desc = labels[i];
+    const char *dash = strstr(labels[i], "—");
+    if (dash) {
+      desc = dash + 3; /* UTF-8 em dash is 3 bytes */
+      while (*desc == ' ')
+        desc++;
+    }
+    snprintf(items[i], 128, "%-10s  %s", names[i], desc);
+  }
+  int pick = picker_run(t, "Settings", items, S_N, 0);
+  if (pick < 0)
+    return;
+  char line[64];
+  snprintf(line, sizeof(line), "/%s", names[pick]);
+  handle_slash(t, line, quit);
 }
 
 static void cmd_status(tui_t *t, char *arg, int *quit) {
@@ -2081,8 +2136,8 @@ static const slash_cmd_t SLASH[] = {
      cmd_protocol},
     {"tools", "", "[on|off NAME|minimal]", "list or toggle tools", 0,
      cmd_tools},
-    {"mode", "", "[coding|general]", "coding or general (non-code) framing", 1,
-     cmd_mode},
+    {"mode", "", "[coding|general|math]",
+     "coding, general, or math framing", 1, cmd_mode},
     {"permissions", "perms", "[reset]", "show saved always-allow rules", 1,
      cmd_permissions},
     {"sandbox", "", "[reset-labels]", "shell sandbox and labeled folders", 1,
@@ -2096,6 +2151,9 @@ static const slash_cmd_t SLASH[] = {
      cmd_mouse},
     {"max-steps", "", "[N]", "tool steps allowed per turn", 1, cmd_max_steps},
     {"status", "", "", "session, model, context and settings", 1, cmd_status},
+    {"settings", "prefs config", "",
+     "unified run settings (model, mode, approval, sandbox…)", 0,
+     cmd_settings},
     {"realm", "parliament login", "[status|login|join|stop]",
      "Realm / parliament status, claim chair, join as seat, or stop service", 1,
      cmd_realm},
