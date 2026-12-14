@@ -87,6 +87,10 @@ x = 2 (exact, cubic: the remaining quadratic, b^2-4ac = -12 < 0, contributes no 
 `math` 模式更进一步：推导写进工作区根目录的 `derivation.md`，**故意不放在会话里**，
 因为会话会被压缩，文件不会（`agent_loop.c:240-254`）。
 
+编码侧的对等约定是 **`.hermit/debug-notes.md`**：长调试把复现命令、假设、最小实验与
+结果追加进该文件（builtin skill `debug-loop` 会提示）。会话压缩后仍能从工作区接上，
+而不依赖 transcript 摘要是否还记得那条失败命令。
+
 ### 1.6 子 agent 在 Git worktree 里编辑，主进程回滚
 
 `worker_start(kind=edit)` 在独立 Git worktree 里干活，返回 `job_id`；
@@ -136,6 +140,36 @@ message [source code]`，LSP 的 0 基行列在输出时改成 1 基。
 服务器慢或沉默都不会拖住已经成功的编辑——自动标注只多一行说明，不改工具结果。
 `HERMIT_LSP=0` 整个关掉自动标注，`HERMIT_LSP_CMD` 强制指定命令行（测试用假服务器
 就是靠它跑在没装 clangd 的机器上）。
+
+### 1.11 System prompt 分段与 prefix-cache 契约
+
+`cst_agent_build_prompt`（`src/prompt_build.c`）按固定逻辑段拼装 system 提示，**没有**
+Cordis 式可覆盖 section 引擎。段标签只服务 PE A/B 与代码导航：
+
+| 段 | 内容 | 缓存角色 |
+|---|---|---|
+| S1–S11 | intro / 协议 / workflow / refactor / tool-use / safety / 任务控制等 | **稳定前缀**：同 mode、同 tool set、同 protocol 时跨 turn 字节应一致 |
+| S12–S14 | skills 索引、subagent 角色、`AGENTS.md` | **半稳定**：工作区级，会话内很少变 |
+| S15–S16 | Environment、PLAN MODE 块 | **可变尾**：日期/分支/审批/计划开关可以变 |
+
+约束（PE 改文案时遵守）：
+
+1. **不要**在稳定前缀中段插入会随 turn 变化的事实（日期、分支、用户最新指令）。
+2. 纠偏与「下一步怎么想」走 **request-only** nudge / deferred CoT 槽
+   （`agent_build_request_msgs` 的 `NUDGE_*`），**禁止** `append_msg` 进会话历史。
+3. Plan mode **不**从 `tools[]` 里删工具（稳 cache）；运行时拒绝 WRITE/SHELL。
+4. 插件 `prompt` 钩子若整体替换 system，等同于自担 cache miss；追加执行力段落时
+   应落在可变尾或约定的半稳定区，而不是改写 S1 中段。
+
+验收锚定：`tests/test_prefix_stable.c`（多 turn 请求前缀逐字节延伸）。
+
+### 1.12 `/mode`：中途乱切会搅乱工具与原则
+
+`/mode coding|general|math`（及 `-M`）切换的是整套 intro + workflow（math 还会拿掉
+refactor 段、钉上 `derivation.md` / `calc`）。**任务做到一半**再切 mode，下一 turn
+的原则与工具用法会换一套，模型容易在「编码验收纪律」和「文档/推导节奏」之间串台，
+也会打断对稳定前缀的预期。产品不强制发送后锁定；文档约定是：换工作形态时优先
+`/new`（或开新会话），而不是在同一条长调试里来回 `/mode`。
 
 ---
 

@@ -532,10 +532,14 @@ static void cmd_mode(tui_t *t, char *arg, int *quit) {
   }
   snprintf(cfg->mode, sizeof(cfg->mode), "%s", want);
   cst_settings_remember_mode(cfg->mode);
-  push_system_line(t, "(mode → %s%s)", cfg->mode,
-                   strcmp(cfg->mode, "coding") != 0
-                       ? "; the system prompt is rewritten on the next turn"
-                       : "");
+  /* Mid-task switches rewrite principles + workflow (and can reshuffle which
+   * guidance the model sees) on the next turn — prefer a fresh /new session
+   * when the work shape changes, rather than flipping /mode mid-debug. */
+  push_system_line(t,
+                   "(mode → %s; system prompt rewritten next turn — mid-task "
+                   "/mode switches scramble tools/principles; prefer /new "
+                   "when the work shape changes)",
+                   cfg->mode);
 }
 
 void cmd_provider(tui_t *t, char *arg, int *quit) {

@@ -675,10 +675,30 @@ static void put_env(cst_buf_t *b, const cst_agent_config_t *cfg) {
   }
 }
 
+/* Assemble the system prompt.
+ *
+ * Logical sections (labels for PE A/B / docs — there is no Cordis-style
+ * section engine). Order is the prefix-cache contract: earlier bytes must
+ * stay identical across turns when mode, tool set and protocol are unchanged.
+ *
+ *   Stable prefix (byte-stable within a session shape):
+ *     S1 intro/principles   S2 native one-liner   S3 tools catalog (text protos)
+ *     S4 workflow   S5 refactor   S6 tool-use   S7 safety   S8 protocol syntax
+ *     S9 task / parliament / worker control   S10 tool example   S11 delegation
+ *   Semi-stable (workspace-scoped; rare mid-session change):
+ *     S12 skills index   S13 subagent roles   S14 AGENTS.md   S14b sub-agent role
+ *   Variable tail (OK to change without preserving earlier cache hits):
+ *     S15 environment   S16 plan-mode block
+ *
+ * Request-only nudges / deferred CoT are NOT built here — see
+ * agent_build_request_msgs / NUDGE_* (never persist into session history).
+ * Documented in docs/design.md ("System prompt sections & prefix-cache").
+ */
 char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
                              const char *project_notes) {
   int minimal = !cfg || cfg->tool_profile == CST_TOOLS_MINIMAL;
   cst_buf_t b = {0};
+  /* --- S1 intro / principles (mode-dependent static blob) --- */
   const char *intro = DEF_INTRO;
   if (minimal)
     intro = PROMPT_BASE;
@@ -687,24 +707,31 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
   else if (agent_math_mode(cfg))
     intro = DEF_INTRO_MATH;
   cst_buf_puts(&b, intro);
+  /* --- S2 native function-calling one-liner --- */
   if (cst_protocol_is_native(p))
     cst_buf_puts(&b, minimal ? SEC_NATIVE
                              : "Call tools through the native "
                                "function-calling interface.\n");
   if (minimal) {
+    /* Minimal profile folds tools+workflow into one static block. */
     cst_buf_puts(&b, PROMPT_TOOLS);
   } else {
-    /* native requests carry the descriptions in tools[] already */
+    /* --- S3 tools catalog (text protocols only; native uses tools[]) --- */
     if (!cst_protocol_is_native(p)) {
       char *tools = cst_tools_prompt(cfg);
       cst_buf_puts(&b, tools ? tools : "");
       free(tools);
     }
+    /* --- S4 workflow --- */
     put_workflow(&b, cfg);
+    /* --- S5 refactoring --- */
     put_refactor(&b, cfg);
+    /* --- S6 tool-use habits --- */
     put_tool_use(&b, cfg);
+    /* --- S7 safety --- */
     put_safety(&b, cfg);
   }
+  /* --- S8 protocol syntax (ctl / xml frames) --- */
   switch (p) {
   case CST_PROTO_CTL:
     cst_buf_puts(&b, SEC_CTL);
@@ -721,6 +748,7 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
   if (!minimal && cst_protocol_is_ctl(p))
     cst_buf_puts(&b, SEC_CTL_NUMBERS);
   if (!minimal) {
+    /* --- S9 task / parliament / worker control --- */
     if (cfg->depth) {
       cst_buf_puts(&b,
         "\nWorker contract: implement only the assigned scope using the tools "
@@ -764,6 +792,7 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
         "do not restart exploration from scratch unless the user changed the "
         "goal.\n");
     }
+    /* --- S10 concrete tool example --- */
     if (tool_on(cfg, "read_file"))
       cst_buf_puts(&b,
         "Tool example: to inspect the beginning of src/main.c, call read_file "
@@ -771,6 +800,7 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
         "labels, not file contents; never copy them into edits. If output is "
         "truncated, use evidence_read with the evidence id when present, or "
         "read the needed later range rather than repeating the whole file.\n");
+    /* --- S11 orchestration / delegation --- */
     if (cfg->orchestrate && !cfg->depth && !cst_parliament_is_active())
       cst_buf_puts(&b,
         "\nDelegation is preferred for substantial independent work, but "
@@ -781,19 +811,21 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
         "context and cache. Inspect reports and relevant files before accepting "
         "results. Respect the finite shared request and delegation budgets.\n");
   }
-  /* per-workspace, rarely changing */
+  /* --- S12 skills index (semi-stable: workspace skills) --- */
   if (!minimal && tool_on(cfg, "skill")) {
     char *ix = cst_skills_index(cfg->workspace_root);
     if (ix)
       cst_buf_puts(&b, ix);
     free(ix);
   }
+  /* --- S13 subagent role index --- */
   if (!minimal && tool_on(cfg, "task") && !cst_parliament_is_active()) {
     char *ix = cst_subagent_index(cfg->workspace_root);
     if (ix)
       cst_buf_puts(&b, ix);
     free(ix);
   }
+  /* --- S14 project notes (AGENTS.md) --- */
   if (project_notes && project_notes[0]) {
     size_t n = strlen(project_notes);
     if (n > PROJECT_NOTES_MAX)
@@ -803,6 +835,7 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
     cst_buf_append(&b, project_notes, n);
     cst_buf_puts(&b, "\n");
   }
+  /* --- S14b sub-agent role overlay (depth > 0 only) --- */
   if (!minimal && cfg->depth > 0) {
     cst_buf_puts(&b, "\nSUB-AGENT: another agent delegated one task to you "
                      "with the task tool. It sees none of your tool calls or "
@@ -824,9 +857,10 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
       "checks and outcomes, and unresolved blockers. A follow-up assignment "
       "may reuse this history; recheck files that others may have changed.\n");
   }
-  /* Changing environment facts follow all stable instructions. */
+  /* --- S15 environment (variable: date, branch, approval, parliament) --- */
   if (!minimal)
     put_env(&b, cfg);
+  /* --- S16 plan-mode block (variable: toggled per turn) --- */
   if (cfg && cfg->plan_mode)
     cst_buf_puts(&b, "\nPLAN MODE: you may only read and research (no file "
                      "changes, no shell). Investigate, then answer with a "
