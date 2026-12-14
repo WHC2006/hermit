@@ -152,7 +152,15 @@ HTTP。
 * `aapt2` 不接受空的 `mipmap-*` 目录。
 * 静态 libcurl 的依赖要走 `CMAKE_SHARED_LINKER_FLAGS`：共享库不吃
   `CMAKE_EXE_LINKER_FLAGS`。
-* 签名用构建树里一次生成的自签 key（`CN=Hermit Debug`）；发布请换成自己的。
+* 签名用仓库里固定的自签 key `app/android/hermit-release.jks`（别名 `hermit`，
+  口令 `hermit-release`，证书 `CN=Hermit`），所以 CI 的新检出和本地构建签出来的
+  证书一致，已安装的 APK 可以原地覆盖升级。CI 若定义了 `ANDROID_KEYSTORE_B64`
+  （`.jks` 的 base64）与可选的 `ANDROID_KEYSTORE_PASS`，release 工作流会用它覆盖
+  仓库里的 key；`--debug` 则用构建树里一次性的 `CN=Hermit Debug` 调试 key。
+  仓库里的是公开的测试 key：能改 GitHub release 的人本来就能发布 APK，它挡不住
+  那个，只保证各次构建同签；要防伪造就换成自己的 key + 上面两个 secret。
+* 1.4.1 及更早的 APK 是每次构建现生成 key 签的（证书各不相同），与这把固定
+  key 不匹配，所以换到 1.4.2 起第一次安装要先卸载旧版：`adb uninstall xyz.whcself.hermit`。
 
 ## 真机验证记录
 

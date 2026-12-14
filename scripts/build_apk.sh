@@ -169,22 +169,37 @@ echo "==> align + sign"
 mkdir -p "$OUT"
 APK="$OUT/hermit-$VERSION-$ABI.apk"
 
-if [[ "$DEBUG" == 1 || ! -f "$WORK/keystore.jks" ]]; then
-  # A debug keystore is generated once per build tree; release signing is
-  # out of scope for this script (put your own key in $HERMIT_KEYSTORE).
-  if [[ ! -f "$WORK/keystore.jks" ]]; then
-    keytool -genkeypair -keystore "$WORK/keystore.jks" -storepass android \
-      -keypass android -alias hermit -keyalg RSA -keysize 2048 -validity 10000 \
-      -dname "CN=Hermit Debug" >/dev/null 2>&1
-  fi
+# One key, every build. The release keystore is checked in next to the
+# manifest, so a fresh CI checkout, a rebuild on another machine and a local
+# build all sign with the same certificate and an installed APK can be
+# updated in place. HERMIT_KEYSTORE / _PASS / _ALIAS / _KEY_PASS override it
+# (CI points those at a private key through the ANDROID_KEYSTORE_B64 secret).
+# --debug signs with a throwaway key in the build tree instead, so a debug
+# APK never matches a release one.
+KS="${HERMIT_KEYSTORE:-$ROOT/app/android/hermit-release.jks}"
+KS_PASS="${HERMIT_KEYSTORE_PASS:-hermit-release}"
+KEY_ALIAS="${HERMIT_KEY_ALIAS:-hermit}"
+KEY_PASS="${HERMIT_KEY_PASS:-$KS_PASS}"
+if [[ "$DEBUG" == 1 ]]; then
+  KS="$WORK/keystore-debug.jks"
+  KS_PASS=android
+  KEY_ALIAS=hermit
+  KEY_PASS=android
+  [[ -f "$KS" ]] || keytool -genkeypair -keystore "$KS" -storepass "$KS_PASS" \
+    -keypass "$KEY_PASS" -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
+    -validity 10000 -dname "CN=Hermit Debug" >/dev/null 2>&1
+elif [[ ! -f "$KS" ]]; then
+  echo "missing keystore $KS (set HERMIT_KEYSTORE or restore app/android/hermit-release.jks)" >&2
+  exit 1
 fi
-"$APKSIGNER" sign --ks "$WORK/keystore.jks" --ks-pass pass:android \
-  --key-pass pass:android --ks-key-alias hermit \
+"$APKSIGNER" sign --ks "$KS" --ks-pass "pass:$KS_PASS" \
+  --key-pass "pass:$KEY_PASS" --ks-key-alias "$KEY_ALIAS" \
   --out "$APK" "$WORK/apk/aligned.apk"
 
 echo
 echo "built $APK"
 echo "  size:  $(du -h "$APK" | cut -f1)"
+echo "  cert:  $("$APKSIGNER" verify --print-certs "$APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)"
 echo "  check: $APKSIGNER verify --print-certs $APK | head -3"
 echo "  install: adb install -r $APK"
 

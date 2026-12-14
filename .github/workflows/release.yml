@@ -310,6 +310,24 @@ jobs:
           java -version
           javac -version
 
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+        run: |
+          # Default: app/android/hermit-release.jks, the public test key, so
+          # every release is signed with the same certificate. A private key
+          # overrides it when the repository defines ANDROID_KEYSTORE_B64
+          # (base64 of the .jks) and optionally ANDROID_KEYSTORE_PASS.
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/hermit-release.jks"
+            echo "HERMIT_KEYSTORE=$RUNNER_TEMP/hermit-release.jks" >> "$GITHUB_ENV"
+            echo "HERMIT_KEYSTORE_PASS=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "signing with ANDROID_KEYSTORE_B64"
+          else
+            echo "signing with app/android/hermit-release.jks"
+          fi
+
       - name: Cache Android third-party prefix
         uses: actions/cache@v4
         with:
