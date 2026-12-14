@@ -145,6 +145,7 @@ ws = tempfile.mkdtemp(prefix="cst-sess-")
 home = tempfile.mkdtemp(prefix="cst-home-")
 env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home + "/.config",
            XDG_DATA_HOME=home + "/.local/share", XDG_CACHE_HOME=home + "/.cache")
+env.setdefault("CST_IDLE_RETRIES", "0")
 # under wine name the config dir explicitly (see e2e_webui_settings.py)
 if os.environ.get("CST_E2E_WINE") == "1":
     env.setdefault("WINEPREFIX", os.path.expanduser("~/.wine"))
