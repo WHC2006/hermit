@@ -92,6 +92,12 @@
 
     <!-- composer -->
     <div class="composer-wrap">
+      <!-- Panel substitute: one instrument line when the right rail is closed. -->
+      <button type="button" class="pulse-strip" id="pulse-strip" hidden
+              title="打开本轮动态" aria-label="本轮动态">
+        <span class="pulse-kicker">本轮动态</span>
+        <span class="pulse-bits" id="pulse-bits">暂无</span>
+      </button>
       <div class="slash-menu" id="slash-menu" role="listbox" aria-label="命令" hidden></div>
       <div class="skill-chip" id="pending-skill" hidden>
         <span>技能 <span class="skill-chip-name" id="pending-skill-name"></span></span>
@@ -105,11 +111,9 @@
         </button>
         <textarea class="composer-input" id="input" rows="1"
                   placeholder="给 Hermit 发消息…" spellcheck="false"></textarea>
-        <!-- The approval mode lives here, beside the thing it governs: it
-             decides what happens when the model asks to touch the disk, and
-             that question always arrives right after a message is sent from
-             this box. Tapping cycles ask → auto → yolo; Shift+Tab does the
-             same from anywhere. -->
+        <!-- Honest instruments beside the send path: sandbox truth + approval. -->
+        <button class="chip sandbox-chip" id="sandbox-chip" type="button"
+                data-active="false" title="沙箱（点开设置）" aria-label="沙箱">沙箱 —</button>
         <button class="chip approval-chip" id="approval-chip" type="button"
                 data-mode="auto" title="审批模式（Shift+Tab 循环）" aria-label="审批模式">auto</button>
         <!-- One button, two states: → send while idle, ■ stop while a turn

@@ -24,7 +24,10 @@ const dom = {
   topbarTitle: $("topbar-title"),
   topbarMeta: $("topbar-meta"),
   topbarWs: $("topbar-ws"),
+  sandboxChip: $("sandbox-chip"),
   approvalChip: $("approval-chip"),
+  pulseStrip: $("pulse-strip"),
+  pulseBits: $("pulse-bits"),
   hintApproval: $("hint-approval"),
   connDot: $("conn-dot"),
   connText: $("conn-text"),
@@ -83,6 +86,9 @@ const state = {
   stickBottom: true,
   /* a skill picked from /extensions: the next message is its task */
   pendingSkill: null,
+  /* workspace git changes for the pulse strip / panel file list */
+  fileCount: 0,
+  filePaths: [],
 };
 
 const tr = new Transcript();
@@ -343,9 +349,11 @@ function fmtTokens(n) {
 }
 
 /** One instrument chip for the topbar (Plan/Build, mode, model, busy). */
-function gaugeEl(kind, label, withDot) {
-  const g = el("span", "gauge");
+function gaugeEl(kind, label, withDot, clickable) {
+  const g = el(clickable ? "button" : "span", "gauge");
+  if (clickable) g.type = "button";
   g.dataset.kind = kind;
+  if (clickable) g.dataset.clickable = "true";
   if (withDot) g.append(el("span", "gauge-dot"));
   g.append(document.createTextNode(label));
   return g;
@@ -368,13 +376,13 @@ function applyState(s) {
   dom.topbarTitle.textContent = title || "Hermit";
   document.title = title ? title + " — Hermit" : "Hermit";
 
-  /* Gauges, not a dashboard dump: Plan|Build · mode · model · busy. */
+  /* Gauges: Plan|Build · mode · model · busy — clickable where it matters. */
   const gauges = document.createDocumentFragment();
   const planBuild = s.plan_mode ? "Plan" : "Build";
-  gauges.append(gaugeEl(s.plan_mode ? "plan" : "build", planBuild, true));
-  if (s.mode) gauges.append(gaugeEl("mode", String(s.mode), false));
-  if (s.model) gauges.append(gaugeEl("model", String(s.model), false));
-  if (state.busy) gauges.append(gaugeEl("busy", "运行中", true));
+  gauges.append(gaugeEl(s.plan_mode ? "plan" : "build", planBuild, true, true));
+  if (s.mode) gauges.append(gaugeEl("mode", String(s.mode), false, true));
+  if (s.model) gauges.append(gaugeEl("model", String(s.model), false, true));
+  if (state.busy) gauges.append(gaugeEl("busy", "运行中", true, false));
   dom.topbarMeta.replaceChildren(gauges);
   dom.topbarMeta.title = [s.provider, s.model, s.mode, s.workspace, s.tool_profile]
     .filter(Boolean).join("\n");
@@ -385,6 +393,7 @@ function applyState(s) {
     dom.topbarWs.title = s.workspace || "";
   }
 
+  paintSandboxChip(s.sandbox);
   dom.approvalChip.textContent = s.approval || "auto";
   dom.approvalChip.dataset.mode = s.approval || "auto";
   dom.approvalChip.title = approvalTitle(s.approval || "auto");
@@ -430,8 +439,65 @@ function applyState(s) {
   dom.hintStatus.textContent = state.busy ? "运行中…" : s.plan_mode ? "计划模式" : "就绪";
 
   syncLayout();
+  paintPulseStrip();
 
   if (!state.pending) paintApprovalChip();
+}
+
+function paintSandboxChip(sb) {
+  if (!dom.sandboxChip) return;
+  if (!sb || !sb.kind) {
+    dom.sandboxChip.textContent = "沙箱 —";
+    dom.sandboxChip.dataset.active = "false";
+    dom.sandboxChip.title = "沙箱状态未知 · 点开运行设置";
+    return;
+  }
+  const on = !!sb.active;
+  dom.sandboxChip.dataset.active = on ? "true" : "false";
+  dom.sandboxChip.textContent = on ? "沙箱 " + sb.kind : "无沙箱";
+  const bits = [
+    on ? "已启用：" + sb.kind : "未启用（" + sb.kind + "）",
+    sb.labels || "",
+    "点开运行设置",
+  ].filter(Boolean);
+  dom.sandboxChip.title = bits.join(" · ");
+}
+
+/** Open-todo count from the engine's todo string. */
+function countOpenTodos(todo) {
+  const lines = (todo || "").split("\n").map((x) => x.trim()).filter(Boolean);
+  let open = 0;
+  for (const line of lines) {
+    const done = /^\[?[x✓]\]?/i.test(line) || line.startsWith("✓");
+    if (!done) open++;
+  }
+  return { open, total: lines.length };
+}
+
+/** Single-line instrument when the right panel is collapsed. */
+function paintPulseStrip() {
+  if (!dom.pulseStrip || !dom.pulseBits) return;
+  const h = document.documentElement;
+  const panelShown = widePanel()
+    ? !h.classList.contains("no-panel")
+    : h.classList.contains("panel-open");
+  if (panelShown) {
+    dom.pulseStrip.hidden = true;
+    return;
+  }
+  dom.pulseStrip.hidden = false;
+  const s = state.snapshot || {};
+  const { open, total } = countOpenTodos(s.todo);
+  const bits = [];
+  if (state.busy) bits.push("运行中");
+  else if (s.plan_mode) bits.push("计划");
+  if (total) bits.push(open ? open + " 待办" : total + " 已完成");
+  else bits.push("无待办");
+  bits.push(state.fileCount ? state.fileCount + " 改动" : "无改动");
+  const used = Number(s.context_tokens) || 0;
+  const limit = (s.model_info && Number(s.model_info.context)) || 0;
+  if (limit > 0) bits.push(Math.round((used / limit) * 100) + "% ctx");
+  dom.pulseBits.textContent = bits.join(" · ");
 }
 
 function paintApprovalChip() {
@@ -811,6 +877,7 @@ function handleEvent(ev) {
       }
       paint();
       parkActionsOnLast();
+      refreshFileList();
       break;
     }
 
@@ -1223,7 +1290,7 @@ async function openSettings() {
 
   pick("工具协议", "protocol", s.protocols || [], s.protocol,
        "模型用什么方式报告工具调用，换模型后可能需要改");
-  pick("工作模式", "mode", s.modes || ["coding", "general"], s.mode, "");
+  pick("工作模式", "mode", s.modes || MODE_ORDER, s.mode, "中途乱切建议 /new");
   pick("工具集", "tool_profile", s.profiles || ["default", "minimal"], s.tool_profile,
        "minimal 只留读写文件的工具");
 
@@ -1988,6 +2055,7 @@ const cmdCtx = {
   setEffort,
   setApproval,
   setConfig,
+  setMode,
   setToggle,
   setDetails,
   openSettings,
@@ -2035,6 +2103,50 @@ async function setConfig(patch, label) {
   } catch (e) {
     toast("设置失败：" + e.message);
   }
+}
+
+const MODE_ORDER = ["coding", "general", "math"];
+
+async function setMode(arg) {
+  const want = (arg || "").trim().toLowerCase();
+  if (!want) {
+    pickMode();
+    return;
+  }
+  if (!MODE_ORDER.includes(want)) {
+    toast("工作模式只能是 " + MODE_ORDER.join(" / "));
+    return;
+  }
+  const cur = (state.snapshot && state.snapshot.mode) || "coding";
+  if (want === cur) {
+    toast("已是 " + want);
+    return;
+  }
+  try {
+    await api.setSettings({ mode: want });
+    /* SSE state follows; refresh immediately so the gauge flips now. */
+    try {
+      applyState(await api.state());
+    } catch {
+      /* stream will catch up */
+    }
+    toast("工作模式：" + want + "（中途切换可能搅乱工具与原则，换形态优先 /new）");
+  } catch (e) {
+    toast("切换模式失败：" + e.message);
+  }
+}
+
+function pickMode() {
+  const cur = (state.snapshot && state.snapshot.mode) || "coding";
+  openListSheet(
+    "工作模式",
+    MODE_ORDER.map((m) => ({
+      label: m,
+      note: m === "coding" ? "写代码" : m === "general" ? "通用" : "推导 / math",
+      current: m === cur,
+      run: () => setMode(m),
+    })),
+  );
 }
 
 /* on/off flags: an explicit word wins, otherwise flip what is there now. */
@@ -2152,12 +2264,18 @@ async function refreshFileList() {
     d = await api.diff();
   } catch {
     dom.filesSec.hidden = true;
+    state.fileCount = 0;
+    state.filePaths = [];
+    paintPulseStrip();
     return;
   }
   const files = (d && d.files) || [];
+  state.fileCount = files.length;
+  state.filePaths = files.map((f) => f.path);
   if (!d || !d.git || !files.length) {
     dom.filesSec.hidden = true;
     dom.files.replaceChildren();
+    paintPulseStrip();
     return;
   }
   const frag = document.createDocumentFragment();
@@ -2173,6 +2291,70 @@ async function refreshFileList() {
   }
   dom.files.replaceChildren(frag);
   dom.filesSec.hidden = false;
+  paintPulseStrip();
+}
+
+/** Sheet that replaces the right panel when it is collapsed. */
+function openPulseSheet() {
+  const s = state.snapshot || {};
+  const todos = (s.todo || "").split("\n").map((x) => x.trim()).filter(Boolean);
+  closeSheet();
+  dom.layer.hidden = false;
+  dom.sheetTitle.textContent = "本轮动态";
+  dom.sheetTool.textContent = state.busy ? "运行中" : s.plan_mode ? "计划模式" : "就绪";
+  dom.sheetPreview.hidden = true;
+  dom.sheetTimer.hidden = true;
+  dom.sheetBody.style.whiteSpace = "normal";
+  const body = dom.sheetBody;
+  body.replaceChildren();
+
+  body.append(el("div", "setup-label", "任务"));
+  if (todos.length) {
+    for (const line of todos) {
+      const done = /^\[?[x✓]\]?/i.test(line) || line.startsWith("✓");
+      const item = el("div", "todo-item");
+      item.dataset.done = done ? "true" : "false";
+      item.append(
+        el("span", "todo-box", done ? "✓" : "○"),
+        el("span", null, line.replace(/^\[?[ x✓]\]?\s*/i, "")),
+      );
+      body.append(item);
+    }
+  } else {
+    body.append(el("div", "faint", "没有进行中的任务"));
+  }
+
+  body.append(el("div", "setup-label", "文件改动"));
+  if (state.filePaths.length) {
+    for (const path of state.filePaths) {
+      const row = el("button", "diff-file");
+      row.type = "button";
+      row.append(el("span", "diff-name", path));
+      row.addEventListener("click", () => showDiff(path));
+      body.append(row);
+    }
+  } else {
+    body.append(el("div", "faint", "没有未提交的改动"));
+  }
+
+  const panel = el("button", "mx-button ghost", "打开右侧面板");
+  panel.type = "button";
+  panel.addEventListener("click", () => {
+    closeSheet();
+    if (widePanel()) {
+      document.documentElement.classList.remove("no-panel");
+      setPref("hermit-panel", "1");
+      syncLayout();
+      paintPulseStrip();
+    } else {
+      openDrawer("panel");
+    }
+  });
+  const close = el("button", "mx-button", "关闭");
+  close.type = "button";
+  close.addEventListener("click", closeSheet);
+  dom.sheetActions.replaceChildren(panel, close);
+  state.pending = null;
 }
 
 /* ── the forge ────────────────────────────────────────────────────── */
@@ -2735,6 +2917,7 @@ function syncLayout() {
   dom.panelBtn.title = panelShown ? "收起面板 (Ctrl+J)" : "展开面板 (Ctrl+J)";
   if (dom.railClose) dom.railClose.title = wideRail() ? "收起会话栏 (Ctrl+B)" : "关闭会话栏";
   if (dom.panelClose) dom.panelClose.title = widePanel() ? "收起面板 (Ctrl+J)" : "关闭面板";
+  paintPulseStrip();
 }
 
 /* ── wiring ───────────────────────────────────────────────────────── */
@@ -2857,6 +3040,25 @@ dom.sessionFilter.addEventListener("input", () => {
 });
 
 dom.approvalChip.addEventListener("click", () => setApproval());
+if (dom.sandboxChip) {
+  dom.sandboxChip.addEventListener("click", () => openSettings());
+}
+if (dom.pulseStrip) {
+  dom.pulseStrip.addEventListener("click", () => openPulseSheet());
+}
+dom.topbarMeta.addEventListener("click", (e) => {
+  const g = e.target.closest(".gauge[data-clickable]");
+  if (!g) return;
+  const kind = g.dataset.kind;
+  if (kind === "plan" || kind === "build") {
+    const next = !(state.snapshot && state.snapshot.plan_mode);
+    setConfig({ plan_mode: next }, next ? "计划模式" : "构建模式");
+  } else if (kind === "mode") {
+    pickMode();
+  } else if (kind === "model") {
+    pickModel();
+  }
+});
 
 /* ── image attachments ────────────────────────────────────────────── */
 

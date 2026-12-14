@@ -463,6 +463,7 @@ html.panel-open .panel {
   gap: 5px;
   max-width: 100%;
   padding: 2px 8px;
+  font: inherit;
   font-size: var(--mx-text-footnote2);
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -471,6 +472,22 @@ html.panel-open .panel {
   border: 1px solid var(--ui-divider);
   border-radius: 6px;
   white-space: nowrap;
+}
+
+button.gauge[data-clickable="true"] {
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard);
+}
+button.gauge[data-clickable="true"]:hover {
+  color: var(--ui-text);
+  border-color: color-mix(in srgb, var(--hermit-teal) 45%, var(--ui-divider));
+  background: color-mix(in srgb, var(--hermit-teal) 12%, var(--ui-surface-alt));
+}
+button.gauge[data-clickable="true"]:focus-visible {
+  outline: 2px solid var(--hermit-teal);
+  outline-offset: 1px;
 }
 
 .topbar-meta .gauge[data-kind="plan"] {
@@ -569,18 +586,80 @@ html.panel-open .panel {
  * border, no baseline shift when the textarea wraps to three lines, and the
  * same height as the send button beside it. `align-self:flex-end` keeps it
  * on the last line, where the finger already is. */
-.approval-chip {
+.approval-chip,
+.sandbox-chip {
   flex: none;
   align-self: flex-end;
   margin-bottom: 1px;
   font-variant-numeric: tabular-nums;
-  /* ask / auto / yolo are different lengths, and a chip that changes width
-   * moves the send button under the user's thumb mid-tap. */
-  min-width: 5.2em;
   text-align: center;
 }
 
-.approval-chip:hover { filter: brightness(1.12); }
+.approval-chip {
+  /* ask / auto / yolo are different lengths, and a chip that changes width
+   * moves the send button under the user's thumb mid-tap. */
+  min-width: 5.2em;
+}
+
+.sandbox-chip {
+  min-width: 0;
+  max-width: 9.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ui-text-dim);
+  background: color-mix(in srgb, var(--ui-surface-alt) 80%, transparent);
+  border-color: var(--ui-divider);
+}
+.sandbox-chip[data-active="true"] {
+  color: var(--hermit-teal-soft);
+  border-color: color-mix(in srgb, var(--hermit-teal) 35%, var(--ui-divider));
+  background: color-mix(in srgb, var(--hermit-teal) 14%, transparent);
+}
+.sandbox-chip[data-active="false"] {
+  color: var(--ui-text-faint);
+}
+
+.approval-chip:hover,
+.sandbox-chip:hover { filter: brightness(1.12); }
+
+/* Panel substitute: one instrument line above the composer. */
+.pulse-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--mx-gap-sm);
+  width: 100%;
+  margin: 0 0 var(--mx-gap-sm);
+  padding: 5px 10px;
+  font: inherit;
+  font-size: var(--mx-text-footnote1);
+  color: var(--ui-text-dim);
+  text-align: left;
+  background: color-mix(in srgb, var(--ui-surface) 88%, transparent);
+  border: 1px solid var(--ui-divider);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-standard),
+              background var(--dur-fast) var(--ease-standard);
+}
+.pulse-strip[hidden] { display: none; }
+.pulse-strip:hover {
+  border-color: color-mix(in srgb, var(--hermit-teal) 40%, var(--ui-divider));
+  background: color-mix(in srgb, var(--hermit-teal) 10%, var(--ui-surface));
+}
+.pulse-kicker {
+  flex: none;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--hermit-teal-soft);
+}
+.pulse-bits {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ui-text-faint);
+}
 
 /* ── empty state — one composition: brand + line + composer below ── */
 

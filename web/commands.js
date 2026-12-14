@@ -155,6 +155,12 @@ export function commands() {
       run: (ctx) => ctx.setConfig({ plan_mode: false }, "构建模式"),
     },
     {
+      name: "mode",
+      args: ["coding", "general", "math"],
+      help: "工作模式（中途乱切建议 /new）",
+      run: (ctx, arg) => ctx.setMode(arg),
+    },
+    {
       name: "thinking",
       args: ["on", "off"],
       help: "思考过程默认展开",
