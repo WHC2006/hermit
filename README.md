@@ -50,6 +50,10 @@ hermit --headless -p 'fix the build'   # one prompt, output to stdout
 hermit -M math                # derivation mode: steps to derivation.md, checked by calc
 ```
 
+`/mode` (or `-M`) switches the whole system prompt shape. Prefer a new session when
+the work shape changes; flipping coding/general/math mid-task scrambles tools and
+principles for the next turn.
+
 Useful flags:
 
 | Flag | Meaning |

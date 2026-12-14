@@ -130,6 +130,8 @@ int main(void) {
     char *body = cst_skill_read(ws, "debug-loop", NULL, &code);
     CHECK(code == 0 && body && strstr(body, "Reproduce"),
           "debug-loop builtin body");
+    CHECK(code == 0 && body && strstr(body, ".hermit/debug-notes.md"),
+          "debug-loop names the on-disk debug ledger");
     free(body);
     body = cst_skill_read(ws, "verify-before-claim", NULL, &code);
     CHECK(code == 0 && body && strstr(body, "not run:"),

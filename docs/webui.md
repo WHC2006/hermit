@@ -364,6 +364,7 @@ Enter 执行），`/model`、`/effort`、`/approval`、`/provider`、`/skill`、
 | `/retry` `/edit` `/stop` `/undo` `/compact` | 重新生成 / 编辑重发 / 停止 / 撤销写入 / 压缩上下文 |
 | `/export` `/copy` `/diff [文件]` | 导出 Markdown / 复制最后一条回答 / 工作区 diff |
 | `/model [id]` `/effort [级别]` `/provider [名字]` `/key` | 模型、推理强度、提供商、API key |
+| `/mode [coding\|general\|math]` | 工作模式（改 intro/workflow）；**任务中途乱切会搅乱工具与原则**，换形态优先新会话 |
 | `/approval [ask\|auto\|yolo]` `/plan` `/build` | 审批权限、计划/构建模式 |
 | `/settings` `/permissions` `/extensions` `/workspace` `/task` `/init` | 运行设置 / 权限规则 / 扩展 / 换工作区 / 后台任务 / 写 AGENTS.md |
 | `/thinking [on\|off]` `/details [on\|off]` | 思考过程默认展开（存 `settings.json`）、工具输出全部展开（存浏览器） |
