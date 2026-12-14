@@ -219,7 +219,10 @@ try:
     skill(ws, "zeta", "第二个", "ZETA")
     code, d = call(base, "/api/extensions/reload", {})
     report = d.get("report", "")
-    check(code == 200 and report.split()[:1] in (["2"], ["3"]) and "skill" in report,
+    # Built-ins + demo + zeta; do not hard-code the count (playbooks grow it).
+    sk_n = report.split()[:1]
+    check(code == 200 and sk_n and sk_n[0].isdigit() and int(sk_n[0]) >= 2
+          and "skill" in report,
           "reload sees the new skill (%s)" % d)
     listed = call(base, "/api/extensions")[1]["skills"]
     check([s["name"] for s in listed if s.get("source") == "workspace"] == ["demo", "zeta"],
@@ -285,8 +288,9 @@ try:
     # built-in skills are listed alongside the workspace's own
     own = [s["name"] for s in ex.get("skills", []) if s.get("source") == "workspace"]
     report = ex.get("report", "")
-    check(code == 200 and own == ["other"] and report.split()[:1] in (["1"], ["2"])
-          and "skill" in report,
+    sk_n = report.split()[:1]
+    check(code == 200 and own == ["other"] and sk_n and sk_n[0].isdigit()
+          and int(sk_n[0]) >= 1 and "skill" in report,
           "a workspace switch reloads the extensions (%s)" % report)
     code, d = turn(base, "/api/skill", {"name": "other"})
     check(code == 202 and "OTHER" in SEEN[-1], "and its skill runs")
