@@ -73,6 +73,8 @@ const dom = {
   skillOff: $("pending-skill-off"),
   moreBtn: $("more-btn"),
   moreMenu: $("more-menu"),
+  wsList: $("ws-list"),
+  wsAdd: $("ws-add"),
 };
 
 const state = {
@@ -393,11 +395,12 @@ function applyState(s) {
   dom.topbarMeta.title = [s.provider, s.model, s.mode, s.workspace, s.tool_profile]
     .filter(Boolean).join("\n");
   if (dom.topbarWs) {
-    const ws = s.workspace ? s.workspace.replace(/^\/home\/[^/]+/, "~") : "";
+    const ws = s.workspace ? shortPath(s.workspace) : "";
     dom.topbarWs.textContent = ws;
     dom.topbarWs.hidden = !ws;
     dom.topbarWs.title = s.workspace || "";
   }
+  paintWorkspaceList(s.workspace || "");
 
   paintSandboxChip(s.sandbox);
   paintComposerSeats(s);
@@ -1866,7 +1869,101 @@ async function initWorkspace() {
   }
 }
 
-/* ── workspace sheet ──────────────────────────────────────────────── */
+/* ── workspace sheet + left-rail recent list ──────────────────────── */
+
+const WS_RECENT_KEY = "hermit-workspaces";
+const WS_RECENT_MAX = 12;
+
+function shortPath(path) {
+  if (!path) return "";
+  return path.replace(/^\/home\/[^/]+/, "~");
+}
+
+function workspaceLabel(path) {
+  const p = shortPath(path).replace(/\/+$/, "");
+  const i = p.lastIndexOf("/");
+  return i >= 0 ? p.slice(i + 1) || p : p || "工作区";
+}
+
+function loadRecentWorkspaces() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WS_RECENT_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === "string" && x) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentWorkspaces(list) {
+  setPref(WS_RECENT_KEY, JSON.stringify(list.slice(0, WS_RECENT_MAX)));
+}
+
+/** Remember a workspace path (MRU). Browser-local — engine has no recent list. */
+function rememberWorkspace(path) {
+  if (!path) return;
+  const next = [path].concat(loadRecentWorkspaces().filter((p) => p !== path));
+  saveRecentWorkspaces(next);
+}
+
+function forgetWorkspace(path) {
+  saveRecentWorkspaces(loadRecentWorkspaces().filter((p) => p !== path));
+  paintWorkspaceList((state.snapshot && state.snapshot.workspace) || "");
+}
+
+function paintWorkspaceList(current) {
+  if (!dom.wsList) return;
+  const cur = current || "";
+  if (cur) rememberWorkspace(cur);
+  const paths = loadRecentWorkspaces();
+  if (!paths.length) {
+    dom.wsList.replaceChildren(el("div", "faint", "还没有工作区"));
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const path of paths) {
+    const row = el("button", "ws-row");
+    row.type = "button";
+    row.dataset.current = path === cur ? "true" : "false";
+    row.title = path + (path === cur ? "（当前）" : " · 点按切换");
+    row.append(el("span", "ws-row-mark"));
+    const text = el("span", "ws-row-text");
+    text.append(el("span", "ws-row-name", workspaceLabel(path)));
+    text.append(el("span", "ws-row-path", shortPath(path)));
+    row.append(text);
+    if (path !== cur) {
+      const x = el("button", "ws-row-x", "×");
+      x.type = "button";
+      x.title = "从最近列表移除";
+      x.addEventListener("click", (e) => {
+        e.stopPropagation();
+        forgetWorkspace(path);
+      });
+      row.append(x);
+    }
+    row.addEventListener("click", () => {
+      if (path === cur) return;
+      switchWorkspace(path);
+    });
+    frag.append(row);
+  }
+  dom.wsList.replaceChildren(frag);
+}
+
+async function switchWorkspace(path) {
+  const want = (path || "").trim();
+  if (!want) return;
+  try {
+    await api.workspace(want);
+    toast("已切换到 " + shortPath(want));
+    rememberWorkspace(want);
+    applyState(await api.state());
+    await loadSessions();
+    await resync();
+    refreshFileList();
+  } catch (e) {
+    toast("切换失败：" + e.message);
+  }
+}
 
 /* Switching the workspace re-binds MCP servers, plugins and the task tool and
  * starts a new session there (h_workspace does all three). */
@@ -1889,7 +1986,21 @@ async function openWorkspace() {
   input.autocomplete = "off";
   field.append(el("span", "setup-label", "工作区根目录（绝对路径）"), input);
   body.append(field);
-  body.append(el("div", "faint", "切换会重新加载该目录的扩展，并开始一个新会话。"));
+  body.append(el("div", "faint", "切换会重新加载该目录的扩展，并开始一个新会话。最近列表保存在本机浏览器。"));
+
+  const recent = loadRecentWorkspaces().filter((p) => p !== cur);
+  if (recent.length) {
+    body.append(el("div", "setup-label", "最近"));
+    for (const path of recent.slice(0, 6)) {
+      const row = el("button", "diff-file");
+      row.type = "button";
+      row.append(el("span", "diff-name", shortPath(path)));
+      row.addEventListener("click", () => {
+        input.value = path;
+      });
+      body.append(row);
+    }
+  }
 
   const go = el("button", "mx-button", "切换");
   go.type = "button";
@@ -1897,24 +2008,15 @@ async function openWorkspace() {
     const path = input.value.trim();
     if (!path) return;
     go.disabled = true;
-    try {
-      await api.workspace(path);
-      closeSheet();
-      toast("已切换到 " + path);
-      applyState(await api.state());
-      await loadSessions();
-      await resync();
-      refreshFileList();
-    } catch (e) {
-      toast("切换失败：" + e.message);
-      go.disabled = false;
-    }
+    closeSheet();
+    await switchWorkspace(path);
   });
   const close = el("button", "mx-button ghost", "关闭");
   close.type = "button";
   close.addEventListener("click", closeSheet);
   dom.sheetActions.replaceChildren(go, close);
   state.pending = null;
+  setTimeout(() => input.focus(), 0);
 }
 
 /* ── task sheet (runtime controls and jobs) ───────────────────────── */
@@ -3073,6 +3175,7 @@ dom.send.addEventListener("click", () => {
 });
 
 dom.newSession.addEventListener("click", newSession);
+if (dom.wsAdd) dom.wsAdd.addEventListener("click", () => openWorkspace());
 dom.railClose.addEventListener("click", toggleRail);
 dom.railOpen.addEventListener("click", toggleRail);
 dom.panelBtn.addEventListener("click", togglePanel);

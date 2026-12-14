@@ -297,6 +297,121 @@ html.panel-open .panel {
 
 .new-session:hover { background: var(--mx-primaryVariant); }
 
+.rail-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+.rail-sec-sessions {
+  flex: 1;
+  min-height: 0;
+}
+.rail-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 6px 0;
+  font-size: var(--mx-text-footnote2);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ui-text-faint);
+  text-transform: none;
+}
+.rail-sec-act {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ui-text-faint);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.rail-sec-act:hover {
+  color: var(--ui-accent);
+  border-color: var(--ui-divider);
+  background: color-mix(in srgb, var(--hermit-teal) 10%, transparent);
+}
+
+.ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 38vh;
+  overflow-y: auto;
+}
+.ws-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: var(--ui-text-dim);
+  cursor: pointer;
+}
+.ws-row:hover { background: var(--mx-surfaceContainerHighest); color: var(--ui-text); }
+.ws-row[data-current="true"] {
+  color: var(--ui-text);
+  background: color-mix(in srgb, var(--hermit-teal) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--hermit-teal);
+}
+.ws-row-mark {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ui-text-faint);
+}
+.ws-row[data-current="true"] .ws-row-mark { background: var(--hermit-teal); }
+.ws-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ws-row-name {
+  font-size: var(--mx-text-footnote1);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-row-path {
+  font-size: var(--mx-text-footnote2);
+  color: var(--ui-text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-row-x {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ui-text-faint);
+  cursor: pointer;
+  opacity: 0;
+}
+.ws-row:hover .ws-row-x,
+.ws-row:focus-within .ws-row-x { opacity: 1; }
+.ws-row-x:hover { color: var(--ui-err); background: var(--mx-errorContainer); }
+
 .rail-search .mx-field {
   width: 100%;
   font-size: var(--mx-text-footnote1);
