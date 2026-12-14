@@ -59,6 +59,12 @@ int main(void) {
   need(solo, "Task control:", "solo task path");
   need(solo, "goes through Exa", "web_search names the Exa backend");
   need(solo, "which URL each claim came from", "search results must be cited");
+  /* G2 / G3 execution levers: verify naming + todo unticked discipline */
+  need(solo, "name the run_shell/test commands you actually ran",
+       "claim-done must name verify commands");
+  need(solo, "not run:", "or explicitly say what was not run");
+  need(solo, "unticked item is a step you are about to skip",
+       "default coding shares math todo discipline");
   EXPECT(solo && !strstr(solo, "Parliament control:"), "solo not parliament");
   free(solo);
 
@@ -68,6 +74,9 @@ int main(void) {
   need(gen, "Across turns", "general multi-turn");
   /* general mode still names the refactor loop: it may touch a codebase */
   need(gen, "Renaming or moving a symbol", "general keeps refactor guidance");
+  need(gen, "unticked item is a step you are about to skip",
+       "general keeps todo unticked discipline");
+  need(gen, "not run:", "general finish names unverified gaps");
   free(gen);
 
   /* math mode: the derivation frame is there and the refactor loop is not.

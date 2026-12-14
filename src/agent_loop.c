@@ -35,11 +35,25 @@
 #include <string.h>
 
 
-/* Request-only nudges (never persisted). */
+/* Request-only nudges (never persisted). This is the deferred CoT / nudge
+ * slot: text is attached to the next API request by agent_build_request_msgs
+ * and cleared afterward — never append_msg'd into the session.
+ *
+ * Priority when several could apply in one step:
+ *   1) NUDGE_FINAL (last step after tools)
+ *   2) completion_repair (persisted user note: fake complete / open todos)
+ *   3) NUDGE_EMPTY (blank / reasoning-cap empty)
+ *   4) NUDGE_IDLE  (non-empty text, no tool calls; G1 cot_slot)
+ */
 static const char NUDGE_EMPTY[] =
     "[system] Your previous reply was empty. Call a tool now if work remains "
     "(read_file / edit_file / run_shell / …), or reply with a short final "
     "answer in the user's language. Do not send another blank message.";
+static const char NUDGE_IDLE[] =
+    "[system] Your previous reply had no tool calls. If workspace work "
+    "remains, call a tool now (read_file / edit_file / run_shell / …). Do "
+    "not end by only telling the user what to run locally. If nothing in "
+    "the workspace needs doing, reply briefly that the answer stands.";
 static const char NUDGE_FINAL[] =
     "[system] The tool budget for this turn is exhausted. Do NOT call any "
     "tools. Answer now in plain text, in the user's language: summarize what "
@@ -167,6 +181,31 @@ static int text_is_meaningful(const char *s, size_t n) {
       return 1;
   }
   return 0;
+}
+
+/* True when todo_write left any non-[x] line (including [ ] / [~]). */
+static int todo_has_open(const char *todo) {
+  for (const char *p = todo; p && *p;) {
+    const char *nl = strchr(p, '\n');
+    size_t len = nl ? (size_t)(nl - p) : strlen(p);
+    if (len > 0 && !(len >= 3 && p[0] == '[' &&
+                     (p[1] == 'x' || p[1] == 'X') && p[2] == ']'))
+      return 1;
+    p = nl ? nl + 1 : p + len;
+  }
+  return 0;
+}
+
+/* Cap for NUDGE_IDLE retries this turn. HERMIT_/CST_IDLE_RETRIES; default 1,
+ * clamp to [0, 2] (0 disables). */
+static int idle_retry_cap(void) {
+  const char *e = hermit_getenv("IDLE_RETRIES");
+  int n = (e && e[0]) ? atoi(e) : 1;
+  if (n < 0)
+    n = 0;
+  if (n > 2)
+    n = 2;
+  return n;
 }
 
 const char *agent_trim_left(const char *s) {
@@ -2232,7 +2271,8 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
                   meta_json(NULL, proto), a->pending, a->npending, NULL);
   cst_agent_pending_clear(a); /* the images now live in the session */
 
-  int empty_retries = 0, ctl_retries = 0, tools_ran = 0, completion_repairs = 0;
+  int empty_retries = 0, idle_retries = 0, ctl_retries = 0, tools_ran = 0,
+      completion_repairs = 0;
   int job_wait_timeouts = 0;
   const char *nudge = NULL;
   int rc = -1;
@@ -2607,6 +2647,16 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
          * intentional no-op (already partial → return 0) look like success and
          * skipped the one-shot completion repair. Pending earlier-revision
          * jobs fail completed with an explicit reason instead. */
+        if (todo_has_open(a->todo) && !completion_repairs++) {
+          append_reply(&t, body, NULL, meta_json("progress", proto));
+          append_msg(a, CST_ROLE_USER,
+                     "Open todo items remain. Tick finished steps with "
+                     "todo_write, or complete them, before claiming done. "
+                     "An unticked item is a step you are about to skip.",
+                     NULL, NULL, NULL, meta_json("completion_repair", proto));
+          turn_free(&t);
+          continue;
+        }
         if (cst_runtime_jobs_pending(a->cfg.runtime)) {
           snprintf(why, sizeof(why),
                    "Earlier-revision jobs remain active; inspect task_state "
@@ -2632,6 +2682,18 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
           cst_runtime_finish(a->cfg.runtime, "partial", body, 0, why,
                              sizeof(why));
         }
+      }
+      /* Non-empty idle: talked, no tools this turn, never acted — deferred
+       * request-only CoT slot (NUDGE_IDLE). Plan mode and minimal are exempt. */
+      if (!t.final_pass && !a->cfg.plan_mode && !a->cfg.depth &&
+          a->cfg.tool_profile != CST_TOOLS_MINIMAL && !tools_ran &&
+          idle_retries < idle_retry_cap() && step + 1 < a->cfg.max_steps) {
+        append_reply(&t, body, NULL, meta_json("progress", proto));
+        idle_retries++;
+        nudge = NUDGE_IDLE;
+        turn_free(&t);
+        hook_status(&t, "no tool calls — nudging to act...");
+        continue;
       }
       append_reply(&t, body, NULL, meta_json(NULL, proto));
       turn_free(&t);

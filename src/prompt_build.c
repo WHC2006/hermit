@@ -90,7 +90,8 @@ int cst_protocol_is_eager(cst_protocol_t p) {
   "2) Make the change.\n"                                                      \
   "3) Verify with the project's build/tests via run_shell; fix and re-run "    \
   "until they pass.\n"                                                         \
-  "4) Finish with a short plain-text summary of what changed.\n"               \
+  "4) Finish with a short plain-text summary of what changed; list the "       \
+  "commands you ran, or write `not run: …` with the reason.\n"                 \
   "Never invent other tool names.\n"
 
 #define PROMPT_RESULTS                                                         \
@@ -224,11 +225,14 @@ static void put_workflow_general(cst_buf_t *b, const cst_agent_config_t *cfg) {
                     "holds.\n");
   if (tool_on(cfg, "todo_write"))
     cst_buf_puts(b, "- For work with several steps keep a todo list with "
-                    "todo_write and update it as you go.\n");
+                    "todo_write and update it as you go; an unticked item is "
+                    "a step you are about to skip.\n");
   if (tool_on(cfg, "ask_user"))
     cst_buf_puts(b, "- Use ask_user only when a decision is truly the user's; "
                     "otherwise choose sensibly and say so.\n");
-  cst_buf_puts(b, "Finish with a short plain-text summary of the result.\n"
+  cst_buf_puts(b, "Finish with a short plain-text summary of the result; "
+                  "list the checks you ran, or write `not run: …` with the "
+                  "reason.\n"
                   "Never invent other tool names.\n");
 }
 
@@ -316,11 +320,14 @@ static void put_workflow(cst_buf_t *b, const cst_agent_config_t *cfg) {
                     "fix and re-run until they pass.\n");
   if (tool_on(cfg, "todo_write"))
     cst_buf_puts(b, "- For work with several steps keep a todo list with "
-                    "todo_write and update it as you go.\n");
+                    "todo_write and update it as you go; an unticked item is "
+                    "a step you are about to skip.\n");
   if (tool_on(cfg, "ask_user"))
     cst_buf_puts(b, "- Use ask_user only when a decision is truly the user's; "
                     "otherwise choose sensibly and say so.\n");
-  cst_buf_puts(b, "Finish with a short plain-text summary of what changed.\n"
+  cst_buf_puts(b, "Finish with a short plain-text summary of what changed; "
+                  "list the run_shell/test commands you ran, or write "
+                  "`not run: …` with the reason.\n"
                   "Never invent other tool names.\n");
 }
 
@@ -339,8 +346,9 @@ static const char DEF_INTRO[] =
     "guessing; never invent files, APIs or tool results.\n"
     "- Make the smallest change that fully solves the task, in the style of "
     "the surrounding code; leave unrelated code alone.\n"
-    "- Verify (build, tests, or running it) before saying it works; if you "
-    "could not verify, say so.\n"
+    "- Verify (build, tests, or running it) before saying it works. When you "
+    "claim done, name the run_shell/test commands you actually ran, or say "
+    "clearly what you did not run and why.\n"
     "- Keep going until the task is done or truly blocked. Prefer acting with "
     "tools over describing the next step; do not stop at a plan unless asked. "
     "Skip filler like \"I'll start by looking\" — call a tool immediately.\n\n";
@@ -361,7 +369,8 @@ static const char DEF_INTRO_GENERAL[] =
     "- Do what was asked, at the scope asked: leave unrelated files, data and "
     "material alone.\n"
     "- Check your work when you can (re-read it, run it, cross-check the "
-    "source); if you could not verify something, say so.\n"
+    "source). When you claim done, name the commands or checks you ran, or "
+    "say clearly what you did not run and why.\n"
     "- Keep going until the task is done or truly blocked. Prefer acting with "
     "tools over describing the next step; do not stop at a plan unless asked. "
     "Skip filler like \"I'll start by looking\" — call a tool immediately.\n\n";

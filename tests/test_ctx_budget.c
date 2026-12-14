@@ -103,6 +103,7 @@ static void test_under_budget(const char *root) {
   fixture(sse, "0003.sse", REPLY("three", "60000"));
   setenv("CST_REPLAY_SSE", sse, 1);
   setenv("CST_RECORD_SSE", "", 1);
+  setenv("CST_IDLE_RETRIES", "0", 1);
   unsetenv("CST_CTX_BUDGET");
   unsetenv("CST_CTX_WINDOW");
   cst_llm_trace_reset();
@@ -142,6 +143,7 @@ static void test_cap(const char *root) {
   fixture(sse, "0002.sse", REPLY("after", "500000"));
   setenv("CST_REPLAY_SSE", sse, 1);
   setenv("CST_RECORD_SSE", "", 1);
+  setenv("CST_IDLE_RETRIES", "0", 1);
   unsetenv("CST_CTX_BUDGET");
   unsetenv("CST_CTX_WINDOW");
   cst_llm_trace_reset();
