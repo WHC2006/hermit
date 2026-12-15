@@ -50,6 +50,39 @@ const char *cst_init_prompt(void);
 /* Register the `skill` tool (idempotent). */
 int cst_skills_register_tool(void);
 
+/* --- skill packs (URL / local zip|dir + manifest.json) -------------------
+ *
+ * A pack is a zip (or directory) whose root has manifest.json and SKILL.md.
+ * Install lands under <config>/skills/<name>/ and then uses the normal scan.
+ * manifest.json fields: name, version, description, optional sha256 (content
+ * fingerprint of SKILL.md + other files), optional origin (set on install).
+ * No content skill marketplace and no bundled pack library. */
+
+typedef struct {
+  char name[64];
+  char version[32];
+  char desc[600];
+  char sha256[65];      /* content fingerprint from manifest (may be empty) */
+  char pack_sha256[65]; /* SHA-256 of the zip bytes when installed from zip */
+  char origin[512];     /* URL or path used to install (for /skills update) */
+  char dir[OS_PATH_MAX];
+} cst_skill_pack_info_t;
+
+/* Install from a local zip/dir or https:// URL into <config>/skills/<name>/.
+ * expect_pack_sha256: optional 64-hex of zip bytes (HTTPS / local zip).
+ * Returns 0 on success; fills *out when non-NULL. */
+int cst_skills_pack_install(const char *source, const char *expect_pack_sha256,
+                            cst_skill_pack_info_t *out, char *err,
+                            size_t err_sz);
+/* Reinstall: name uses recorded origin; URL/path is install-with-replace.
+ * Fails when the skill is not already under the config skills dir. */
+int cst_skills_pack_update(const char *name_or_source,
+                           const char *expect_pack_sha256,
+                           cst_skill_pack_info_t *out, char *err,
+                           size_t err_sz);
+/* Packs that have manifest.json under <config>/skills/. Returns count. */
+int cst_skills_pack_list(cst_skill_pack_info_t *out, int max);
+
 /* --- built-ins shipped with the binary --------------------------------
  *
  * A skill is normally a directory of files, found by scanning the workspace
