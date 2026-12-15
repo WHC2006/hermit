@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to Hermit are documented here. Version numbers come from
+`include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
+
+## 1.4.3 — 2026-12-15
+
+Capability-roadmap slice: providers, remote MCP, Android FGS, real PTY,
+native Anthropic/Gemini, and skill packs.
+
+### Providers
+
+- Built-in provider table moves from JSON to **`providers.toml`** (embedded);
+  user overrides at `~/.config/hermit/providers.toml`. Legacy `models.json`
+  still loads at lower precedence. ([#8](https://github.com/WHC2006/hermit/pull/8))
+- `api_style` selects the LLM transport: `openai-compat`, `anthropic-messages`,
+  `gemini-native`.
+
+### LLM backends
+
+- **Anthropic Messages** native streaming + tools
+  (`api_style=anthropic-messages`); builtin `[providers.anthropic]`.
+  ([#12](https://github.com/WHC2006/hermit/pull/12))
+- **Gemini native** streaming via `streamGenerateContent?alt=sse` + tools
+  (`api_style=gemini-native`); `[providers.gemini]` switches to native,
+  `[providers.gemini-openai]` keeps the OpenAI-compat endpoint.
+  ([#14](https://github.com/WHC2006/hermit/pull/14))
+
+### MCP
+
+- Remote **Streamable HTTP** MCP: `url` plus Bearer / static `headers`
+  (no OAuth yet). stdio path unchanged; tools remain `mcp__srv__tool`.
+  ([#9](https://github.com/WHC2006/hermit/pull/9))
+
+### Android & sessions
+
+- **Foreground service** (`dataSync`) so Activity teardown does not always
+  stop the engine; notification opens the current session; disk
+  `resolve_default` resume. ([#10](https://github.com/WHC2006/hermit/pull/10))
+- **Real PTY** + enterable sessions: Hermit owns the PTY master
+  (`posix_openpt` / ConPTY), slave spawns `lazybox sh`; WebUI `/api/pty/*`
+  and SSE `pty_out`/`pty_exit`; WebView VT panel.
+  ([#11](https://github.com/WHC2006/hermit/pull/11))
+
+### Skills
+
+- Skill pack **install / update / list**: zip or local directory with root
+  `manifest.json` (name, version, description, optional sha256); packs land
+  under `<config>/skills/<name>/`. Existing local scan + ≤4KB index +
+  on-demand `skill` tool unchanged. ([#13](https://github.com/WHC2006/hermit/pull/13))
+
+### Docs
+
+- `docs/plugins.md`, `docs/android.md`, `docs/webui.md`, `docs/env_openai.md`
+  updated for the above.
+
+## 1.4.2 — 2026-12-14
+
+Closed most of the 2026-11 review findings (atomic writes, context compact,
+tool truncation reporting, TUI/WebUI hardening). See `docs/review-2026-11.md`.
