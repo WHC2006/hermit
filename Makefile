@@ -259,7 +259,8 @@ TESTS = \
 	tests/test_update \
 	tests/test_lsp \
 	tests/test_os_dir \
-	tests/test_tmpdir
+	tests/test_tmpdir \
+	tests/test_android_fgs
 # test_webui drives the real server; there is nothing to test with the stub.
 ifneq ($(CST_WEBUI),0)
 TESTS += tests/test_webui
@@ -423,6 +424,10 @@ $(SD_DIR)/libsashidown.a: sashidown-lib
 # to produce two binaries from one source, which a .c pattern rule cannot.
 tests/i128_equiv:
 	@sh tests/i128_equiv.sh
+
+# Manifest + Java wiring for Android FGS (no NDK / device required).
+tests/test_android_fgs:
+	@sh tests/test_android_fgs.sh
 
 # Build test binaries with make -j; run them one-by-one for readable logs.
 check: sashidown-lib $(TESTS) tools/calc_cli tools/calc_smoke

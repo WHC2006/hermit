@@ -14,6 +14,15 @@
        the request possible. -->
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+  <!-- Foreground service: keep the single-process engine alive across long
+       turns / jobs when the Activity is backgrounded or destroyed. dataSync
+       is the FGS type for in-process work that is not media or "special use". -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+  <!-- API 33+: posting the FGS notification needs an explicit grant. The
+       service still starts without it; the shade entry may be silent. -->
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
   <application
       android:label="@string/app_name"
       android:icon="@mipmap/ic_launcher"
@@ -24,6 +33,7 @@
     <activity
         android:name=".MainActivity"
         android:exported="true"
+        android:launchMode="singleTop"
         android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
         android:windowSoftInputMode="adjustResize">
       <intent-filter>
@@ -31,6 +41,13 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+
+    <!-- Owns process lifetime for the engine while a turn/job runs. Not
+         exported: only this APK starts it. -->
+    <service
+        android:name=".HermitService"
+        android:exported="false"
+        android:foregroundServiceType="dataSync" />
 
     <!-- The install result arrives as a broadcast (see ForgeInstallResult):
          a PackageInstaller commit is asynchronous, and the user may have

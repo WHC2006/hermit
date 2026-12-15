@@ -406,3 +406,29 @@ Java_xyz_whcself_hermit_Engine_nativeCancel(JNIEnv *env, jclass cls) {
   if (g_web)
     cst_webui_cancel(g_web);
 }
+
+/* Bare id of the open session — the FGS notification deep-link target. */
+JNIEXPORT jstring JNICALL
+Java_xyz_whcself_hermit_Engine_nativeSessionId(JNIEnv *env, jclass cls) {
+  (void)cls;
+  char id[128];
+  id[0] = 0;
+  if (g_agent)
+    cst_agent_session_id(g_agent, id, sizeof(id));
+  return (*env)->NewStringUTF(env, id);
+}
+
+/* Switch the open transcript; 1 when the id is open (or already was). */
+JNIEXPORT jint JNICALL
+Java_xyz_whcself_hermit_Engine_nativeSwitchSession(JNIEnv *env, jclass cls,
+                                                   jstring jid) {
+  (void)cls;
+  if (!g_agent || !jid)
+    return 0;
+  const char *id = (*env)->GetStringUTFChars(env, jid, NULL);
+  if (!id)
+    return 0;
+  int rc = cst_agent_switch_session(g_agent, id);
+  (*env)->ReleaseStringUTFChars(env, jid, id);
+  return rc == 0 ? 1 : 0;
+}

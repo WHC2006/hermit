@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Hermit</string>
+    <string name="fgs_channel_name">引擎保活</string>
+    <string name="fgs_channel_desc">长 turn / 后台任务进行中时保持 Hermit 进程</string>
+    <string name="fgs_title">Hermit</string>
+    <string name="fgs_text_busy">正在处理当前会话…</string>
+    <string name="fgs_text_idle">点此回到当前会话</string>
 </resources>

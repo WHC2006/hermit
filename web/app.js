@@ -3797,6 +3797,17 @@ dom.lightbox.addEventListener("click", () => {
   dom.input.focus();
 })();
 
+/* Android FGS notification tap: the Activity may switch the open session
+ * under us and call this instead of reloading the whole document. */
+window.__hermitResume = async function hermitResume() {
+  try {
+    await loadSessions();
+    await resync();
+  } catch (e) {
+    toast("恢复会话失败：" + (e && e.message ? e.message : e));
+  }
+};
+
 window.addEventListener("beforeunload", () => {
   /* keep the token: the next load picks it up from localStorage */
 });
