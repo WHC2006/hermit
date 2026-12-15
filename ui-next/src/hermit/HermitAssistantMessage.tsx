@@ -352,7 +352,7 @@ function ProcessChain({
   const summary = chainSummary(turn);
   /* ui-chat locale: message.turnProcess.took + duration.compactSeconds */
   const title = isStreaming
-    ? summary
+    ? summary || "正在处理"
     : `已完成，用时 ${formatDuration(sec)}`;
 
   return (
@@ -367,7 +367,11 @@ function ProcessChain({
       >
         <span className="hermit-chain__pulse" aria-hidden />
         <span className="hermit-chain__title">{title}</span>
-        <span className="hermit-chain__hint">{summary}</span>
+        {!isStreaming && summary ? (
+          <span className="hermit-chain__hint">{summary}</span>
+        ) : (
+          <span className="hermit-chain__hint" />
+        )}
         <span className="hermit-chain__chev" aria-hidden>
           {open ? "▴" : "▾"}
         </span>

@@ -79,6 +79,280 @@ body {
   color-scheme: light;
 }
 
+/* —— AppFrame-like: Hermit sidebar | center (chrome + chat + right) —— */
+.hermit-frame {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--h-sidebar-w) minmax(0, 1fr);
+  background: var(--h-bg);
+}
+
+.hermit-center {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--h-bg);
+}
+
+/* Hermit session sidebar — geometry from SidebarRoot / WorkspaceBrowser */
+.hermit-sidebar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  background: var(--h-bg-elev);
+  border-right: 0.5px solid var(--h-line);
+  color: var(--h-fg);
+  font-size: 14px;
+  z-index: 4;
+}
+
+.hermit-sidebar__brand {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 52px;
+  padding: 8px 4px 8px 8px;
+  box-sizing: border-box;
+}
+
+.hermit-sidebar__logo {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: 0.04em;
+  color: var(--h-fg);
+}
+
+.hermit-sidebar__collapse {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--h-muted);
+  cursor: default;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.hermit-sidebar__new {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  margin: 0 3px 8px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  border: 0.5px solid var(--h-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--h-bg-soft) 80%, var(--h-bg-elev));
+  color: var(--h-fg);
+  font: 500 14px/22px var(--h-font);
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.hermit-sidebar__new:hover {
+  background: var(--h-bg-soft);
+}
+
+.hermit-sidebar__new-ico {
+  font-size: 16px;
+  line-height: 1;
+  font-weight: 500;
+}
+
+.hermit-sidebar__section {
+  flex: none;
+  padding: 0 4px;
+  margin-bottom: 4px;
+}
+
+.hermit-sidebar__section-h {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding-left: 8px;
+  color: var(--h-muted);
+  font: 500 12px/20px var(--h-font);
+}
+
+.hermit-sidebar__search {
+  display: block;
+  margin: 2px 0 6px;
+}
+
+.hermit-sidebar__search input {
+  width: 100%;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 0.5px solid var(--h-line);
+  border-radius: 6px;
+  background: var(--h-bg);
+  color: var(--h-fg);
+  font: 13px/1.3 var(--h-font);
+  outline: none;
+}
+
+.hermit-sidebar__search input:focus {
+  border-color: color-mix(in srgb, var(--h-accent) 40%, var(--h-line));
+}
+
+.hermit-sidebar__search input::placeholder {
+  color: var(--h-muted);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.hermit-sidebar__list {
+  list-style: none;
+  margin: 0;
+  padding: 0 2px 8px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.hermit-sidebar__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  margin: 1px 0;
+  padding: 8px 10px 8px 12px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--h-fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.hermit-sidebar__item:hover {
+  background: var(--h-accent-soft);
+}
+
+.hermit-sidebar__item.is-active {
+  background: var(--h-bg-soft);
+}
+
+.hermit-sidebar__item-bar {
+  position: absolute;
+  left: 3px;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+}
+
+.hermit-sidebar__item.is-active .hermit-sidebar__item-bar {
+  background: var(--h-accent);
+}
+
+.hermit-sidebar__item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hermit-sidebar__item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 13px/1.3 var(--h-font);
+}
+
+.hermit-sidebar__item-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-muted);
+  font: 11.5px/1.3 var(--h-font);
+}
+
+.hermit-sidebar__item-time {
+  flex: none;
+  color: var(--h-muted);
+  font: 11px/1.2 var(--h-font);
+}
+
+.hermit-sidebar__empty {
+  padding: 16px 12px;
+  color: var(--h-muted);
+  font: 12.5px/1.4 var(--h-font);
+  text-align: center;
+}
+
+.hermit-sidebar__foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 8px 10px 6px;
+  border-top: 0.5px solid var(--h-line);
+  margin-top: auto;
+}
+
+.hermit-sidebar__conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--h-muted);
+  font: 12px/1.3 var(--h-font);
+}
+
+.hermit-sidebar__conn > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--h-del);
+}
+
+.hermit-sidebar__conn.is-on > i {
+  background: var(--h-accent);
+}
+
+@media (max-width: 720px) {
+  .hermit-frame {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hermit-sidebar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 28px;
+    z-index: 9;
+    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.35);
+  }
+}
+
 /* —— Top chrome —— */
 .hermit-chrome {
   display: flex;
@@ -1018,61 +1292,20 @@ body {
   display: flex !important;
   flex-direction: row !important;
   min-width: 0 !important;
+  width: 100% !important;
 }
 
+/* Hermit owns the wide session rail — hide OpenUI icon/session rail. */
 .hermit-shell .openui-agent-sidebar-container {
-  background: var(--h-bg-elev) !important;
-  border-right: 0.5px solid var(--h-line) !important;
-  width: var(--h-sidebar-w) !important;
-  min-width: var(--h-sidebar-min) !important;
-  max-width: var(--h-sidebar-max) !important;
-  flex: 0 0 var(--h-sidebar-w) !important;
-}
-
-@media (max-width: 1024px) {
-  /* SIDEBAR_AUTO_COLLAPSE — squeeze toward rail feel */
-  .hermit-shell .openui-agent-sidebar-container {
-    width: var(--h-sidebar-collapsed) !important;
-    min-width: var(--h-sidebar-collapsed) !important;
-    max-width: var(--h-sidebar-collapsed) !important;
-    flex-basis: var(--h-sidebar-collapsed) !important;
-  }
-}
-
-@media (max-width: 768px) {
-  .hermit-shell .openui-agent-sidebar-container {
-    position: absolute !important;
-    z-index: 8;
-    height: 100%;
-    width: var(--h-sidebar-w) !important;
-    min-width: var(--h-sidebar-w) !important;
-    max-width: var(--h-sidebar-max) !important;
-    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.35);
-  }
-}
-
-.hermit-shell .openui-agent-sidebar-header__agent-name,
-.hermit-shell .openui-agent-sidebar-header {
-  color: var(--h-fg);
-}
-
-.hermit-shell .openui-agent-new-chat-button,
-.hermit-shell .openui-agent-new-chat-button--selected {
-  border-radius: 10px !important;
-  border: 1px solid var(--h-line) !important;
-  background: var(--h-accent-soft) !important;
-  color: var(--h-fg) !important;
-}
-
-.hermit-shell .openui-agent-sidebar-item {
-  border-radius: 8px !important;
-  margin: 2px 6px !important;
-  color: var(--h-fg) !important;
-}
-
-.hermit-shell .openui-agent-sidebar-item--selected {
-  background: var(--h-bg-soft) !important;
-  box-shadow: inset 2px 0 0 var(--h-accent);
+  display: none !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 0 !important;
+  flex: 0 0 0 !important;
+  overflow: hidden !important;
+  border: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
 }
 
 .hermit-shell .openui-agent-thread-message-user,
@@ -1170,10 +1403,12 @@ body {
   color: var(--h-fg);
 }
 
+/* Hermit chrome already owns title/mode — hide OpenUI duplicate headers. */
 .hermit-shell .openui-agent-thread-header,
-.hermit-shell .openui-shell-thread-header {
-  border-bottom: 1px solid var(--h-line) !important;
-  background: transparent !important;
+.hermit-shell .openui-shell-thread-header,
+.hermit-shell [class*="thread-header"],
+.hermit-shell [class*="ThreadHeader"] {
+  display: none !important;
 }
 
 .hermit-shell .openui-agent-mascot,

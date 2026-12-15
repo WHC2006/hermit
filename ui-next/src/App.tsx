@@ -14,6 +14,8 @@ import {
   HermitToolCallTimelineNull,
   HermitUserMessage,
 } from "./hermit/HermitAssistantMessage";
+import { HermitSidebar } from "./hermit/HermitSidebar";
+import { ThreadBridge } from "./hermit/ThreadBridge";
 import { createHermitLLM } from "./hermit/llm";
 import { createHermitStorage } from "./hermit/storage";
 import { hermitApi, type HermitState } from "./hermit/api";
@@ -133,6 +135,8 @@ export function App() {
   const [rightTab, setRightTab] = useState<"start" | "changes" | "ctx">("start");
   const [viewTab, setViewTab] = useState<"chat" | "trace">("chat");
   const [rightW, setRightW] = useState(0);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [chatEpoch, setChatEpoch] = useState(0);
 
   useEffect(() => {
     const calc = () => {
@@ -148,6 +152,8 @@ export function App() {
   useEffect(() => {
     try {
       if (localStorage.getItem(THEME_KEY) == null) setPreference("dark");
+      /* Prefer OpenUI sidebar collapsed; Hermit owns the wide session rail. */
+      localStorage.setItem("openui-agent-sidebar-open", "false");
     } catch {
       setPreference("dark");
     }
@@ -170,16 +176,41 @@ export function App() {
       const s = await hermitApi.state();
       setState(s);
       setErr("");
+      if (s.session && !sessionId) setSessionId(s.session);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [sessionId]);
 
   useEffect(() => {
     void refresh();
     const t = setInterval(() => void refresh(), 4000);
     return () => clearInterval(t);
   }, [refresh]);
+
+  const selectSession = async (id: string) => {
+    if (id === sessionId) return;
+    try {
+      await hermitApi.switchSession(id);
+      setSessionId(id);
+      setChatEpoch((n) => n + 1);
+      await refresh();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const newSession = async () => {
+    try {
+      const r = await hermitApi.newSession();
+      const id = r.session || (await hermitApi.state()).session || null;
+      setSessionId(id);
+      setChatEpoch((n) => n + 1);
+      await refresh();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   useEffect(() => {
     const onNeedKey = () => setNeedKey(true);
@@ -260,9 +291,17 @@ export function App() {
         } as CSSProperties
       }
     >
+      <div className="hermit-frame">
+      <HermitSidebar
+        currentId={sessionId}
+        connected={!err && !!state}
+        onSelect={(id) => void selectSession(id)}
+        onNew={() => void newSession()}
+        width={SIDEBAR_DEFAULT}
+      />
+      <div className="hermit-center">
       <header className="hermit-chrome">
         <div className="hermit-chrome__left">
-          <span className="hermit-brand">Hermit</span>
           <nav className="hermit-views" aria-label="视图">
             <button
               type="button"
@@ -384,6 +423,7 @@ export function App() {
       <div className="hermit-main">
         <div className="chat-host">
           <AgentInterface
+            key={`${sessionId || "none"}-${chatEpoch}`}
             llm={llm}
             storage={storage}
             agentName="Hermit"
@@ -397,7 +437,7 @@ export function App() {
               ToolCallTimeline: HermitToolCallTimelineNull,
             }}
           >
-            <AgentInterface.ThreadHeader showChatTitle />
+            <ThreadBridge sessionId={sessionId} />
             <AgentInterface.Welcome
               title="Hermit"
               description="对话是主舞台。选下面工具卡，或直接输入。"
@@ -518,6 +558,8 @@ export function App() {
             </div>
           </aside>
         ) : null}
+      </div>
+      </div>
       </div>
 
       <footer className="hermit-telemetry" aria-label="遥测">

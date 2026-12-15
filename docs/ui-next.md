@@ -56,6 +56,7 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 
 **布局/交互**对齐官方 `ui-layout/columns.ts` 与 `ui-conversation` / `ui-chat`（侧栏 280、中栏保底 400、右栏默认 45% 视口且 ≥300、正文 ≤880、composer ≤912）；**配色黑白灰**（官方 brand-primary 近黑/近白，不抄绿）。
 
+- **自有侧栏** `HermitSidebar`（280px：品牌 / 新会话 / 工作区搜索 / 会话列表 / 已连接）；隐藏 OpenUI 窄轨
 - 三栏比例 + 对话|轨迹页签；右辅栏按 `computeColumns` 同序收缩
 - 过程链文案/收展：`已完成，用时`、分析/命令步骤默认收起可点开
 - 文件编辑条、开始工具卡、底栏遥测
