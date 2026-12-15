@@ -29,7 +29,7 @@
   --h-sidebar-collapsed: 56px;
   --h-center-min: 400px;
   --h-right-w: 0px;
-  --h-right-min: 300px;
+  --h-right-min: 260px;
   --h-chat-content-max: 880px;
   --h-composer-max: 912px;
   --h-composer-side: 16px;
@@ -772,8 +772,11 @@ body {
 }
 
 .hermit-right {
+  /* Width comes only from --h-right-w (layout.ts); do not also force
+   * --h-right-min here — that made the rail wider than computeRightbarWidth. */
   width: var(--h-right-w);
-  min-width: var(--h-right-min);
+  min-width: 0;
+  max-width: var(--h-right-w);
   max-width: 70vw;
   flex-shrink: 0;
   display: flex;

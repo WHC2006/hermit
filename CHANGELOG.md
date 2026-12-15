@@ -3,6 +3,20 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.7 — 2026-12-15
+
+### Fix
+
+- Android WebView default `/` now loads **UI Next** (`ui-next.html`) when the
+  APK assets include it; classic shell moves to `/classic` (same as desktop).
+  1.4.6 APKs already packaged `assets/web/ui-next.*` but still opened
+  `index.html`.
+- UI Next right rail narrowed (DSH shrink order kept; prefer ~320px / ~28%
+  viewport instead of ~45%, and stop CSS `min-width: 300` from fighting the
+  computed width).
+- Release: Gitea tag sync is `continue-on-error` + unshallow fetch so a
+  mirror rejection no longer marks a successful GitHub publish as failed.
+
 ## 1.4.6 — 2026-12-15
 
 ### Fix

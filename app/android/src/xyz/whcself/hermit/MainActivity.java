@@ -104,7 +104,7 @@ public class MainActivity extends Activity {
                 String host = req.getUrl().getHost();
                 if (host == null || !host.endsWith("hermit.local")) return null;
                 String path = req.getUrl().getPath();
-                if (path == null || path.isEmpty() || path.equals("/")) path = "/index.html";
+                path = mapShellPath(path);
                 String name = path.startsWith("/") ? path.substring(1) : path;
                 byte[] body = assets.get(name);
                 if (body == null) {
@@ -345,6 +345,25 @@ public class MainActivity extends Activity {
             return insets;
         });
         view.requestApplyInsets();
+    }
+
+    /**
+     * Match desktop webui routing: default {@code /} is UI Next when the
+     * bundle is in the APK; classic Chinese shell lives at {@code /classic}.
+     * 1.4.6 APKs already shipped {@code ui-next.*} under assets/web but still
+     * mapped {@code /} → {@code index.html}, so the WebView looked "old".
+     */
+    private String mapShellPath(String path) {
+        if (path == null || path.isEmpty() || path.equals("/")) {
+            return assets.containsKey("ui-next.html") ? "/ui-next.html" : "/index.html";
+        }
+        if (path.equals("/ui-next") || path.equals("/ui-next/")) {
+            return assets.containsKey("ui-next.html") ? "/ui-next.html" : "/index.html";
+        }
+        if (path.equals("/classic") || path.equals("/classic/")) {
+            return "/index.html";
+        }
+        return path;
     }
 
     /** Read the page into memory once: a WebView asset fetch would otherwise

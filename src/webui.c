@@ -1226,8 +1226,8 @@ static int h_ui_next(cst_http_conn_t *c, void *ud) {
         "<code>$(dirname $(command -v hermit))/web/</code></li>"
         "<li>临时：经典壳 <a href=\"/classic\">/classic</a></li></ol>"
         "<p>Release：<a "
-        "href=\"https://github.com/WHC2006/hermit/releases/tag/v1.4.6\">"
-        "v1.4.6</a></p></body>";
+        "href=\"https://github.com/WHC2006/hermit/releases/tag/v1.4.7\">"
+        "v1.4.7</a></p></body>";
     return cst_http_send(c, 503, "text/html; charset=utf-8", help,
                          sizeof(help) - 1);
   }
