@@ -432,8 +432,12 @@ jobs:
       # find release" when target_commitish is missing there. Push the tag
       # (and its objects) first, then upload assets. Soft-fail the mirror so a
       # Gitea outage never hides a successful GitHub publish.
+      # Soft-fail: GitHub Release is already published above. A lagging or
+      # shallow-rejecting Gitea must not mark the whole publish job failed
+      # (v1.4.5/1.4.6 concluded failure solely on "shallow update not allowed").
       - name: Sync tag to Gitea
         if: ${{ env.GITEA_TOKEN != '' }}
+        continue-on-error: true
         env:
           CST_GITEA: https://git.whcself.xyz
           CST_REPO: WHC/Hermit
@@ -450,6 +454,8 @@ jobs:
             '  *) printf "%s\n" "$GITEA_TOKEN" ;;' \
             'esac' >"$ask"
           chmod 700 "$ask"
+          # Actions checkouts are shallow; Gitea rejects shallow tag updates.
+          git fetch --unshallow --tags 2>/dev/null || git fetch --tags || true
           echo "==> push $TAG to $CST_GITEA/$CST_REPO"
           GIT_ASKPASS="$ask" GIT_TERMINAL_PROMPT=0 \
             git push --force "https://${host}/${CST_REPO}.git" \
