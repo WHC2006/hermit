@@ -1,19 +1,23 @@
-/* Hermit UI Next — DSH layout (green accent, three-pane, dense telemetry) */
+/* Hermit UI Next — layout density from Harness; palette is neutral grayscale.
+   Official DSH `--dsw-alias-brand-primary` is near-black (light) / near-white (dark),
+   not green. Hermit keeps black/white/gray only (no brand green/blue). */
 
 :root {
-  --h-bg: #0a0b0d;
-  --h-bg-elev: #111317;
-  --h-bg-soft: #171a1f;
-  --h-fg: #e8eaef;
-  --h-muted: #8b93a7;
-  --h-line: rgba(255, 255, 255, 0.08);
-  /* DSH-like green emphasis; brand wordmark stays Hermit */
-  --h-accent: #22c55e;
-  --h-accent-soft: rgba(34, 197, 94, 0.14);
-  --h-accent-strong: #16a34a;
-  --h-user: #1a2420;
-  --h-danger: #ef6666;
-  --h-add: #3dd68c;
+  --h-bg: #0f0f0f; /* ~ neutral-900 */
+  --h-bg-elev: #151517; /* boot dark canvas from ui-theme boot-theme.ts */
+  --h-bg-soft: #212123; /* ~ neutral-850 */
+  --h-fg: #f5f5f5; /* ~ neutral-100 */
+  --h-muted: #a2a4a6; /* ~ neutral-400 */
+  --h-line: rgba(255, 255, 255, 0.1);
+  /* Primary action = light ink on dark (official brand-primary dark path) */
+  --h-accent: #fafafa; /* ~ neutral-50 */
+  --h-accent-soft: rgba(255, 255, 255, 0.08);
+  --h-accent-strong: #ffffff;
+  --h-accent-ink: #0f0f0f; /* text on accent fill */
+  --h-user: #1c1c1c;
+  --h-danger: #c8c8c8; /* fail still readable; no red brand */
+  --h-add: #e8e8e8;
+  --h-del: #7f8287; /* ~ neutral-500 */
   --h-radius: 12px;
   --h-font: "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC",
     ui-sans-serif, system-ui, sans-serif;
@@ -22,18 +26,20 @@
 }
 
 .hermit-shell[data-theme="light"] {
-  --h-bg: #f3f4f6;
+  --h-bg: #fafafa;
   --h-bg-elev: #ffffff;
-  --h-bg-soft: #eef0f3;
-  --h-fg: #14171f;
-  --h-muted: #6b7385;
-  --h-line: rgba(15, 18, 28, 0.1);
-  --h-accent: #16a34a;
-  --h-accent-soft: rgba(22, 163, 74, 0.12);
-  --h-accent-strong: #15803d;
-  --h-user: #e6f4ea;
-  --h-danger: #c24141;
-  --h-add: #15803d;
+  --h-bg-soft: #f0f0f0;
+  --h-fg: #0f0f0f;
+  --h-muted: #545557;
+  --h-line: rgba(0, 0, 0, 0.1);
+  --h-accent: #0f0f0f; /* near-black primary fill (official light brand-primary) */
+  --h-accent-soft: rgba(0, 0, 0, 0.06);
+  --h-accent-strong: #000000;
+  --h-accent-ink: #fafafa;
+  --h-user: #ececec;
+  --h-danger: #3c3c3d;
+  --h-add: #292929;
+  --h-del: #7f8287;
 }
 
 html,
@@ -96,7 +102,7 @@ body {
   letter-spacing: 0.08em;
   font-size: 13px;
   text-transform: uppercase;
-  color: var(--h-accent);
+  color: var(--h-fg);
 }
 
 .plan-build {
@@ -119,7 +125,7 @@ body {
 
 .plan-build button[aria-pressed="true"] {
   background: var(--h-accent);
-  color: #04140a;
+  color: var(--h-accent-ink);
   font-weight: 600;
 }
 
@@ -863,7 +869,7 @@ body {
 }
 
 .hermit-edit__del {
-  color: var(--h-danger);
+  color: var(--h-del);
 }
 
 .hermit-edit__path {
@@ -914,7 +920,7 @@ body {
   padding: 10px 14px;
   border-radius: 18px 18px 6px 18px;
   background: var(--h-user);
-  border: 1px solid color-mix(in srgb, var(--h-accent) 18%, var(--h-line));
+  border: 1px solid var(--h-line);
   font: 14px/1.5 var(--h-font);
   white-space: pre-wrap;
   word-break: break-word;
@@ -1028,7 +1034,7 @@ body {
 
 .hermit-shell .openui-agent-thread-composer__submit-button {
   background: var(--h-accent) !important;
-  color: #04140a !important;
+  color: var(--h-accent-ink) !important;
   border-radius: 999px !important;
 }
 

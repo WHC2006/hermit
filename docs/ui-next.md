@@ -52,18 +52,18 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 | `GET /api/sessions` / `POST …/new` / `…/switch` | 线程列表与切换 |
 | `GET /api/session` | 历史消息灌入 OpenUI storage |
 
-## 视觉目标（Harness / DSH-like）
+## 视觉目标（Harness 布局 · Hermit 灰阶）
 
-对齐 DeepSeek Harness 布局安排（品牌仍是 Hermit，**绿色强调**）：
+**布局/密度**对齐官方 DeepSeek Harness 包结构（`ui-layout` 三栏、`ui-chat` 过程链文案、`ui-theme` token 分层），**配色不抄 DSHU 截图绿**：Hermit 用黑白灰阶。官方 `--dsw-alias-brand-primary` 本身就是近黑/近白，不是绿。
 
 - 三栏：左会话侧栏 · 中对话 · 可选右辅栏（开始 / 改动 / 上下文）
-- 过程链：「已完成，用时 Ns」→ 思考块 + 运行命令卡（绿点）
-- 文件编辑条：「已编辑 path」+绿/-红
+- 过程链：「已完成，用时 Ns」→ 思考块 + 运行命令卡（灰阶状态点）
+- 文件编辑条：「已编辑 path」+亮/-暗灰
 - 开始页工具卡（欢迎态 / 右栏「开始」）
 - 底栏遥测（usage / ctx / approval）
 - 深色主界面、干净顶栏 + 主题与右栏开关、大输入、用户气泡
 
-布局拆解见商店文档 `docs/dsh-layout-breakdown.md`（对照 `media/dsh-refs/`）。
+源码对照与配色说明见商店 `docs/dsh-layout-breakdown.md`、`internal/dsh-source-palette.md`。
 
 ## 对话内过程轨（P0）
 
