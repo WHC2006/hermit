@@ -51,6 +51,10 @@ vendor/sashidown/libsashidown-mingw.a
 vendor/sashidown/.cc
 .gen/
 .build-tmp/
+# Local OUI sidecar clone (scripts/run_oui_demo.sh) and UI Next deps
+.cache/
+ui-next/node_modules/
+ui-next/dist/
 
 # the engine as a static library (built by `make`)
 libcstcore.a

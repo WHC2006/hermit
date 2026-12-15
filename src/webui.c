@@ -1052,6 +1052,49 @@ static int wui_serve_file(cst_http_conn_t *c, wui_t *w, const char *path) {
   return rc;
 }
 
+/* UI Next (OpenUI shell) keeps a multi-MiB JS/CSS bundle on disk so it is
+ * not hex-dumped into .gen/web_assets.inc. Try --web-dev root, CST_WEB_ROOT,
+ * ./web, and <exe>/web. */
+static int wui_ui_next_disk(cst_http_conn_t *c, wui_t *w, const char *rel) {
+  if (!rel || strncmp(rel, "ui-next", 7) != 0)
+    return -1;
+  char path[512];
+  if (rel[0] == '/')
+    snprintf(path, sizeof(path), "%s", rel);
+  else
+    snprintf(path, sizeof(path), "/%s", rel);
+
+  const char *env = hermit_getenv("WEB_ROOT");
+  static char exe_web[OS_PATH_MAX];
+  exe_web[0] = 0;
+  {
+    char dir[OS_PATH_MAX];
+    if (os_exe_dir(dir, sizeof(dir)) == 0)
+      snprintf(exe_web, sizeof(exe_web), "%s/web", dir);
+  }
+
+  const char *roots[4];
+  int n = 0;
+  if (w->root && w->root[0])
+    roots[n++] = w->root;
+  if (env && env[0])
+    roots[n++] = env;
+  roots[n++] = "web";
+  if (exe_web[0])
+    roots[n++] = exe_web;
+
+  const char *saved = w->root;
+  for (int i = 0; i < n; i++) {
+    w->root = roots[i];
+    if (wui_serve_file(c, w, path) == 0) {
+      w->root = saved;
+      return 0;
+    }
+  }
+  w->root = saved;
+  return -1;
+}
+
 static int wui_serve_asset(cst_http_conn_t *c, wui_t *w, const char *path) {
   const char *rel = path[0] == '/' ? path + 1 : path;
   if (!rel[0])
@@ -1063,7 +1106,15 @@ static int wui_serve_asset(cst_http_conn_t *c, wui_t *w, const char *path) {
       return cst_http_send(c, 200, wui_assets[i].ctype, wui_assets[i].data,
                            wui_assets[i].len);
   }
+  /* OpenUI-based preview assets (not embedded when large). */
+  if (strncmp(rel, "ui-next", 7) == 0)
+    return wui_ui_next_disk(c, w, rel);
   return -1;
+}
+
+/* Independent OpenUI×Hermit shell — does not replace /. */
+static int h_ui_next(cst_http_conn_t *c, void *ud) {
+  return wui_serve_asset(c, ud, "/ui-next.html");
 }
 
 static int wui_auth(const cst_http_req_t *req, void *ud);
@@ -3292,6 +3343,8 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
     size_t max_body;
   } table[] = {
       {"GET", "/", h_asset, 0},
+      {"GET", "/ui-next", h_ui_next, 0},
+      {"GET", "/ui-next/", h_ui_next, 0},
       {"GET", "/api/state", h_state, 0},
       {"GET", "/api/task", h_task_get, 0},
       {"POST", "/api/task", h_task_control, 0},
@@ -3360,6 +3413,8 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
   /* the shell page and its assets carry no token (app.js reads it from the
    * URL and sets the cookie); h_asset checks /api/attach/ itself */
   routes[0].auth = 0;
+  routes[1].auth = 0; /* /ui-next */
+  routes[2].auth = 0; /* /ui-next/ */
   routes[want - 1].auth = 0;
   return want;
 }

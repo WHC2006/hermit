@@ -1,0 +1,91 @@
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--openui-color-bg, #f7f7f5);
+  color: var(--openui-color-fg, #111);
+}
+
+.hermit-chrome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--openui-color-fg, #111) 12%, transparent);
+  background: color-mix(in srgb, var(--openui-color-bg, #fff) 92%, #111);
+  font: 12.5px/1.4 ui-sans-serif, system-ui, sans-serif;
+}
+
+.hermit-chrome strong {
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.hermit-chrome .muted {
+  opacity: 0.6;
+}
+
+.hermit-chrome a {
+  color: inherit;
+  text-underline-offset: 2px;
+}
+
+.hermit-chrome .spacer {
+  flex: 1;
+}
+
+.plan-build {
+  display: inline-flex;
+  border: 1px solid color-mix(in srgb, var(--openui-color-fg, #111) 18%, transparent);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.plan-build button {
+  border: 0;
+  background: transparent;
+  padding: 4px 12px;
+  font: inherit;
+  cursor: pointer;
+  opacity: 0.55;
+}
+
+.plan-build button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--openui-color-fg, #111) 10%, transparent);
+  opacity: 1;
+  font-weight: 600;
+}
+
+.hermit-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.hermit-shell .chat-host {
+  flex: 1;
+  min-height: 0;
+}
+
+.hermit-shell .chat-host > * {
+  height: 100%;
+}
+
+.need-key {
+  margin: 12px 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #c45c26;
+  background: #fff6f0;
+  color: #5c2b12;
+  font: 13px/1.45 ui-sans-serif, system-ui, sans-serif;
+}
+
+.need-key code {
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
