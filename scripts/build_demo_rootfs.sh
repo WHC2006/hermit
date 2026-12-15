@@ -298,7 +298,7 @@ configure() {
     PROVIDER="$provider"
     # The relay in the page upgrades http -> https itself, so the guest needs
     # the plain-HTTP spelling of the same endpoint. Provider table is in
-    # src/models_builtin.json; keep this in sync with it.
+    # src/providers.toml; keep this in sync with it.
     case "$provider" in
         minimax)      API_BASE=http://api.minimax.cn/v1 ; MODEL=MiniMax-M2.7 ;;
         deepseek)     API_BASE=http://api.deepseek.com/v1 ; MODEL=deepseek-flash ;;

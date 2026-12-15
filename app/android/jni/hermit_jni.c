@@ -279,7 +279,7 @@ Java_xyz_whcself_hermit_Engine_nativeStart(JNIEnv *env, jclass cls,
   cfg.max_steps = CST_DEFAULT_MAX_STEPS;
 
   /* Ask the C side for the defaults the CLI would compute: provider, model,
-   * api_base, effort all come from settings.json + models.json, so the
+   * api_base, effort all come from settings.json + providers.toml, so the
    * phone behaves exactly like the desktop for the same account. */
   cst_agent_config_defaults(&cfg);
 

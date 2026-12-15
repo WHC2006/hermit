@@ -162,6 +162,7 @@ set(CST_CORE_SOURCES
   src/mm_tool.c
   src/models.c
   src/model_registry.c
+  src/toml_mini.c
   src/metrics.c
   src/math_kernel.c
   src/cst_i128.c
@@ -178,10 +179,10 @@ set(CST_CORE_SOURCES
   src/forge/cli.c
 )
 
-# Built-in model data as a C byte list (included by model_registry.c).
+# Built-in providers.toml as a C byte list (included by model_registry.c).
 set(CST_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/gen")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/models_builtin.json")
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/providers.toml")
 
 # The WebUI shell (web/*) as C byte arrays, the same trick as the model data.
 file(GLOB CST_WEB_ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/web/*")
@@ -218,7 +219,7 @@ else()
   list(APPEND CST_CORE_SOURCES src/webui.c)
 endif()
 
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/models_builtin.json" _cst_models_hex HEX)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/providers.toml" _cst_models_hex HEX)
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _cst_models_hex "${_cst_models_hex}")
 file(WRITE "${CST_GEN_DIR}/models_builtin.inc" "${_cst_models_hex}\n")
 include_directories("${CST_GEN_DIR}")
@@ -548,6 +549,7 @@ set(_CST_CORE_TESTS test_llm_body test_llm_retry test_prefix_stable test_sse_dec
     test_shell test_diff test_tools_fs test_tools_ext test_exa test_refactor
     test_registry
     test_undo test_config test_ctx_budget test_models test_model_registry
+    test_toml_mini
     test_provider_switch
     test_sandbox
     test_keymap test_shell_compact test_skills

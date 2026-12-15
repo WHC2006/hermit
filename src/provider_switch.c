@@ -210,6 +210,8 @@ int cst_ps_switch_provider(cst_agent_config_t *cfg, const char *name,
     snprintf(err, err_sz, "unknown provider '%.64s'", name ? name : "");
     return CST_PS_UNKNOWN;
   }
+  if (cst_provider_proto_check(p->name, err, err_sz) != 0)
+    return CST_PS_UNKNOWN;
   char k[512];
   int flags = 0;
   char(*ids)[128] = calloc(CST_PS_MAX_MODELS, sizeof(*ids));

@@ -33,6 +33,7 @@ test on aarch64). macOS and WSL are checked by hand with the list below.
 |---|---|
 | API keys (one per provider, entered in the TUI or with `--ask-key`) | `$XDG_CONFIG_HOME/hermit/credentials` (default `~/.config/hermit/`), mode 0600; a legacy `cst-agent/` is read while `hermit/` is absent |
 | Last provider, models, effort and approval mode | `$XDG_CONFIG_HOME/hermit/settings.json` |
+| Provider overrides (TOML; beats built-in presets) | `$XDG_CONFIG_HOME/hermit/providers.toml` (legacy `models.json` still read, lower precedence) |
 | Sessions, undo snapshots, exports | `<workspace>/.agent/` (git-ignored automatically) |
 | Saved permission rules | `<workspace>/.agent/permissions.json` |
 | Project notes injected into the prompt | `<workspace>/AGENTS.md` (or `CST.md`) |
