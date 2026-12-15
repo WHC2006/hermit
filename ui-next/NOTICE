@@ -1,0 +1,26 @@
+Hermit UI Next — OpenUI attribution
+===================================
+
+Product name: Hermit (this repository). The UI Next preview is not an OpenAI,
+ChatGPT, or Thesys product; it only reuses OpenUI open-source components.
+
+This preview shell (`ui-next/`) uses MIT-licensed OpenUI packages and patterns
+from Thesys / open-intelligent-ui:
+
+  - @openuidev/react-ui
+  - @openuidev/react-headless (transitive)
+  - @ag-ui/core (transitive)
+  - AgentInterface shell patterns from
+    https://github.com/thesysdev/open-intelligent-ui
+
+Upstream license text is copied at:
+
+  - ui-next/LICENSE-MIT-openui.txt  (Thesys Inc. MIT, 2026)
+  - Also see each package's LICENSE under node_modules when building.
+
+Attribution for end users is this NOTICE (and docs/ui-next.md), not an
+in-app marketing footer.
+
+Hermit (this repository) remains under its own license (MPL-2.0). The OpenUI
+MIT terms apply to the OpenUI-derived UI Next sources and vendored CSS/JS
+emitted into `web/ui-next.*` by `ui-next`'s build.

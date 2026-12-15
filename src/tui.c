@@ -1003,6 +1003,78 @@ static void draw_input_f(tui_t *t) {
   doupdate();
 }
 
+static void draw_ask_pane(tui_t *t) {
+  if (!t->ask_log)
+    return;
+  werase(t->ask_log);
+  int h = 0, w = 0;
+  getmaxyx(t->ask_log, h, w);
+  if (h < 1 || w < 4)
+    return;
+  const char *title = t->side_focus ? "[side-ask FOCUSED]" : "[side-ask]";
+  if (HAS_COLOR())
+    wattron(t->ask_log, COLOR_PAIR(CP_PRIMARY) | A_BOLD);
+  mvwaddnstr(t->ask_log, 0, 0, title, w);
+  if (HAS_COLOR())
+    wattroff(t->ask_log, COLOR_PAIR(CP_PRIMARY) | A_BOLD);
+  cst_buf_t view = {0};
+  if (t->ask_hist.buf && t->ask_hist.len)
+    cst_buf_append(&view, t->ask_hist.buf, t->ask_hist.len);
+  if (t->ask_live.buf && t->ask_live.len) {
+    if (view.len)
+      cst_buf_puts(&view, "\n");
+    cst_buf_append(&view, t->ask_live.buf, t->ask_live.len);
+  }
+  const char *s =
+      view.buf ? view.buf : "(read-only fork; /side-ask ask; Tab focus)";
+  int row = 1;
+  while (s && *s && row < h) {
+    size_t n = 0;
+    while (s[n] && s[n] != '\n' && (int)n < w)
+      n++;
+    mvwaddnstr(t->ask_log, row, 0, s, (int)n);
+    row++;
+    if (s[n] == '\n')
+      s += n + 1;
+    else if (s[n])
+      s += n;
+    else
+      break;
+  }
+  if (cst_side_ask_busy(t->side_ask) && row < h) {
+    if (HAS_COLOR())
+      wattron(t->ask_log, COLOR_PAIR(CP_MUTED));
+    mvwaddnstr(t->ask_log, row, 0, "...", w);
+    if (HAS_COLOR())
+      wattroff(t->ask_log, COLOR_PAIR(CP_MUTED));
+  }
+  cst_buf_free(&view);
+  wnoutrefresh(t->ask_log);
+
+  if (!t->ask_input)
+    return;
+  werase(t->ask_input);
+  getmaxyx(t->ask_input, h, w);
+  box(t->ask_input, 0, 0);
+  const char *prompt = t->side_focus ? "> " : "  ";
+  int px = 1 + (int)strlen(prompt);
+  int room = w - px - 1;
+  if (room < 1)
+    room = 1;
+  mvwaddnstr(t->ask_input, 1, 1, prompt, w - 2);
+  if (t->ask_in_len > 0)
+    mvwaddnstr(t->ask_input, 1, px, t->ask_inbuf, room);
+  if (t->side_focus) {
+    int cx = px + (int)utf8_cols(t->ask_inbuf, t->ask_cur);
+    if (cx >= w - 1)
+      cx = w - 2;
+    if (cx < 1)
+      cx = 1;
+    wmove(t->ask_input, 1, cx);
+  }
+  wnoutrefresh(t->ask_input);
+}
+
 void redraw_all(tui_t *t) {
   tui_lock(t);
   /* Layout re-measures the transcript, so it belongs under the same lock. */
@@ -1013,6 +1085,7 @@ void redraw_all(tui_t *t) {
   draw_log(t);
   draw_todo(t);
   draw_side(t);
+  draw_ask_pane(t);
   draw_status(t);
   draw_input(t);
   tui_unlock(t);
@@ -1316,8 +1389,8 @@ void apply_mouse(const tui_t *t) {
 }
 
 static void free_windows(tui_t *t) {
-  WINDOW **ws[] = {&t->header, &t->logw, &t->status,
-                   &t->input,  &t->todow, &t->side};
+  WINDOW **ws[] = {&t->header,   &t->logw,     &t->status, &t->input,
+                   &t->todow,    &t->side,     &t->ask_log, &t->ask_input};
   for (size_t i = 0; i < sizeof(ws) / sizeof(ws[0]); i++)
     drop_win(ws[i]);
 }
@@ -1343,9 +1416,12 @@ static void layout(tui_t *t) {
   t->paint_h = t->paint_w = 0;
   t->home = is_home(t);
   t->side_w = 0;
+  t->ask_w = 0;
   t->todo_rows = 0;
   int pad = t->rows >= 20 ? 1 : 0;
   int topbar = (!t->home && t->rows >= 12) ? 1 : 0;
+  /* 旁问 split hides Seat Deck and needs a wide terminal. */
+  int split = !t->home && t->show_side_ask && t->cols >= 100;
 
   if (t->home) {
     t->in_w = t->cols - 8 < 72 ? t->cols - 8 : 72;
@@ -1353,9 +1429,11 @@ static void layout(tui_t *t) {
       t->in_w = t->cols - 2;
     t->in_x = (t->cols - t->in_w) / 2;
   } else {
-    if (t->show_side && t->cols >= 110)
+    if (!split && t->show_side && t->cols >= 110)
       t->side_w = clampi(t->cols / 5, 28, 36);
-    int mw = t->cols - t->side_w;
+    if (split)
+      t->ask_w = t->cols / 2;
+    int mw = t->cols - t->side_w - t->ask_w;
     t->in_x = 1;
     t->in_w = mw - 2;
   }
@@ -1377,10 +1455,10 @@ static void layout(tui_t *t) {
     t->logw = tui_newwin(t->rows - 1, t->cols, 0, 0);
     t->status = tui_newwin(1, t->cols - 2, t->rows - 1, 1);
   } else {
-    int mw = t->cols - t->side_w;
+    int mw = t->cols - t->side_w - t->ask_w;
     t->in_y = t->rows - 1 - t->in_h;
     int total = 0;
-    int open = t->show_todo && !t->side_w ? todo_open_items(t->todo, &total) : 0;
+    int open = t->show_todo && !t->side_w && !split ? todo_open_items(t->todo, &total) : 0;
     if (open && t->rows >= 16)
       t->todo_rows = 1 + (total < TODO_PANEL_MAX ? total : TODO_PANEL_MAX);
     t->log_x = 1;
@@ -1399,6 +1477,27 @@ static void layout(tui_t *t) {
     /* Sidebar runs the full height, OpenCode-style. */
     if (t->side_w)
       t->side = tui_newwin(t->rows, t->side_w, 0, mw);
+    if (split) {
+      int ax = mw;
+      t->ask_log_x = ax + 1;
+      t->ask_log_y = topbar;
+      t->ask_in_h = t->in_h;
+      t->ask_in_y = t->in_y;
+      t->ask_in_x = ax + 1;
+      t->ask_in_w = t->ask_w - 2;
+      t->ask_log_h = t->ask_in_y - t->ask_log_y;
+      if (t->ask_log_h < 1)
+        t->ask_log_h = 1;
+      if (topbar) {
+        /* Extend header across both panes when split. */
+        drop_win(&t->header);
+        t->header = tui_newwin(1, t->cols - t->side_w, 0, 0);
+      }
+      t->ask_log = tui_newwin(t->ask_log_h, t->ask_w - 2, t->ask_log_y,
+                              t->ask_log_x);
+      t->ask_input =
+          tui_newwin(t->ask_in_h, t->ask_in_w, t->ask_in_y, t->ask_in_x);
+    }
   }
   t->input = tui_newwin(t->in_h, t->in_w, t->in_y, t->in_x);
   if (HAS_COLOR()) {
@@ -1409,6 +1508,10 @@ static void layout(tui_t *t) {
       wbkgdset(t->header, COLOR_PAIR(CP_TOPBAR));
     if (t->side)
       wbkgdset(t->side, COLOR_PAIR(CP_SIDE));
+    if (t->ask_log)
+      wbkgdset(t->ask_log, COLOR_PAIR(CP_PANEL));
+    if (t->ask_input)
+      wbkgdset(t->ask_input, COLOR_PAIR(CP_BOX));
   }
   /* Side/status refreshes must not steal the terminal cursor from input. */
   if (t->side)
@@ -1419,9 +1522,17 @@ static void layout(tui_t *t) {
     leaveok(t->header, TRUE);
   if (t->todow)
     leaveok(t->todow, TRUE);
+  if (t->ask_log)
+    leaveok(t->ask_log, TRUE);
   scrollok(t->logw, FALSE);
+  if (t->ask_log)
+    scrollok(t->ask_log, FALSE);
   keypad(t->input, TRUE);
   wtimeout(t->input, 80);
+  if (t->ask_input) {
+    keypad(t->ask_input, TRUE);
+    wtimeout(t->ask_input, 80);
+  }
   apply_mouse(t);
 }
 
@@ -2459,7 +2570,195 @@ static void request_cancel_ui(tui_t *t) {
   draw_status_f(t);
 }
 
+static void tui_side_ask_close(tui_t *t, const char *reason) {
+  (void)reason;
+  if (!t->side_ask && !t->show_side_ask)
+    return;
+  cst_side_ask_discard(&t->side_ask);
+  t->show_side_ask = 0;
+  t->side_focus = 0;
+  t->ask_in_len = t->ask_cur = 0;
+  t->ask_inbuf[0] = 0;
+  cst_buf_free(&t->ask_hist);
+  cst_buf_free(&t->ask_live);
+  memset(&t->ask_hist, 0, sizeof(t->ask_hist));
+  memset(&t->ask_live, 0, sizeof(t->ask_live));
+  t->need_layout = 1;
+}
+
+typedef struct {
+  tui_t *t;
+  char *prompt;
+} tui_side_turn_t;
+
+static void on_tui_side_delta(const char *text, size_t len, void *ud) {
+  tui_t *t = ud;
+  pthread_mutex_lock(&t->mu);
+  cst_buf_append(&t->ask_live, text, len);
+  t->ask_dirty = 1;
+  t->dirty = 1;
+  pthread_mutex_unlock(&t->mu);
+}
+
+static void on_tui_side_end(int rc, const char *err, void *ud) {
+  tui_t *t = ud;
+  pthread_mutex_lock(&t->mu);
+  if (t->ask_live.buf && t->ask_live.len) {
+    if (t->ask_hist.len)
+      cst_buf_puts(&t->ask_hist, "\n\n");
+    cst_buf_append(&t->ask_hist, t->ask_live.buf, t->ask_live.len);
+    cst_buf_free(&t->ask_live);
+    memset(&t->ask_live, 0, sizeof(t->ask_live));
+  }
+  if (rc != 0 && err && err[0]) {
+    if (t->ask_hist.len)
+      cst_buf_puts(&t->ask_hist, "\n");
+    cst_buf_printf(&t->ask_hist, "(旁问错误: %s)", err);
+  }
+  if (t->side_ask) {
+    cst_side_ask_capture_answer(t->side_ask);
+    cst_side_ask_end_turn(t->side_ask);
+  }
+  t->ask_dirty = 1;
+  t->dirty = 1;
+  pthread_mutex_unlock(&t->mu);
+}
+
+static void *tui_side_turn_main(void *arg) {
+  tui_side_turn_t *ta = arg;
+  tui_t *t = ta->t;
+  cst_agent_hooks_t hooks;
+  memset(&hooks, 0, sizeof(hooks));
+  hooks.on_assistant_delta = on_tui_side_delta;
+  hooks.on_turn_end = on_tui_side_end;
+  hooks.userdata = t;
+  char err[512] = "";
+  cst_agent_t *child =
+      t->side_ask ? cst_side_ask_agent(t->side_ask) : NULL;
+  if (child)
+    (void)cst_agent_run_turn_ex(child, ta->prompt, &hooks, err, sizeof(err));
+  else
+    on_tui_side_end(-1, "side ask branch gone", t);
+  free(ta->prompt);
+  free(ta);
+  if (t->side_ask)
+    cst_side_ask_set_live(t->side_ask, 0);
+  return NULL;
+}
+
+void tui_side_ask_toggle(tui_t *t) {
+  if (t->show_side_ask) {
+    tui_side_ask_close(t, "off");
+    set_status(t, "旁问已关闭");
+    t->need_layout = 1;
+    return;
+  }
+  if (t->cols < 100) {
+    set_status(t, "旁问分屏需要至少 100 列终端宽度");
+    return;
+  }
+  char err[256] = "";
+  cst_side_ask_t *ask = cst_side_ask_start(t->agent, err, sizeof(err));
+  if (!ask) {
+    set_status(t, err[0] ? err : "无法启动旁问");
+    return;
+  }
+  t->side_ask = ask;
+  t->show_side_ask = 1;
+  t->side_focus = 1;
+  t->need_layout = 1;
+  cst_buf_printf(&t->ask_hist, "分支 %s · 只读\n提问后主进程输入会丢弃本分支。",
+                 cst_side_ask_id(ask));
+  set_status(t, "旁问已打开（Tab 切换焦点，Enter 发送）");
+}
+
+void tui_side_ask_inject(tui_t *t) {
+  if (!t->side_ask) {
+    set_status(t, "没有活动的旁问分支");
+    return;
+  }
+  if (t->busy) {
+    set_status(t, "主进程忙，结束后再注入");
+    return;
+  }
+  const char *ans = cst_side_ask_answer(t->side_ask);
+  if (!ans || !ans[0]) {
+    set_status(t, "旁问尚无结论可注入");
+    return;
+  }
+  char err[256] = "";
+  if (cst_side_ask_inject(t->agent, cst_side_ask_id(t->side_ask), ans, err,
+                          sizeof(err)) != 0) {
+    set_status(t, err[0] ? err : "注入失败");
+    return;
+  }
+  set_status(t, "已注入旁问结论到主会话");
+  push_system_line(t, "(旁问结论已注入主链)");
+}
+
+int tui_side_ask_submit(tui_t *t) {
+  if (!t->show_side_ask) {
+    tui_side_ask_toggle(t);
+    if (!t->show_side_ask)
+      return -1;
+  }
+  if (!t->side_ask) {
+    set_status(t, "没有旁问分支");
+    return -1;
+  }
+  if (cst_side_ask_busy(t->side_ask)) {
+    set_status(t, "旁问进行中…");
+    return -1;
+  }
+  if (t->ask_in_len == 0)
+    return -1;
+  char err[256] = "";
+  if (cst_side_ask_begin_turn(t->side_ask, err, sizeof(err)) != 0) {
+    set_status(t, err[0] ? err : "无法开始旁问");
+    return -1;
+  }
+  char *prompt = strndup(t->ask_inbuf, t->ask_in_len);
+  if (!prompt) {
+    cst_side_ask_end_turn(t->side_ask);
+    cst_side_ask_set_live(t->side_ask, 0);
+    return -1;
+  }
+  if (t->ask_hist.len)
+    cst_buf_puts(&t->ask_hist, "\n\n");
+  cst_buf_printf(&t->ask_hist, "你: %s\n", prompt);
+  cst_buf_free(&t->ask_live);
+  memset(&t->ask_live, 0, sizeof(t->ask_live));
+  t->ask_in_len = t->ask_cur = 0;
+  t->ask_inbuf[0] = 0;
+  tui_side_turn_t *ta = calloc(1, sizeof(*ta));
+  if (!ta) {
+    free(prompt);
+    cst_side_ask_end_turn(t->side_ask);
+    cst_side_ask_set_live(t->side_ask, 0);
+    return -1;
+  }
+  ta->t = t;
+  ta->prompt = prompt;
+  pthread_t th;
+  if (pthread_create(&th, NULL, tui_side_turn_main, ta) != 0) {
+    free(prompt);
+    free(ta);
+    cst_side_ask_end_turn(t->side_ask);
+    cst_side_ask_set_live(t->side_ask, 0);
+    set_status(t, "无法启动旁问线程");
+    return -1;
+  }
+  pthread_detach(th);
+  set_status(t, "旁问中…");
+  return 0;
+}
+
 static int begin_turn(tui_t *t, char *prompt) {
+  /* Main-user input discards the 旁问 branch (same as WebUI). */
+  if (t->side_ask || t->show_side_ask) {
+    tui_side_ask_close(t, "main_turn");
+    set_status(t, "旁问分支已丢弃（主进程新输入）");
+  }
   prompt_hist_push(t, prompt);
   if (!cst_agent_config(t->agent)->model[0]) {
     set_status(t, "no model selected yet — /model to pick one (↑ recalls "
@@ -3420,6 +3719,9 @@ static void tui_free(tui_t *t) {
   free(t->pending_prompt);
   free(t->perm_preview);
   live_end_cleanup(t);
+  cst_side_ask_discard(&t->side_ask);
+  cst_buf_free(&t->ask_hist);
+  cst_buf_free(&t->ask_live);
   free_windows(t);
   free(t->row_blk);
   free(t->paint_fp);
@@ -3622,6 +3924,8 @@ int cst_tui_run(cst_agent_t *agent) {
     if (relayout) {
       layout(&t);
       wtimeout(t.input, 80);
+      if (t.ask_input)
+        wtimeout(t.ask_input, 80);
       dirty = 1;
     }
     if (busy) {
@@ -3644,6 +3948,12 @@ int cst_tui_run(cst_agent_t *agent) {
       }
       tui_unlock(&t);
     }
+    tui_lock(&t);
+    if (t.ask_dirty) {
+      t.ask_dirty = 0;
+      dirty = 1;
+    }
+    tui_unlock(&t);
     if (dirty)
       redraw_all(&t);
     if (busy) {
@@ -3655,6 +3965,9 @@ int cst_tui_run(cst_agent_t *agent) {
         draw_side_f(&t);
       draw_input_f(&t); /* always last — park cursor in the composer */
     }
+    if (t.show_side_ask && t.ask_dirty == 0 &&
+        (cst_side_ask_busy(t.side_ask) || t.side_focus))
+      draw_ask_pane(&t);
 
     if (turn_done) {
       if (turn_rc != 0) {
@@ -3682,13 +3995,21 @@ int cst_tui_run(cst_agent_t *agent) {
     }
 
     wint_t wch = 0;
-    int rc = tui_wget_wch(t.input, &wch);
+    WINDOW *focus_win =
+        (t.side_focus && t.ask_input) ? t.ask_input : t.input;
+    int rc = tui_wget_wch(focus_win, &wch);
     if (rc == ERR) {
       if (!busy && t.motion_on && t.side && !t.home) {
         t.spin++;
         draw_side_f(&t);
         draw_input_f(&t); /* restore cursor after side refresh */
       }
+      continue;
+    }
+    /* Tab toggles main ↔ 旁问 focus when the split is open. */
+    if (rc == OK && wch == '\t' && t.show_side_ask && t.ask_input) {
+      t.side_focus = !t.side_focus;
+      redraw_all(&t);
       continue;
     }
     if (t.sel_state == SEL_SHOWN &&
@@ -3902,8 +4223,13 @@ int cst_tui_run(cst_agent_t *agent) {
       continue;
     }
 
-    /* Enter: accept a completion, otherwise send. */
+    /* Enter: accept a completion, otherwise send (main or 旁问). */
     if (wch == 10 || wch == 13) {
+      if (t.side_focus && t.show_side_ask) {
+        (void)tui_side_ask_submit(&t);
+        redraw_all(&t);
+        continue;
+      }
       if (t.comp_n > 0) {
         int kind = t.comp_kind;
         const slash_cmd_t *c = accept_completion(&t);
@@ -3938,6 +4264,42 @@ int cst_tui_run(cst_agent_t *agent) {
         break;
       input_erase(&t, t.cur, t.cur + next_len(&t, t.cur));
       layout_maybe_grow_input(&t);
+      continue;
+    }
+
+    /* 旁问 composer editing when the right pane has focus. */
+    if (t.side_focus && t.show_side_ask) {
+      if (wch == 127 || wch == 8) {
+        if (t.ask_cur > 0) {
+          size_t prev = t.ask_cur;
+          while (prev > 0 &&
+                 ((unsigned char)t.ask_inbuf[prev - 1] & 0xC0) == 0x80)
+            prev--;
+          if (prev == t.ask_cur && prev > 0)
+            prev--;
+          memmove(t.ask_inbuf + prev, t.ask_inbuf + t.ask_cur,
+                  t.ask_in_len - t.ask_cur + 1);
+          t.ask_in_len -= t.ask_cur - prev;
+          t.ask_cur = prev;
+          draw_ask_pane(&t);
+          doupdate();
+        }
+        continue;
+      }
+      if (iswprint(wch) || wcwidth((wchar_t)wch) > 0) {
+        char mb[8];
+        int k = os_utf8_encode((unsigned long)(wchar_t)wch, mb);
+        if (k > 0 && t.ask_in_len + (size_t)k < INPUT_CAP - 1) {
+          memmove(t.ask_inbuf + t.ask_cur + k, t.ask_inbuf + t.ask_cur,
+                  t.ask_in_len - t.ask_cur + 1);
+          memcpy(t.ask_inbuf + t.ask_cur, mb, (size_t)k);
+          t.ask_cur += (size_t)k;
+          t.ask_in_len += (size_t)k;
+          draw_ask_pane(&t);
+          doupdate();
+        }
+        continue;
+      }
       continue;
     }
 

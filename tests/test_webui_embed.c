@@ -123,6 +123,13 @@ int main(void) {
   EXPECT(r.status == 200 && r.body_len > 1000, "the app module is embedded");
   cst_webui_response_free(&r);
 
+  /* OpenUI×Hermit preview shell (html is embedded; js/css may be on disk) */
+  EXPECT(call(w, "GET", "/ui-next", NULL, &r) == 0, "GET /ui-next");
+  EXPECT(r.status == 200 && r.body &&
+             strstr(r.body, "ui-next.js") != NULL,
+         "/ui-next serves the Hermit UI Next page");
+  cst_webui_response_free(&r);
+
   /* an unknown route is the fallback asset -> 404-free but empty, and a
    * genuinely unknown API path is a 404 */
   EXPECT(call(w, "GET", "/api/nope", NULL, &r) == 0, "an unknown route answers");

@@ -12,13 +12,23 @@ DIR="${2:-$ROOT/web}"
 # is embedded by existing rather than by being added to a list here — the
 # list is exactly the kind of thing that goes stale and silently serves a
 # 404 for a page the binary claims to contain.
+# Skip screenshots and the UI-Next JS/CSS bundle (several MiB): those are
+# served from disk (see wui_serve_ui_next_disk in webui.c) so the embedded
+# .inc stays small enough for CI and musl release builds.
 FILES=""
 for f in "$DIR"/*; do
   [ -f "$f" ] || continue
   base="$(basename "$f")"
   case "$base" in
-    *.png|*.jpg|*.jpeg|*.webp|*.gif) continue ;;  # screenshots, not assets
+    *.png|*.jpg|*.jpeg|*.webp|*.gif) continue ;;
+    ui-next.js|ui-next.css) continue ;;
   esac
+  # Soft cap: anything over ~768 KiB would bloat .gen/web_assets.inc badly.
+  sz=$(wc -c < "$f" | tr -d ' ')
+  if [ "$sz" -gt 786432 ]; then
+    echo "embed_web.sh: skip $base ($sz bytes > 768KiB)" >&2
+    continue
+  fi
   FILES="$FILES $base"
 done
 [ -n "$FILES" ] || { echo "embed_web.sh: no assets in $DIR" >&2; exit 1; }

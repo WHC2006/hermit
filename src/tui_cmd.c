@@ -758,6 +758,49 @@ static void cmd_sidebar(tui_t *t, char *arg, int *quit) {
                         "110 columns wide)");
 }
 
+static void cmd_side_ask(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  while (arg && (*arg == ' ' || *arg == '\t'))
+    arg++;
+  if (arg && (!strcasecmp(arg, "off") || !strcasecmp(arg, "close"))) {
+    if (t->show_side_ask)
+      tui_side_ask_toggle(t);
+    else
+      set_status(t, "旁问未打开");
+    return;
+  }
+  if (arg && !strcasecmp(arg, "inject")) {
+    tui_side_ask_inject(t);
+    return;
+  }
+  if (arg && (!strcasecmp(arg, "on") || !strcasecmp(arg, "open"))) {
+    if (!t->show_side_ask)
+      tui_side_ask_toggle(t);
+    else {
+      t->side_focus = 1;
+      set_status(t, "旁问已打开");
+    }
+    return;
+  }
+  if (arg && arg[0]) {
+    /* /side-ask <question> — open + send */
+    if (!t->show_side_ask)
+      tui_side_ask_toggle(t);
+    if (!t->show_side_ask)
+      return;
+    size_t n = strlen(arg);
+    if (n >= INPUT_CAP)
+      n = INPUT_CAP - 1;
+    memcpy(t->ask_inbuf, arg, n);
+    t->ask_inbuf[n] = 0;
+    t->ask_in_len = t->ask_cur = n;
+    t->side_focus = 1;
+    (void)tui_side_ask_submit(t);
+    return;
+  }
+  tui_side_ask_toggle(t);
+}
+
 static void cmd_motion(tui_t *t, char *arg, int *quit) {
   (void)quit;
   if (arg && arg[0]) {
@@ -2200,6 +2243,9 @@ static const slash_cmd_t SLASH[] = {
      1, cmd_approval},
     {"yolo", "", "", "toggle approving everything", 1, cmd_yolo},
     {"sidebar", "", "", "show or hide the Seat Deck sidebar", 1, cmd_sidebar},
+    {"side-ask", "sa 旁问", "[on|off|inject|question]",
+     "split-pane read-only 旁问 (same kernel as /api/side_ask)", 1,
+     cmd_side_ask},
     {"motion", "", "[on|off]", "Seat Deck ASCII micro-motion", 1, cmd_motion},
     {"mouse", "", "", "toggle mouse support (drag copies)", 1,
      cmd_mouse},
