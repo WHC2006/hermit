@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Open Intelligent UI · Hermit mount</title>
+  <style>
+    :root {
+      --bar: #111418;
+      --ink: #e8eaed;
+      --muted: #9aa0a6;
+      --line: #2a2f36;
+      --accent: #8ab4f8;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #000;
+      color: var(--ink);
+      font: 13px/1.4 ui-sans-serif, system-ui, sans-serif;
+    }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      align-items: center;
+      padding: 8px 12px;
+      background: var(--bar);
+      border-bottom: 1px solid var(--line);
+    }
+    .bar strong { font-weight: 600; letter-spacing: 0.02em; }
+    .bar a { color: var(--accent); text-decoration: none; }
+    .bar a:hover { text-decoration: underline; }
+    .bar .muted { color: var(--muted); }
+    .bar .sep { color: var(--line); }
+    .frame-wrap {
+      position: absolute;
+      inset: 0;
+      top: 40px;
+    }
+    iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: #fff;
+    }
+    .hint {
+      display: none;
+      padding: 24px 16px;
+      max-width: 42rem;
+    }
+    .hint.show { display: block; }
+    code {
+      font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: #1a1f26;
+      padding: 1px 5px;
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body>
+  <div class="bar" id="bar">
+    <strong>Open Intelligent UI</strong>
+    <span class="sep">·</span>
+    <span class="muted" id="mode-label">official live demo</span>
+    <span class="sep">·</span>
+    <a id="open-src" href="https://www.openui.com/demo/intelligent-ui" target="_blank" rel="noopener">新窗口打开</a>
+    <a href="https://github.com/thesysdev/open-intelligent-ui" target="_blank" rel="noopener">上游仓库</a>
+    <a href="/">返回 Hermit</a>
+    <span class="muted">本地原样：<code>scripts/run_oui_demo.sh</code> 后打开 <code>?src=local</code></span>
+  </div>
+  <div class="frame-wrap" id="frame-wrap">
+    <iframe id="frame" title="Open Intelligent UI" allow="clipboard-read; clipboard-write"></iframe>
+  </div>
+  <div class="hint" id="hint">
+    <p><strong>本地原样侧车未起来。</strong></p>
+    <p>在仓库根目录运行：</p>
+    <p><code>sh scripts/run_oui_demo.sh</code></p>
+    <p>默认会起 upstream Next 应用在 <code>http://127.0.0.1:3000</code>。无 API key 时可打开
+      <code>/gallery</code> 看手写示例；完整对话需按上游 README 配置 <code>THESYS_API_KEY</code> 或
+      <code>LLM_*</code>。</p>
+    <p>然后刷新本页，或访问 <code>/oui?src=local</code> /
+      <code>/oui?src=http://127.0.0.1:3000/gallery</code>。</p>
+  </div>
+  <script>
+    (function () {
+      var OFFICIAL = "https://www.openui.com/demo/intelligent-ui";
+      var LOCAL = "http://127.0.0.1:3000/";
+      var params = new URLSearchParams(location.search);
+      var src = params.get("src") || "official";
+      var frame = document.getElementById("frame");
+      var label = document.getElementById("mode-label");
+      var openSrc = document.getElementById("open-src");
+      var hint = document.getElementById("hint");
+      var wrap = document.getElementById("frame-wrap");
+
+      var url = OFFICIAL;
+      if (src === "local" || src === "1") {
+        url = LOCAL;
+        label.textContent = "local Next sidecar";
+      } else if (src === "gallery") {
+        url = LOCAL.replace(/\/$/, "") + "/gallery";
+        label.textContent = "local /gallery (mock programs)";
+      } else if (/^https?:\/\//i.test(src)) {
+        url = src;
+        label.textContent = "custom src";
+      } else {
+        label.textContent = "official live demo (thesysdev/open-intelligent-ui)";
+      }
+
+      openSrc.href = url;
+      frame.src = url;
+
+      if (src === "local" || src === "1" || src === "gallery") {
+        /* If the sidecar is down, show a short hint after a failed load probe. */
+        fetch(LOCAL, { mode: "no-cors", cache: "no-store" }).catch(function () {
+          wrap.style.display = "none";
+          hint.classList.add("show");
+        });
+        setTimeout(function () {
+          try {
+            /* cross-origin local may still paint; leave iframe visible */
+          } catch (e) {}
+        }, 800);
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -51,6 +51,8 @@ vendor/sashidown/libsashidown-mingw.a
 vendor/sashidown/.cc
 .gen/
 .build-tmp/
+# Local clone of thesysdev/open-intelligent-ui (scripts/run_oui_demo.sh)
+.cache/
 
 # the engine as a static library (built by `make`)
 libcstcore.a

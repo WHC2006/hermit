@@ -123,6 +123,19 @@ int main(void) {
   EXPECT(r.status == 200 && r.body_len > 1000, "the app module is embedded");
   cst_webui_response_free(&r);
 
+  /* Open Intelligent UI mount: independent of the Hermit chat shell */
+  EXPECT(call(w, "GET", "/oui", NULL, &r) == 0, "GET /oui");
+  EXPECT(r.status == 200 && r.body &&
+             strstr(r.body, "Open Intelligent UI") != NULL,
+         "/oui serves the mount page");
+  cst_webui_response_free(&r);
+  EXPECT(call(w, "GET", "/demo/open-intelligent-ui", NULL, &r) == 0,
+         "GET /demo/open-intelligent-ui");
+  EXPECT(r.status == 200 && r.body && strstr(r.body, "oui.html") == NULL &&
+             strstr(r.body, "openui.com/demo/intelligent-ui") != NULL,
+         "alias serves the same mount (iframe target present)");
+  cst_webui_response_free(&r);
+
   /* an unknown route is the fallback asset -> 404-free but empty, and a
    * genuinely unknown API path is a 404 */
   EXPECT(call(w, "GET", "/api/nope", NULL, &r) == 0, "an unknown route answers");

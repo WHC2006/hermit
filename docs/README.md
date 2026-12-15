@@ -10,6 +10,7 @@
 | [parliament.md](parliament.md) | 多设备议会 |
 | [workers.md](workers.md) | 后台任务、worker、job 完成报告 |
 | [webui.md](webui.md) | 引擎 HTTP + SSE API（`cst-webui/1`） |
+| [oui.md](oui.md) | Open Intelligent UI 原样挂载（`/oui`） |
 | [webui-schema.md](webui-schema.md) | SSE / state 字段摘要 |
 | [plugins.md](plugins.md) | Skills、插件、MCP（可替换扩展；非 core 工具） |
 | [forge.md](forge.md) | 端侧微应用锻造：spec → 真实签名 APK |

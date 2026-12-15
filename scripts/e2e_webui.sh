@@ -83,6 +83,11 @@ stop_server() {
 # 1. the page and the state endpoint
 curl -fsS --max-time 5 "$BASE/" | grep -q "<title>Hermit</title>" || fail "GET / is not the app page"
 curl -fsS --max-time 5 "$BASE/" | grep -q 'src="app.js"' || fail "GET / does not load the app module"
+curl -fsS --max-time 5 "$BASE/oui" | grep -q "Open Intelligent UI" ||
+  fail "GET /oui is not the OUI mount page"
+curl -fsS --max-time 5 "$BASE/demo/open-intelligent-ui" |
+  grep -q "openui.com/demo/intelligent-ui" ||
+  fail "GET /demo/open-intelligent-ui missing official demo URL"
 curl -fsS --max-time 5 "$BASE/api/state" > "$WORK/state.json" || fail "GET /api/state"
 grep -q '"protocol":"cst-webui/1"' "$WORK/state.json" || fail "state has no protocol tag"
 grep -q '"capabilities"' "$WORK/state.json" || fail "state has no capabilities"

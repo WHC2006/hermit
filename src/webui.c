@@ -1112,6 +1112,12 @@ static int h_asset(cst_http_conn_t *c, void *ud) {
   return wui_serve_asset(c, w, req->path);
 }
 
+/* Independent mount for thesysdev/open-intelligent-ui. Does not replace the
+ * Hermit chat shell: / and /app.js stay as they are. */
+static int h_oui(cst_http_conn_t *c, void *ud) {
+  return wui_serve_asset(c, ud, "/oui.html");
+}
+
 /* --- API handlers -------------------------------------------------------- */
 
 static int wui_send_obj(cst_http_conn_t *c, int status, cJSON *o);
@@ -3292,6 +3298,10 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
     size_t max_body;
   } table[] = {
       {"GET", "/", h_asset, 0},
+      {"GET", "/oui", h_oui, 0},
+      {"GET", "/oui/", h_oui, 0},
+      {"GET", "/demo/open-intelligent-ui", h_oui, 0},
+      {"GET", "/demo/open-intelligent-ui/", h_oui, 0},
       {"GET", "/api/state", h_state, 0},
       {"GET", "/api/task", h_task_get, 0},
       {"POST", "/api/task", h_task_control, 0},
@@ -3360,6 +3370,10 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
   /* the shell page and its assets carry no token (app.js reads it from the
    * URL and sets the cookie); h_asset checks /api/attach/ itself */
   routes[0].auth = 0;
+  routes[1].auth = 0; /* /oui */
+  routes[2].auth = 0; /* /oui/ */
+  routes[3].auth = 0; /* /demo/open-intelligent-ui */
+  routes[4].auth = 0; /* /demo/open-intelligent-ui/ */
   routes[want - 1].auth = 0;
   return want;
 }

@@ -10,6 +10,9 @@
 内置一个**完整 SPA**（`web/`，编译时嵌进二进制，无 CDN 依赖、无构建步骤）。
 `--web-dev DIR` 用来在读磁盘的静态目录里调试同一份前端。
 
+上游 [Open Intelligent UI](https://github.com/thesysdev/open-intelligent-ui) 的原样挂载在
+独立路由 `/oui`（别名 `/demo/open-intelligent-ui`），不覆盖本对话壳；见 [oui.md](oui.md)。
+
 ## 快速开始
 
 ```bash
