@@ -37,7 +37,7 @@
   <!-- ── workspace + sessions rail ─────────────────────────────────────── -->
   <aside class="rail" id="rail">
     <div class="rail-head">
-      <span class="brand">HERMIT</span>
+      <span class="brand" title="Hermit">HER<span>MIT</span></span>
       <button class="icon-btn" id="rail-close" title="收起会话栏" aria-label="收起会话栏">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
@@ -93,10 +93,12 @@
       </button>
     </header>
 
-    <!-- empty state: brand + short hint; composer below is the rest of the frame -->
+    <!-- empty state: brand-first welcome (conversation shell; composer is the CTA) -->
     <div class="empty" id="empty">
+      <div class="empty-glow" aria-hidden="true"></div>
       <div class="empty-mark">HER<span>MIT</span></div>
-      <p class="empty-hint">直接说，或输入 <code>/</code> 执行命令。</p>
+      <p class="empty-tagline">单进程编码代理。直接说，或输入命令。</p>
+      <p class="empty-hint">Enter 发送 · <code>/</code> 命令 · Plan / Build 在输入区</p>
     </div>
 
     <!-- transcript -->
@@ -125,13 +127,17 @@
           <textarea class="composer-input" id="input" rows="1"
                     placeholder="给 Hermit 发消息…" spellcheck="false"></textarea>
         </div>
-        <!-- Seat row: permission/sandbox · Plan · model · ctx — one arm's reach. -->
+        <!-- Seat row: sandbox · approval · Plan|Build seg · mode · ctx · model · send -->
         <div class="composer-seats" id="composer-seats">
           <button class="seat" id="sandbox-chip" type="button"
                   data-active="false" title="沙箱（点开设置）" aria-label="沙箱">沙箱 —</button>
           <button class="seat approval-chip" id="approval-chip" type="button"
                   data-mode="auto" title="审批模式（Shift+Tab 循环）" aria-label="审批模式">auto</button>
-          <button class="seat" id="seat-plan" type="button" title="切换 Plan / Build" aria-label="Plan 或 Build">Build</button>
+          <div class="seat-seg" id="seat-plan" role="group" title="切换 Plan / Build" aria-label="Plan 或 Build" data-plan="false">
+            <span class="seat-seg-thumb" aria-hidden="true"></span>
+            <button type="button" class="seat-seg-opt" data-value="build" aria-pressed="true">Build</button>
+            <button type="button" class="seat-seg-opt" data-value="plan" aria-pressed="false">Plan</button>
+          </div>
           <button class="seat" id="seat-mode" type="button" title="工作模式" aria-label="工作模式">coding</button>
           <span class="seat-spacer" aria-hidden="true"></span>
           <button class="seat seat-ctx" id="seat-ctx" type="button" title="上下文占用" aria-label="上下文">—</button>
