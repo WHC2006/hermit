@@ -39,8 +39,13 @@ static void test_builtin(void) {
              cst_provider_proto_supported(p),
          "deepseek is openai-compat");
   EXPECT(strcmp(cst_provider_proto_name(cst_provider_find("gemini")),
+                "gemini-native") == 0,
+         "gemini preset is gemini-native");
+  EXPECT(cst_provider_proto_supported(cst_provider_find("gemini")),
+         "gemini-native supported");
+  EXPECT(strcmp(cst_provider_proto_name(cst_provider_find("gemini-openai")),
                 "openai-compat") == 0,
-         "gemini preset stays openai-compat endpoint");
+         "gemini-openai keeps openai-compat endpoint");
   const cst_provider_t *anth = cst_provider_find("anthropic");
   EXPECT(anth &&
              cst_provider_proto_style(anth) == CST_PROTO_ANTHROPIC_MESSAGES &&
@@ -81,15 +86,18 @@ static void test_builtin(void) {
   cst_model_info_label(&mi, tag, sizeof(tag));
   EXPECT(strcmp(tag, "1M · vision") == 0, "label");
 
-  /* Gemini preset: OpenAI-compatible endpoint, reasoning per model. */
+  /* Gemini preset: native Generative Language API; openai-compat kept as
+   * gemini-openai. */
   const cst_provider_t *gm = cst_provider_find("gemini");
   EXPECT(gm && strcmp(gm->api_base,
-                      "https://generativelanguage.googleapis.com/v1beta/"
-                      "openai") == 0 &&
+                      "https://generativelanguage.googleapis.com") == 0 &&
              strcmp(gm->key_env, "GEMINI_API_KEY") == 0 &&
              strcmp(gm->model, "gemini-3.6-flash") == 0,
          "gemini preset");
-  /* the names people type resolve to it */
+  const cst_provider_t *gmo = cst_provider_find("gemini-openai");
+  EXPECT(gmo && strstr(gmo->api_base, "/v1beta/openai") != NULL,
+         "gemini-openai compat preset");
+  /* the names people type resolve to native gemini */
   EXPECT(cst_provider_find("google") == gm, "google alias");
   EXPECT(cst_provider_find("google-ai") == gm, "google-ai alias");
   EXPECT(cst_provider_find("generativelanguage") == gm, "host alias");

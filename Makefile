@@ -151,6 +151,7 @@ CORE_SRC = \
 	src/llm.c \
 	src/llm_openai.c \
 	src/llm_anthropic.c \
+	src/llm_gemini.c \
 	src/llm_retry.c \
 	src/agent_loop.c \
 	src/compact.c \
@@ -213,6 +214,7 @@ TESTS = \
 	tests/test_mm_tool \
 	tests/test_llm_body \
 	tests/test_llm_anthropic \
+	tests/test_llm_gemini \
 	tests/test_llm_retry \
 	tests/test_prefix_stable \
 	tests/test_idle_nudge \

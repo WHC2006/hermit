@@ -7,9 +7,8 @@
 #
 # api_style selects the LLM transport backend:
 #   openai-compat | anthropic-messages | gemini-native
-# Implemented: openai-compat, anthropic-messages.
-# gemini-native parses/lists but refuses at request time (next slice).
-# Wire dialect chat|responses stays the separate `api` field.
+# All three are implemented. Wire dialect chat|responses stays the
+# separate `api` field (openai-compat only).
 
 [providers.minimax]
 api_base = "https://api.minimax.cn/v1"
@@ -68,6 +67,15 @@ default_model = ""
 api_style = "openai-compat"
 
 [providers.gemini]
+api_base = "https://generativelanguage.googleapis.com"
+key_env = "GEMINI_API_KEY"
+default_model = "gemini-3.6-flash"
+models = ["gemini-3.6-flash", "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.1-pro-preview", "gemini-3.5-flash"]
+api_style = "gemini-native"
+effort = "gemini"
+
+# OpenAI-compatible Gemini endpoint (previous default for --provider gemini).
+[providers.gemini-openai]
 api_base = "https://generativelanguage.googleapis.com/v1beta/openai"
 key_env = "GEMINI_API_KEY"
 default_model = "gemini-3.6-flash"
