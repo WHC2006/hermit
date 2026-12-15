@@ -231,7 +231,7 @@ static void add_attachments(const cst_llm_request_t *req, cJSON *parts,
     return;
   for (int k = 0; k < m->nattach; k++) {
     const cst_attachment_t *a = &m->attach[k];
-    char why[128];
+    char why[256]; /* match err[] in image_block/document_text (-Wformat-truncation) */
     if (cst_attach_is_image(a)) {
       if (img_off) {
         cst_buf_t b = {0};
