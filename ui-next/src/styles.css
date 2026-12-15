@@ -771,43 +771,6 @@ body {
   color: var(--h-accent-ink) !important;
 }
 
-/* 对话 / 任务 — plain text tabs, not a pill shell. */
-.hermit-empty-mode {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-self: center;
-  margin: 0.45rem auto 0;
-  padding: 0;
-  gap: 1rem;
-  border: 0;
-  background: transparent;
-  flex: 0 0 auto;
-}
-
-.hermit-empty-mode button {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--h-muted);
-  font: 500 13px/1.2 var(--h-font);
-  padding: 2px 0;
-  border-bottom: 1.5px solid transparent;
-  border-radius: 0;
-  cursor: pointer;
-}
-
-.hermit-empty-mode button.is-on {
-  background: transparent;
-  color: var(--h-fg);
-  border-bottom-color: var(--h-fg);
-}
-
-.hermit-empty-mode button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 .hermit-right {
   width: var(--h-right-w);
   min-width: var(--h-right-min);

@@ -758,29 +758,6 @@ export function App() {
               starters={[]}
             />
           </AgentInterface>
-          {/* Empty-only: 对话 / 任务 under the centered composer. */}
-          {threadEmpty ? (
-            <div className="hermit-empty-mode" role="group" aria-label="模式">
-              <button
-                type="button"
-                className={!planMode ? "is-on" : ""}
-                aria-pressed={!planMode}
-                disabled={busyToggle}
-                onClick={() => void setPlan(false)}
-              >
-                对话
-              </button>
-              <button
-                type="button"
-                className={planMode ? "is-on" : ""}
-                aria-pressed={planMode}
-                disabled={busyToggle}
-                onClick={() => void setPlan(true)}
-              >
-                任务
-              </button>
-            </div>
-          ) : null}
         </div>
 
         {rightOpen && rightW > 0 ? (
