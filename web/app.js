@@ -11,6 +11,7 @@ import { Transcript } from "./model.js";
 import { renderBlock, el } from "./render.js";
 import { commands, matchCommands, commandPrefix, parseCommand }
   from "./commands.js";
+import { createTerm, decodeB64 } from "./term.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -76,6 +77,12 @@ const dom = {
   skillOff: $("pending-skill-off"),
   moreBtn: $("more-btn"),
   moreMenu: $("more-menu"),
+  termBtn: $("term-btn"),
+  ptyLayer: $("pty-layer"),
+  ptyBody: $("pty-body"),
+  ptyShell: $("pty-shell"),
+  ptyClose: $("pty-close"),
+  ptyRestart: $("pty-restart"),
 };
 
 const state = {
@@ -98,6 +105,8 @@ const state = {
   filePaths: [],
   fileRows: [],
   lastDiff: null,
+  /* Interactive PTY (WebView VT). Hermit owns the master; lazybox on slave. */
+  pty: { id: null, term: null, shell: "", opening: false },
 };
 
 const tr = new Transcript();
@@ -657,6 +666,7 @@ async function loadSessions() {
 async function switchSession(id) {
   if (!id || (state.snapshot && id === state.snapshot.session)) {
     closeDrawers();
+    enterSessionFocus(id);
     return;
   }
   try {
@@ -664,6 +674,7 @@ async function switchSession(id) {
     await loadSessions();
     await resync();
     closeDrawers();
+    enterSessionFocus(id);
   } catch (e) {
     toast("切换会话失败：" + e.message);
   }
@@ -880,6 +891,21 @@ function handleEvent(ev) {
     case "resync":
       /* The stream lost the cursor: only a snapshot can rebuild the thread. */
       resync();
+      break;
+
+    case "pty_out":
+      if (state.pty.id && ev.id === state.pty.id && state.pty.term)
+        state.pty.term.feed(decodeB64(ev.data || ""));
+      break;
+
+    case "pty_exit":
+      if (state.pty.id && ev.id === state.pty.id) {
+        state.pty.id = null;
+        if (state.pty.term)
+          state.pty.term.feed("\r\n[shell 已退出" +
+            (ev.exit_code != null ? " · " + ev.exit_code : "") + "]\r\n");
+        if (dom.ptyShell) dom.ptyShell.textContent = "已退出";
+      }
       break;
 
     case "turn_end": {
@@ -2064,6 +2090,8 @@ function paintWorkspaceTree() {
           row.append(el("span", "tree-session-bar"));
           row.append(el("span", "tree-session-title", s.title || "(未命名)"));
           row.append(el("span", "tree-session-age", s.mtime ? timeAgoShort(s.mtime) : ""));
+          row.append(el("span", "tree-session-enter", "进入"));
+          row.title = "点按进入此会话";
           row.addEventListener("click", () => openSessionInWorkspace(path, s.id));
           if (isCur) {
             row.addEventListener("dblclick", () => renameSession(s));
@@ -2113,9 +2141,28 @@ async function openSessionInWorkspace(wsPath, sessionId) {
       await resync();
     }
     closeDrawers();
+    /* Mobile: after entering a session, land in the transcript + composer. */
+    enterSessionFocus(sessionId);
   } catch (e) {
     toast("打开会话失败：" + e.message);
   }
+}
+
+function enterSessionFocus(sessionId) {
+  const row = state.sessions.find((s) => s.id === sessionId);
+  const title = (row && row.title) || "会话";
+  if (dom.topbarTitle) dom.topbarTitle.textContent = title;
+  const thread = dom.thread;
+  if (thread) {
+    state.stickBottom = true;
+    thread.scrollTop = thread.scrollHeight;
+  }
+  /* Soft focus composer so IME can open on the next tap without fighting
+   * the drawer close animation on coarse pointers. */
+  setTimeout(() => {
+    if (dom.input && !dom.ptyLayer?.hidden) return;
+    if (dom.input) dom.input.focus({ preventScroll: true });
+  }, 80);
 }
 
 async function switchWorkspace(path) {
@@ -2200,6 +2247,113 @@ function jobOutput(card, text) {
     card.append(pre);
   }
   pre.textContent = text;
+}
+
+/* Interactive PTY overlay. Jobs panel stays for agent background work;
+ * this is a real shell on a Hermit-owned PTY master. */
+async function openTerm() {
+  closeMoreMenu();
+  closeDrawers();
+  if (!dom.ptyLayer || !dom.ptyBody) {
+    toast("此构建没有终端面板");
+    return;
+  }
+  dom.ptyLayer.hidden = false;
+  if (!state.pty.term) {
+    state.pty.term = createTerm(dom.ptyBody);
+    state.pty.term.el.addEventListener("keydown", onPtyKey);
+    state.pty.term.el.addEventListener("paste", onPtyPaste);
+  }
+  const size = state.pty.term.measure();
+  state.pty.term.resize(size.cols, size.rows);
+  if (!state.pty.id && !state.pty.opening) {
+    await startPty(size.cols, size.rows);
+  } else if (state.pty.id) {
+    try {
+      await api.ptyResize(state.pty.id, size.cols, size.rows);
+    } catch (_) { /* ignore */ }
+  }
+  state.pty.term.focus();
+}
+
+async function startPty(cols, rows) {
+  state.pty.opening = true;
+  if (dom.ptyShell) dom.ptyShell.textContent = "启动中…";
+  try {
+    const r = await api.ptyOpen(cols, rows);
+    state.pty.id = r.id;
+    state.pty.shell = r.shell || "";
+    if (dom.ptyShell)
+      dom.ptyShell.textContent = shortPath(state.pty.shell) || state.pty.shell;
+  } catch (e) {
+    toast("无法打开终端：" + e.message);
+    if (dom.ptyShell) dom.ptyShell.textContent = "启动失败";
+  } finally {
+    state.pty.opening = false;
+  }
+}
+
+async function closeTerm(kill) {
+  if (!dom.ptyLayer) return;
+  dom.ptyLayer.hidden = true;
+  if (kill && state.pty.id) {
+    const id = state.pty.id;
+    state.pty.id = null;
+    try { await api.ptyClose(id); } catch (_) { /* already gone */ }
+  }
+}
+
+async function restartPty() {
+  if (state.pty.id) {
+    const id = state.pty.id;
+    state.pty.id = null;
+    try { await api.ptyClose(id); } catch (_) { /* ignore */ }
+  }
+  if (state.pty.term) {
+    state.pty.term.destroy();
+    state.pty.term = createTerm(dom.ptyBody);
+    state.pty.term.el.addEventListener("keydown", onPtyKey);
+    state.pty.term.el.addEventListener("paste", onPtyPaste);
+  }
+  const size = state.pty.term ? state.pty.term.measure() : { cols: 80, rows: 24 };
+  if (state.pty.term) state.pty.term.resize(size.cols, size.rows);
+  await startPty(size.cols, size.rows);
+  if (state.pty.term) state.pty.term.focus();
+}
+
+function onPtyKey(e) {
+  if (!state.pty.id) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeTerm(false);
+    return;
+  }
+  let data = "";
+  if (e.key === "Enter") data = "\r";
+  else if (e.key === "Backspace") data = "\u007f";
+  else if (e.key === "Tab") data = "\t";
+  else if (e.key === "ArrowUp") data = "\u001b[A";
+  else if (e.key === "ArrowDown") data = "\u001b[B";
+  else if (e.key === "ArrowRight") data = "\u001b[C";
+  else if (e.key === "ArrowLeft") data = "\u001b[D";
+  else if (e.key === "Home") data = "\u001b[H";
+  else if (e.key === "End") data = "\u001b[F";
+  else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) data = e.key;
+  else if (e.ctrlKey && e.key.length === 1) {
+    const code = e.key.toUpperCase().charCodeAt(0) - 64;
+    if (code >= 1 && code <= 26) data = String.fromCharCode(code);
+  }
+  if (!data) return;
+  e.preventDefault();
+  api.ptyInput(state.pty.id, data).catch(() => {});
+}
+
+function onPtyPaste(e) {
+  if (!state.pty.id) return;
+  const text = e.clipboardData && e.clipboardData.getData("text");
+  if (!text) return;
+  e.preventDefault();
+  api.ptyInput(state.pty.id, text).catch(() => {});
 }
 
 /* TUI /task as a panel: what the agent is doing (goal, status, evidence),
@@ -2377,6 +2531,7 @@ const cmdCtx = {
   initWorkspace,
   runSkillCmd,
   openTask,
+  openTerm,
   openForge,
   openUpdate,
 };
@@ -3364,6 +3519,20 @@ if (dom.wsSearchToggle && dom.railSearch) {
 dom.railClose.addEventListener("click", toggleRail);
 dom.railOpen.addEventListener("click", toggleRail);
 dom.panelBtn.addEventListener("click", togglePanel);
+if (dom.termBtn) dom.termBtn.addEventListener("click", () => openTerm());
+if (dom.ptyClose) dom.ptyClose.addEventListener("click", () => closeTerm(true));
+if (dom.ptyRestart) dom.ptyRestart.addEventListener("click", () => restartPty());
+if (dom.ptyLayer) {
+  dom.ptyLayer.addEventListener("click", (e) => {
+    if (e.target === dom.ptyLayer) closeTerm(false);
+  });
+}
+window.addEventListener("resize", () => {
+  if (!dom.ptyLayer || dom.ptyLayer.hidden || !state.pty.term || !state.pty.id) return;
+  const size = state.pty.term.measure();
+  state.pty.term.resize(size.cols, size.rows);
+  api.ptyResize(state.pty.id, size.cols, size.rows).catch(() => {});
+});
 dom.panelClose.addEventListener("click", togglePanel);
 dom.themeBtn.addEventListener("click", toggleTheme);
 
@@ -3402,6 +3571,7 @@ dom.moreMenu.addEventListener("click", (e) => {
   else if (act === "extensions") openExtensions();
   else if (act === "workspace") openWorkspace();
   else if (act === "task") openTask();
+  else if (act === "term") openTerm();
   else if (act === "provider") openSetup("");
   else if (act === "theme") toggleTheme();
   else if (act === "init") initWorkspace();
@@ -3682,6 +3852,10 @@ document.addEventListener("keydown", (e) => {
   }
 
   if (e.key === "Escape") {
+    if (dom.ptyLayer && !dom.ptyLayer.hidden) {
+      closeTerm(false);
+      return;
+    }
     if (rowMenu) {
       closeRowMenu();
       return;

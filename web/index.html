@@ -85,6 +85,9 @@
         <svg class="theme-sun" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.9v1.6M8 12.5v1.6M1.9 8h1.6M12.5 8h1.6M3.7 3.7l1.2 1.2M11.1 11.1l1.2 1.2M12.3 3.7l-1.2 1.2M4.9 11.1l-1.2 1.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="8" r="2.7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         <svg class="theme-moon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
       </button>
+      <button class="icon-btn" id="term-btn" title="打开终端 (PTY)" aria-label="终端">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4 6.2 6.2 8 4 9.8M7.5 10.2h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
       <button class="icon-btn" id="panel-btn" title="收起 / 展开任务面板" aria-label="任务面板" aria-expanded="true">
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.4 3v10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
       </button>
@@ -198,6 +201,7 @@
   <button type="button" role="menuitem" data-act="extensions">扩展<span class="menu-note">MCP · 插件 · 技能</span></button>
   <button type="button" role="menuitem" data-act="workspace">工作区<span class="menu-note">换目录</span></button>
   <button type="button" role="menuitem" data-act="task">任务<span class="menu-note">后台任务 · 运行控制</span></button>
+  <button type="button" role="menuitem" data-act="term">终端<span class="menu-note">真 PTY · lazybox</span></button>
   <div class="menu-sep"></div>
   <button type="button" role="menuitem" data-act="provider">提供商与 API key</button>
   <button type="button" role="menuitem" data-act="theme">切换深色 / 浅色</button>
@@ -205,6 +209,24 @@
   <button type="button" role="menuitem" data-act="palette">命令面板<span class="menu-note">Ctrl+P</span></button>
   <div class="menu-sep"></div>
   <button type="button" role="menuitem" data-act="about">关于与更新<span class="menu-note">版本 · 检查更新</span></button>
+</div>
+
+<!-- ── interactive PTY terminal (WebView VT; Hermit owns the master) ── -->
+<div class="layer pty-layer" id="pty-layer" hidden>
+  <div class="pty-sheet" role="dialog" aria-modal="true" aria-labelledby="pty-title">
+    <header class="pty-head">
+      <div class="pty-title-wrap">
+        <h2 class="sheet-title" id="pty-title">终端</h2>
+        <span class="pty-shell faint" id="pty-shell"></span>
+      </div>
+      <div class="pty-acts">
+        <button type="button" class="icon-btn" id="pty-restart" title="重启 shell" aria-label="重启">↻</button>
+        <button type="button" class="icon-btn" id="pty-close" title="关闭终端" aria-label="关闭">×</button>
+      </div>
+    </header>
+    <div class="pty-body" id="pty-body"></div>
+    <div class="pty-foot faint">点按终端输入 · Esc 关闭 · /term 打开</div>
+  </div>
 </div>
 
 <!-- ── permission / question sheet ───────────────────────────────────── -->

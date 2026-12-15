@@ -27,6 +27,8 @@ Current set:
 | `turn_begin` | `on_turn_begin` | `{ "text": "<user prompt>" }` |
 | `turn_end` | `on_turn_end` | `{ "rc": 0\|N, "error": "" }` |
 | `error` | `on_error` | `{ "kind": "turn\|cancel\|…", "message": "…" }` |
+| `pty_out` | (PTY reader) | `{ "id", "data" }` — `data` is base64 VT bytes |
+| `pty_exit` | (PTY reader) | `{ "id", "exit_code" }` |
 
 ## SSE framing
 
@@ -49,6 +51,11 @@ GET /api/events?since=<seq>
 | POST | `/api/permission` | answer permission prompt |
 | POST | `/api/ask` | answer ask_user |
 | POST | `/api/quit` | shut down server |
+| GET | `/api/pty` | `{count}` active interactive PTYs |
+| POST | `/api/pty/open` | spawn shell on PTY slave → `{id,shell,cols,rows}` |
+| POST | `/api/pty/input` | `{id,data\|b64}` write to master |
+| POST | `/api/pty/resize` | `{id,cols,rows}` |
+| POST | `/api/pty/close` | `{id}` |
 
 Full route list: [webui.md](webui.md).
 

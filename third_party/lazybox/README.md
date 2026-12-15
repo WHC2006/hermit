@@ -42,5 +42,17 @@ Ship it next to `hermit.exe`. `src/os_compat.c` looks for `lazybox.exe` in the
 executable's directory first, keeps `busybox.exe` as a fallback for older
 installs, and then falls back to `lazybox.exe` on `PATH`.
 
-On Unix nothing changes: `run_shell` prefers `CST_SHELL`, then `<exe_dir>/busybox`,
-then `$PREFIX/bin/sh` (Termux), then `/bin/sh`.
+On Unix nothing changes for `run_shell`: it prefers `CST_SHELL`, then
+`<exe_dir>/busybox`, then `$PREFIX/bin/sh` (Termux), then `/bin/sh`.
+
+### Interactive PTY (WebUI / Android WebView)
+
+The WebView terminal (`POST /api/pty/open`) is a **real PTY**: Hermit owns the
+master (`posix_openpt` / Android `/dev/ptmx`, or Windows **ConPTY**). The slave
+runs a **spawned** shell — preferably `lazybox sh` beside the executable or on
+`PATH` (`CST_PTY_SHELL` overrides). This path does **not** call
+`lb_shell_run_fds`; job control stays with a real tty slave.
+
+Ship `lazybox` / `lazybox.exe` next to the Hermit binary (Windows release
+already does) so the terminal picks it up before falling back to the system
+shell.

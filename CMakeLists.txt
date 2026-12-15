@@ -167,6 +167,7 @@ set(CST_CORE_SOURCES
   src/math_kernel.c
   src/cst_i128.c
   src/hermit_glyph.c
+  src/pty.c
   src/net.c
   src/http_srv.c
   src/web_md.c
@@ -555,7 +556,7 @@ set(_CST_CORE_TESTS test_llm_body test_llm_retry test_prefix_stable test_sse_dec
     test_keymap test_shell_compact test_skills
     test_plugins test_plugin_hooks test_mcp test_subagent test_runtime test_realm test_discover
     test_peer_auth test_parliament test_lowil
-    test_win_utf8 test_os_dir test_tmpdir
+    test_win_utf8 test_os_dir test_tmpdir test_pty
     test_update test_lsp
     test_tool_meta test_embed)
 if(CST_BUILD_WEBUI)

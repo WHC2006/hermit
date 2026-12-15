@@ -163,6 +163,7 @@ CORE_SRC = \
 	src/math_kernel.c \
 	src/cst_i128.c \
 	src/hermit_glyph.c \
+	src/pty.c \
 	src/forge/zip.c src/forge/rsa.c src/forge/axml.c src/forge/png.c \
 	src/forge/store.c src/forge/forge.c src/forge/cli.c \
 	$(WEB_SRC)
@@ -260,6 +261,7 @@ TESTS = \
 	tests/test_lsp \
 	tests/test_os_dir \
 	tests/test_tmpdir \
+	tests/test_pty \
 	tests/test_android_fgs
 # test_webui drives the real server; there is nothing to test with the stub.
 ifneq ($(CST_WEBUI),0)

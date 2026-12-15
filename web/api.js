@@ -208,6 +208,13 @@ export const api = {
   taskControl: (patch) => req("POST", "/api/task", patch),
   cancelJob: (id, force) =>
     req("POST", "/api/jobs/cancel", force ? { job_id: id, force: true } : { job_id: id }),
+  pty: () => req("GET", "/api/pty"),
+  ptyOpen: (cols, rows, cwd) =>
+    req("POST", "/api/pty/open", cwd ? { cols, rows, cwd } : { cols, rows }),
+  ptyInput: (id, data) => req("POST", "/api/pty/input", { id, data }),
+  ptyInputB64: (id, b64) => req("POST", "/api/pty/input", { id, b64 }),
+  ptyResize: (id, cols, rows) => req("POST", "/api/pty/resize", { id, cols, rows }),
+  ptyClose: (id) => req("POST", "/api/pty/close", { id }),
   cancel: () => req("POST", "/api/cancel", {}),
   retry: (text) => req("POST", "/api/retry", text === undefined ? {} : { text }),
   permission: (id, answer) => req("POST", "/api/permission", { id, answer }),
