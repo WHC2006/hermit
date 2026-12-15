@@ -298,14 +298,15 @@ static void test_effort_clamp(const char *root) {
   snprintf(cfg.api_base, sizeof(cfg.api_base), "https://generativelanguage."
                                                "googleapis.com/v1beta/openai");
   snprintf(cfg.model, sizeof(cfg.model), "gemini-3.6-flash");
-  snprintf(cfg.provider, sizeof(cfg.provider), "gemini");
+  /* openai-compat effort clamp (xhigh→high); native is a separate backend. */
+  snprintf(cfg.provider, sizeof(cfg.provider), "gemini-openai");
   snprintf(cfg.effort, sizeof(cfg.effort), "xhigh");
   cfg.protocol = CST_PROTO_NATIVE_EOS;
   cfg.max_steps = 4;
   cfg.headless = 1;
   cfg.approval = CST_APPROVAL_AUTO;
   cst_agent_t *a = cst_agent_create(&cfg);
-  EXPECT(a != NULL, "gemini agent");
+  EXPECT(a != NULL, "gemini-openai agent");
   if (!a)
     return;
   EXPECT(run(a, "first question") == 0, "xhigh refused, retried at high");

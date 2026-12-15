@@ -316,25 +316,6 @@ static void test_builtin_provider(void) {
          "proto check ok");
 }
 
-static void test_gemini_still_refused(void) {
-  char err[256];
-  const char *user =
-      "[providers.g]\n"
-      "api_base = \"https://generativelanguage.googleapis.com\"\n"
-      "api_style = \"gemini-native\"\n"
-      "key_env = \"GEMINI_API_KEY\"\n"
-      "default_model = \"gemini-3.6-flash\"\n";
-  EXPECT(cst_models_load(cst_models_builtin(), user, err, sizeof(err)) == 0,
-         "load gemini-native override");
-  EXPECT(!cst_provider_proto_supported(cst_provider_find("g")),
-         "gemini-native not yet");
-  EXPECT(cst_provider_proto_check("g", err, sizeof(err)) != 0 &&
-             strstr(err, "gemini-native"),
-         "gemini refusal message");
-  /* restore builtins for other tests that may follow in the same process */
-  cst_models_reload();
-}
-
 int main(void) {
   if (test_tmpdir(g_dir, sizeof(g_dir), "cst-anth-test") != 0)
     return 1;
@@ -344,7 +325,6 @@ int main(void) {
   test_openai_compat_untouched();
   test_stream_text_and_tool();
   test_builtin_provider();
-  test_gemini_still_refused();
   if (test_rmrf(g_dir) != 0)
     fprintf(stderr, "warning: cleanup failed\n");
   if (nfail) {

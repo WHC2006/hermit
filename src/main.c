@@ -44,7 +44,8 @@ static void usage(const char *argv0) {
   fprintf(stderr,
           "Usage: %s [options]        (works in the current directory)\n"
           "  -P, --provider NAME   minimax | deepseek | kimi | kimi-code |\n"
-          "                        openai | gemini | teamorouter |\n"
+          "                        openai | anthropic | gemini |\n"
+          "                        gemini-openai | teamorouter |\n"
           "                        tokenhub (tencent)\n"
           "                        (last used; tokenhub auto-fetches /models)\n"
           "  -m, --model NAME      model (last used for the provider)\n"

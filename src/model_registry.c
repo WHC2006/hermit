@@ -675,7 +675,8 @@ const char *cst_provider_proto_name(const cst_provider_t *p) {
 
 int cst_provider_proto_supported(const cst_provider_t *p) {
   cst_proto_style_t s = cst_provider_proto_style(p);
-  return s == CST_PROTO_OPENAI_COMPAT || s == CST_PROTO_ANTHROPIC_MESSAGES;
+  return s == CST_PROTO_OPENAI_COMPAT || s == CST_PROTO_ANTHROPIC_MESSAGES ||
+         s == CST_PROTO_GEMINI_NATIVE;
 }
 
 int cst_provider_proto_check(const char *provider, char *err, size_t err_sz) {
@@ -693,7 +694,7 @@ int cst_provider_proto_check(const char *provider, char *err, size_t err_sz) {
     return 0;
   snprintf(err, err_sz,
            "provider '%s' uses api_style=%s, which this build does not "
-           "implement yet (openai-compat and anthropic-messages only)",
+           "implement (openai-compat | anthropic-messages | gemini-native)",
            p->name, cst_provider_proto_name(p));
   return -1;
 }

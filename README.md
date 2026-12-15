@@ -58,7 +58,7 @@ Useful flags:
 
 | Flag | Meaning |
 |---|---|
-| `-P, --provider` | `minimax` (default), `deepseek`, `kimi`, `kimi-code`, `openai`, `gemini`, `teamorouter`, `tokenhub` |
+| `-P, --provider` | `minimax` (default), `deepseek`, `kimi`, `kimi-code`, `openai`, `anthropic`, `gemini` (native), `gemini-openai`, `teamorouter`, `tokenhub` |
 | `-m, --model` | model name for the provider |
 | `-A, --approval` | `ask`, `auto` (default), `yolo` |
 | `-w, --workspace` | project directory (default: current) |

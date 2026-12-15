@@ -22,8 +22,8 @@ char *cst_llm_build_body(const cst_llm_request_t *req) {
     return NULL;
   if (req->proto_style == CST_PROTO_ANTHROPIC_MESSAGES)
     return cst_llm_anthropic_build_body(req);
-  /* gemini-native and unknown fall through to openai only when callers
-   * force it; agent_loop refuses unsupported styles before streaming. */
+  if (req->proto_style == CST_PROTO_GEMINI_NATIVE)
+    return cst_llm_gemini_build_body(req);
   return cst_llm_openai_build_body(req);
 }
 
@@ -41,12 +41,8 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
   }
   if (req->proto_style == CST_PROTO_ANTHROPIC_MESSAGES)
     return cst_llm_anthropic_chat_stream(req, err, err_sz);
-  if (req->proto_style == CST_PROTO_GEMINI_NATIVE) {
-    snprintf(err, err_sz,
-             "api_style=gemini-native is not implemented yet "
-             "(use a gemini openai-compat preset, or wait for that slice)");
-    return -1;
-  }
+  if (req->proto_style == CST_PROTO_GEMINI_NATIVE)
+    return cst_llm_gemini_chat_stream(req, err, err_sz);
   if (req->proto_style == CST_PROTO_UNKNOWN) {
     snprintf(err, err_sz, "unknown api_style on request");
     return -1;
