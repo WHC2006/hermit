@@ -1471,33 +1471,86 @@ static void cmd_details(tui_t *t, char *arg, int *quit) {
 static void cmd_skills(tui_t *t, char *arg, int *quit) {
   (void)quit;
   const cst_agent_config_t *cfg = cst_agent_config(t->agent);
+  char sub[32] = "", rest[OS_PATH_MAX] = "";
+  if (arg && arg[0])
+    sscanf(arg, "%31s %4095s", sub, rest);
+
+  if (sub[0] && (strcmp(sub, "install") == 0 || strcmp(sub, "update") == 0)) {
+    char source[OS_PATH_MAX] = "", sha[80] = "";
+    if (rest[0])
+      sscanf(rest, "%4095s %79s", source, sha);
+    if (!source[0]) {
+      push_system_line(t,
+                       "Usage: /skills %s <url|path> [pack_sha256]", sub);
+      return;
+    }
+    cst_skill_pack_info_t info;
+    char err[400];
+    int rc = strcmp(sub, "install") == 0
+                 ? cst_skills_pack_install(source, sha[0] ? sha : NULL, &info,
+                                           err, sizeof(err))
+                 : cst_skills_pack_update(source, sha[0] ? sha : NULL, &info,
+                                          err, sizeof(err));
+    if (rc != 0) {
+      push_system_line(t, "skills %s failed: %s", sub, err);
+      return;
+    }
+    if (cst_tool_find("skill") == NULL)
+      cst_skills_register_tool();
+    push_system_line(t, "skills %s: %s v%s → %s", sub, info.name, info.version,
+                     info.dir);
+    return;
+  }
+
+  if (sub[0] && strcmp(sub, "packs") == 0) {
+    cst_skill_pack_info_t packs[CST_SKILLS_MAX];
+    int np = cst_skills_pack_list(packs, CST_SKILLS_MAX);
+    if (np == 0) {
+      push_system_line(t, "No installed skill packs under config/skills/.");
+      return;
+    }
+    push_system_line(t, "Installed packs (%d):", np);
+    for (int i = 0; i < np; i++)
+      push_system_line(t, "  %-20s v%-8s %.80s", packs[i].name,
+                       packs[i].version, packs[i].desc);
+    return;
+  }
+
   cst_skill_t *v = calloc(CST_SKILLS_MAX, sizeof(*v));
   if (!v)
     return;
   int n = cst_skills_list(cfg->workspace_root, v, CST_SKILLS_MAX);
-  if (arg && strcmp(arg, "reload") == 0) {
+  if (strcmp(sub, "reload") == 0) {
     if (n > 0 && cst_tool_find("skill") == NULL)
       cst_skills_register_tool();
     push_system_line(t, "(skills reloaded: %d found)", n);
   }
   if (n == 0) {
-    push_system_line(t, "No skills. Add <dir>/SKILL.md (frontmatter name + "
-                        "description) under .agent/skills/ in the workspace "
-                        "or skills/ in the config dir, then /skills reload.");
+    push_system_line(t, "No skills. Add <dir>/SKILL.md under .agent/skills/ "
+                        "or /skills install <url|zip|dir>, then /skills "
+                        "reload.");
     free(v);
     return;
   }
-  if (!arg || !arg[0]) {
-    static char items[CST_SKILLS_MAX][128];
-    for (int i = 0; i < n; i++)
-      snprintf(items[i], sizeof(items[i]), "%-20.20s %-9.9s %.90s", v[i].name,
-               v[i].source, v[i].desc);
-    int pick = picker_run(t, "Skills (Enter: /skill NAME …)", items, n, 0);
-    if (pick >= 0) {
-      char line[128];
-      snprintf(line, sizeof(line), "/skill %s ", v[pick].name);
-      input_set(t, line);
+  if (!sub[0] || strcmp(sub, "list") == 0 || strcmp(sub, "reload") == 0) {
+    if (!sub[0]) {
+      static char items[CST_SKILLS_MAX][128];
+      for (int i = 0; i < n; i++)
+        snprintf(items[i], sizeof(items[i]), "%-20.20s %-9.9s %.90s", v[i].name,
+                 v[i].source, v[i].desc);
+      int pick = picker_run(t, "Skills (Enter: /skill NAME …)", items, n, 0);
+      if (pick >= 0) {
+        char line[128];
+        snprintf(line, sizeof(line), "/skill %s ", v[pick].name);
+        input_set(t, line);
+      }
+      free(v);
+      return;
     }
+  }
+  if (sub[0] && strcmp(sub, "list") != 0 && strcmp(sub, "reload") != 0) {
+    push_system_line(t, "Usage: /skills [list|reload|packs|install "
+                        "<url|path> [sha256]|update <name|url|path>]");
     free(v);
     return;
   }
@@ -2178,7 +2231,8 @@ static const slash_cmd_t SLASH[] = {
      1, cmd_thinking},
     {"keys", "shortcuts", "", "keyboard shortcuts (keybinds.json)", 1,
      cmd_keys},
-    {"skills", "", "[reload|list]", "list skills (SKILL.md)", 0, cmd_skills},
+    {"skills", "", "[list|reload|packs|install|update]",
+     "list/install skill packs (SKILL.md)", 0, cmd_skills},
     {"plugins", "", "[trust|untrust|reload]", "plugins and workspace trust", 0,
      cmd_plugins},
     {"mcp", "", "[reload]", "MCP servers and their state", 0, cmd_mcp},

@@ -49,6 +49,40 @@ description: Fill PDF forms with the bundled script; use when the user asks to f
 - 没有 frontmatter 时，名字取目录名，描述取正文第一行非标题文字。
 - `/skill pdf-forms 把 a.pdf 填好` 会把 skill 正文直接放进这条消息再发送。
 
+### Skill pack（安装 / 更新）
+
+Skills 机制只负责扫描与按需加载；**分发**用 zip（或本地目录）+ 根级 `manifest.json`，
+安装到 `<配置目录>/skills/<name>/` 后走现有扫描。不内置内容技能合集，也没有中心注册表。
+
+```
+pdf-forms.skill.zip
+├── manifest.json
+├── SKILL.md
+├── reference.md
+└── scripts/fill.py
+```
+
+```json
+{
+  "name": "pdf-forms",
+  "version": "1.0.0",
+  "description": "Fill PDF forms with the bundled script.",
+  "sha256": "optional 64-hex content fingerprint of SKILL.md + other files (not the zip)"
+}
+```
+
+| 命令 | 作用 |
+|---|---|
+| `/skills list` / `/skills` | 列出当前可见 skills（工作区 + 配置目录 + 插件 + 内置） |
+| `/skills packs` | 只列配置目录里带 `manifest.json` 的已安装 pack |
+| `/skills install <url\|zip\|dir> [pack_sha256]` | 安装；HTTPS/本地 zip 可传 zip 字节的 SHA-256 校验 |
+| `/skills update <name\|url\|path> [pack_sha256]` | 更新；`name` 用安装时记下的 `origin` 重新拉取 |
+| `/skills reload` | 重新扫描（安装后一般立刻可见；工具未注册时会补注册） |
+
+约束：pack ≤ 8 MiB；必须有根级 `manifest.json` + `SKILL.md`；路径禁止 `..` / 绝对路径 / 符号链接；
+`description` 写入索引时仍受 ≤4 KB 总长与单条截断限制。安装后会把 `origin`、`pack_sha256`
+和内容指纹写回目录内的 `manifest.json`。
+
 ## 插件（plugin.json）
 
 ```
