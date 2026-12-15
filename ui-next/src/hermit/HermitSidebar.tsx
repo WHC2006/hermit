@@ -26,7 +26,9 @@ type Props = {
   connected: boolean;
   onSelect: (id: string) => void;
   onNew: () => void;
+  onToggle?: () => void;
   width?: number;
+  drawer?: boolean;
 };
 
 export function HermitSidebar({
@@ -34,7 +36,9 @@ export function HermitSidebar({
   connected,
   onSelect,
   onNew,
+  onToggle,
   width = SIDEBAR_DEFAULT,
+  drawer = false,
 }: Props) {
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [q, setQ] = useState("");
@@ -70,7 +74,7 @@ export function HermitSidebar({
 
   return (
     <aside
-      className="hermit-sidebar"
+      className={`hermit-sidebar${drawer ? " is-drawer" : ""}`}
       style={{ width, flexBasis: width }}
       aria-label="会话侧栏"
     >
@@ -79,9 +83,9 @@ export function HermitSidebar({
         <button
           type="button"
           className="hermit-sidebar__collapse"
-          title="侧栏宽度对齐 Harness 280px"
-          aria-hidden
-          tabIndex={-1}
+          title="收起侧栏"
+          aria-label="收起侧栏"
+          onClick={onToggle}
         >
           ‹
         </button>
@@ -113,9 +117,10 @@ export function HermitSidebar({
         {filtered.map((s) => {
           const active = s.id === currentId;
           const title = (s.title || "").trim() || "(未命名)";
+          const rel = formatRelativeTime(s.mtime);
           const meta = [
             s.messages != null ? `${s.messages} 条` : null,
-            formatRelativeTime(s.mtime) || null,
+            rel || null,
           ]
             .filter(Boolean)
             .join(" · ");
@@ -135,9 +140,6 @@ export function HermitSidebar({
                   {meta ? (
                     <span className="hermit-sidebar__item-meta">{meta}</span>
                   ) : null}
-                </span>
-                <span className="hermit-sidebar__item-time">
-                  {formatRelativeTime(s.mtime)}
                 </span>
               </button>
             </li>

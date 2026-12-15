@@ -24,7 +24,8 @@ export function clampWidth(px: number, min: number, max: number): number {
 
 /**
  * Same shrink order as Harness `computeColumns`: protect center ≥ CENTER_MIN,
- * then size rightbar; sidebar is assumed already decided (OpenUI left rail).
+ * then size rightbar. Prefer a moderate width so the chat column does not
+ * collapse to CENTER_MIN on mid viewports (viewport×0.45 was too greedy).
  */
 export function computeRightbarWidth(
   viewport: number,
@@ -34,9 +35,16 @@ export function computeRightbarWidth(
   if (!rightbarWanted) return 0;
   const available = viewport - sidebar - CENTER_MIN;
   if (available < RIGHTBAR_MIN) return 0;
-  const pref = viewport * RIGHTBAR_DEFAULT_RATIO;
+  /* Prefer ~36% viewport, but never more than ~55% of the free space. */
+  const pref = Math.min(viewport * 0.36, available * 0.55);
   return Math.min(
     available,
     clampWidth(pref, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO),
   );
+}
+
+export function sidebarMode(viewport: number): "wide" | "drawer" | "hidden" {
+  if (viewport <= SIDEBAR_DRAWER_BREAKPOINT) return "drawer";
+  if (viewport <= SIDEBAR_AUTO_COLLAPSE) return "wide"; /* still show; user may collapse */
+  return "wide";
 }

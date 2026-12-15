@@ -21,6 +21,7 @@ import { createHermitStorage } from "./hermit/storage";
 import { hermitApi, type HermitState } from "./hermit/api";
 import {
   SIDEBAR_DEFAULT,
+  SIDEBAR_DRAWER_BREAKPOINT,
   computeRightbarWidth,
 } from "./hermit/layout";
 
@@ -139,17 +140,38 @@ export function App() {
   const [rightW, setRightW] = useState(0);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [chatEpoch, setChatEpoch] = useState(0);
+  const [sideOpen, setSideOpen] = useState(() => {
+    if (typeof window === "undefined") return true;
+    return window.innerWidth > SIDEBAR_DRAWER_BREAKPOINT;
+  });
+  const [vw, setVw] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1440,
+  );
+  const sideDrawer = vw <= SIDEBAR_DRAWER_BREAKPOINT;
+  const sideWidth = sideOpen && !sideDrawer ? SIDEBAR_DEFAULT : 0;
 
   useEffect(() => {
     const calc = () => {
+      const w = window.innerWidth;
+      setVw(w);
+      const drawer = w <= SIDEBAR_DRAWER_BREAKPOINT;
       setRightW(
-        computeRightbarWidth(window.innerWidth, SIDEBAR_DEFAULT, rightOpen),
+        computeRightbarWidth(
+          w,
+          drawer || !sideOpen ? 0 : SIDEBAR_DEFAULT,
+          rightOpen,
+        ),
       );
     };
     calc();
     window.addEventListener("resize", calc);
     return () => window.removeEventListener("resize", calc);
-  }, [rightOpen]);
+  }, [rightOpen, sideOpen]);
+
+  useEffect(() => {
+    /* Entering drawer mode: close overlay so chat is usable. */
+    if (sideDrawer) setSideOpen(false);
+  }, [sideDrawer]);
 
   useEffect(() => {
     try {
@@ -306,26 +328,58 @@ export function App() {
 
   return (
     <div
-      className={`hermit-shell${rightOpen && rightW > 0 ? " has-right" : ""}`}
+      className={`hermit-shell${rightOpen && rightW > 0 ? " has-right" : ""}${sideOpen ? " side-open" : " side-closed"}${sideDrawer ? " side-drawer" : ""}`}
       data-theme={mode}
       style={
         {
           ["--h-sidebar-w"]: `${SIDEBAR_DEFAULT}px`,
+          ["--h-sidebar-track"]: `${sideWidth}px`,
           ["--h-right-w"]: `${rightW}px`,
         } as CSSProperties
       }
     >
       <div className="hermit-frame">
-      <HermitSidebar
-        currentId={sessionId}
-        connected={!err && !!state}
-        onSelect={(id) => void selectSession(id)}
-        onNew={() => void newSession()}
-        width={SIDEBAR_DEFAULT}
-      />
+      {sideOpen ? (
+        <HermitSidebar
+          currentId={sessionId}
+          connected={!err && !!state}
+          onSelect={(id) => {
+            void selectSession(id);
+            if (sideDrawer) setSideOpen(false);
+          }}
+          onNew={() => {
+            void newSession();
+            if (sideDrawer) setSideOpen(false);
+          }}
+          onToggle={() => setSideOpen(false)}
+          width={SIDEBAR_DEFAULT}
+          drawer={sideDrawer}
+        />
+      ) : null}
+      {sideDrawer && sideOpen ? (
+        <button
+          type="button"
+          className="hermit-scrim"
+          aria-label="关闭侧栏"
+          onClick={() => setSideOpen(false)}
+        />
+      ) : null}
       <div className="hermit-center">
       <header className="hermit-chrome">
         <div className="hermit-chrome__left">
+          <button
+            type="button"
+            className="theme-toggle hermit-side-toggle"
+            aria-label={sideOpen ? "收起侧栏" : "打开侧栏"}
+            aria-pressed={sideOpen}
+            title="侧栏"
+            onClick={() => setSideOpen((v) => !v)}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M9 4v16" />
+            </svg>
+          </button>
           <nav className="hermit-views" aria-label="视图">
             <button
               type="button"
