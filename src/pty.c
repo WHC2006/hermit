@@ -266,7 +266,9 @@ static void sess_close_handles_win(pty_sess_t *s) {
 static void *reader_main(void *arg) {
   pty_sess_t *s = arg;
   char id[PTY_ID_LEN];
-  snprintf(id, sizeof(id), "%s", s->id);
+  /* memcpy: snprintf("%s") on id[] next to shell[OS_PATH_MAX] trips
+   * -Werror=format-truncation (gcc assumes the string may run past id). */
+  memcpy(id, s->id, PTY_ID_LEN);
   char buf[PTY_OUT_CHUNK];
   for (;;) {
     DWORD n = 0;
@@ -425,7 +427,9 @@ static int spawn_conpty(pty_sess_t *s, const char *cwd, char *err,
 static void *reader_main(void *arg) {
   pty_sess_t *s = arg;
   char id[PTY_ID_LEN];
-  snprintf(id, sizeof(id), "%s", s->id);
+  /* memcpy: snprintf("%s") on id[] next to shell[OS_PATH_MAX] trips
+   * -Werror=format-truncation (gcc assumes the string may run past id). */
+  memcpy(id, s->id, PTY_ID_LEN);
   char buf[PTY_OUT_CHUNK];
   for (;;) {
     ssize_t n = read(s->master, buf, sizeof(buf));
@@ -599,9 +603,9 @@ int cst_pty_open(const cst_pty_open_opts_t *opts, char *id_out, size_t id_sz,
     return -1;
   }
   char id_copy[PTY_ID_LEN];
-  snprintf(id_copy, sizeof(id_copy), "%s", s->id);
+  memcpy(id_copy, s->id, PTY_ID_LEN);
   char shell_copy[OS_PATH_MAX];
-  snprintf(shell_copy, sizeof(shell_copy), "%s", s->shell);
+  memcpy(shell_copy, s->shell, OS_PATH_MAX);
   pthread_mutex_unlock(&g_mu);
 
   if (id_out && id_sz)
@@ -745,7 +749,7 @@ void cst_pty_close_all(void) {
   pthread_mutex_lock(&g_mu);
   for (int i = 0; i < PTY_MAX; i++) {
     if (g_sess[i].alive || g_sess[i].reader_started) {
-      snprintf(ids[n], sizeof(ids[n]), "%s", g_sess[i].id);
+      memcpy(ids[n], g_sess[i].id, PTY_ID_LEN);
       n++;
     }
   }
