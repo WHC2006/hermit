@@ -114,20 +114,24 @@ int main(void) {
          "the content type comes through");
   cst_webui_response_free(&r);
 
-  /* the page itself is served from the embedded assets */
+  /* Default / is UI Next (html embedded; js/css may be on disk). */
   EXPECT(call(w, "GET", "/", NULL, &r) == 0, "GET /");
-  EXPECT(r.status == 200 && r.body && strstr(r.body, "<title>Hermit") != NULL,
-         "the shell page is embedded");
+  EXPECT(r.status == 200 && r.body && strstr(r.body, "ui-next.js") != NULL,
+         "/ serves the Hermit UI Next page");
   cst_webui_response_free(&r);
-  EXPECT(call(w, "GET", "/app.js", NULL, &r) == 0, "GET /app.js");
-  EXPECT(r.status == 200 && r.body_len > 1000, "the app module is embedded");
-  cst_webui_response_free(&r);
-
-  /* OpenUI×Hermit preview shell (html is embedded; js/css may be on disk) */
   EXPECT(call(w, "GET", "/ui-next", NULL, &r) == 0, "GET /ui-next");
   EXPECT(r.status == 200 && r.body &&
              strstr(r.body, "ui-next.js") != NULL,
-         "/ui-next serves the Hermit UI Next page");
+         "/ui-next still serves UI Next");
+  cst_webui_response_free(&r);
+
+  /* Classic shell kept at /classic */
+  EXPECT(call(w, "GET", "/classic", NULL, &r) == 0, "GET /classic");
+  EXPECT(r.status == 200 && r.body && strstr(r.body, "<title>Hermit") != NULL,
+         "the classic shell is embedded");
+  cst_webui_response_free(&r);
+  EXPECT(call(w, "GET", "/app.js", NULL, &r) == 0, "GET /app.js");
+  EXPECT(r.status == 200 && r.body_len > 1000, "the classic app module is embedded");
   cst_webui_response_free(&r);
 
   /* an unknown route is the fallback asset -> 404-free but empty, and a

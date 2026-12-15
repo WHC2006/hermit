@@ -1092,18 +1092,33 @@ static int wui_ui_next_disk(cst_http_conn_t *c, wui_t *w, const char *rel) {
 
   const char *env = hermit_getenv("WEB_ROOT");
   static char exe_web[OS_PATH_MAX];
+  static char share_web[OS_PATH_MAX];
   exe_web[0] = 0;
+  share_web[0] = 0;
   {
     char dir[OS_PATH_MAX];
     /* Check snprintf bounds: dir is OS_PATH_MAX and "/web" may not fit
      * under musl -Werror=format-truncation. */
-    if (os_exe_dir(dir, sizeof(dir)) == 0 &&
-        snprintf(exe_web, sizeof(exe_web), "%s/web", dir) >=
-            (int)sizeof(exe_web))
-      exe_web[0] = 0;
+    if (os_exe_dir(dir, sizeof(dir)) == 0) {
+      if (snprintf(exe_web, sizeof(exe_web), "%s/web", dir) >=
+          (int)sizeof(exe_web))
+        exe_web[0] = 0;
+      /* FHS: PREFIX/bin/hermit → PREFIX/share/hermit/web */
+      size_t n = strlen(dir);
+      if (n >= 4 && strcmp(dir + n - 4, "/bin") == 0) {
+        char prefix[OS_PATH_MAX];
+        if (n - 4 < sizeof(prefix)) {
+          memcpy(prefix, dir, n - 4);
+          prefix[n - 4] = 0;
+          if (snprintf(share_web, sizeof(share_web), "%s/share/hermit/web",
+                       prefix) >= (int)sizeof(share_web))
+            share_web[0] = 0;
+        }
+      }
+    }
   }
 
-  const char *roots[4];
+  const char *roots[6];
   int n = 0;
   if (w->root && w->root[0])
     roots[n++] = w->root;
@@ -1112,6 +1127,8 @@ static int wui_ui_next_disk(cst_http_conn_t *c, wui_t *w, const char *rel) {
   roots[n++] = "web";
   if (exe_web[0])
     roots[n++] = exe_web;
+  if (share_web[0])
+    roots[n++] = share_web;
 
   const char *saved = w->root;
   for (int i = 0; i < n; i++) {
@@ -1142,9 +1159,14 @@ static int wui_serve_asset(cst_http_conn_t *c, wui_t *w, const char *path) {
   return -1;
 }
 
-/* Independent OpenUI×Hermit shell — does not replace /. */
+/* OpenUI×Hermit shell (default / and /ui-next). */
 static int h_ui_next(cst_http_conn_t *c, void *ud) {
   return wui_serve_asset(c, ud, "/ui-next.html");
+}
+
+/* Classic Chinese WebUI — kept at /classic. */
+static int h_classic(cst_http_conn_t *c, void *ud) {
+  return wui_serve_asset(c, ud, "/index.html");
 }
 
 static int wui_auth(const cst_http_req_t *req, void *ud);
@@ -3718,9 +3740,11 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
     cst_http_fn fn;
     size_t max_body;
   } table[] = {
-      {"GET", "/", h_asset, 0},
+      {"GET", "/", h_ui_next, 0},
       {"GET", "/ui-next", h_ui_next, 0},
       {"GET", "/ui-next/", h_ui_next, 0},
+      {"GET", "/classic", h_classic, 0},
+      {"GET", "/classic/", h_classic, 0},
       {"GET", "/api/state", h_state, 0},
       {"GET", "/api/task", h_task_get, 0},
       {"POST", "/api/task", h_task_control, 0},
@@ -3790,11 +3814,13 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
     routes[i].max_body = table[i].max_body;
     routes[i].auth = w->need_auth || strcmp(table[i].path, "/") != 0;
   }
-  /* the shell page and its assets carry no token (app.js reads it from the
-   * URL and sets the cookie); h_asset checks /api/attach/ itself */
-  routes[0].auth = 0;
+  /* Shell pages and static assets carry no token (app.js / ui-next read it
+   * from the URL and set the cookie); h_asset checks /api/attach/ itself. */
+  routes[0].auth = 0; /* / */
   routes[1].auth = 0; /* /ui-next */
   routes[2].auth = 0; /* /ui-next/ */
+  routes[3].auth = 0; /* /classic */
+  routes[4].auth = 0; /* /classic/ */
   routes[want - 1].auth = 0;
   return want;
 }

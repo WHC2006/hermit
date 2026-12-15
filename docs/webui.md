@@ -7,13 +7,15 @@
 字段级摘要见 [webui-schema.md](webui-schema.md)。设备间 peer 套接字见
 [parliament.md](parliament.md)（与本 API 无关）。
 
-内置一个**完整 SPA**（`web/`，编译时嵌进二进制，无 CDN 依赖、无构建步骤）。
-`--web-dev DIR` 用来在读磁盘的静态目录里调试同一份前端。
+默认前端是 **UI Next**（`/`，OpenUI 壳）；经典中文 SPA 在 `/classic`。
+经典壳的 `web/app.js` 等仍嵌进二进制；UI Next 的大体积 `ui-next.js`/`.css`
+从磁盘 `web/`（或安装后的 `<exe>/web`、`share/hermit/web`）提供。
+`--web-dev DIR` 用来在读磁盘的静态目录里调试前端。
 
 ## 快速开始
 
 ```bash
-# 默认只监听 127.0.0.1:8787（Web 前端 + /api/*）
+# 默认只监听 127.0.0.1:8787（UI Next + /api/*；经典壳见 /classic）
 hermit --web
 
 # 指定端口；0 = 让系统分配（启动日志里会打印实际 URL）

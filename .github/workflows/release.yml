@@ -427,8 +427,37 @@ jobs:
       # The same release on the Gitea side, so both remotes carry the assets of
       # one tag. Skipped unless the repository defines GITEA_TOKEN (a Gitea
       # token with write:repository).
+      #
+      # Gitea often lags GitHub: create-release fails with "could not create or
+      # find release" when target_commitish is missing there. Push the tag
+      # (and its objects) first, then upload assets. Soft-fail the mirror so a
+      # Gitea outage never hides a successful GitHub publish.
+      - name: Sync tag to Gitea
+        if: ${{ env.GITEA_TOKEN != '' }}
+        env:
+          CST_GITEA: https://git.whcself.xyz
+          CST_REPO: WHC/Hermit
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          host="${CST_GITEA#https://}"
+          host="${host#http://}"
+          ask="$(mktemp)"
+          trap 'rm -f "$ask"' EXIT
+          printf '%s\n' '#!/bin/sh' \
+            'case "$1" in' \
+            '  *Username*) printf "oauth2\n" ;;' \
+            '  *) printf "%s\n" "$GITEA_TOKEN" ;;' \
+            'esac' >"$ask"
+          chmod 700 "$ask"
+          echo "==> push $TAG to $CST_GITEA/$CST_REPO"
+          GIT_ASKPASS="$ask" GIT_TERMINAL_PROMPT=0 \
+            git push --force "https://${host}/${CST_REPO}.git" \
+            "refs/tags/${TAG}:refs/tags/${TAG}"
+
       - name: Mirror to Gitea
         if: ${{ env.GITEA_TOKEN != '' }}
+        continue-on-error: true
         env:
           CST_GITEA: https://git.whcself.xyz
           CST_REPO: WHC/Hermit
