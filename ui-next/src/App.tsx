@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
 } from "react";
@@ -138,13 +139,14 @@ export function App() {
   );
   const [sideAskId, setSideAskId] = useState<string | null>(null);
   const [sideAskBusy, setSideAskBusy] = useState(false);
-  const [sideAskInput, setSideAskInput] = useState(
-    "根据当前会话，我还需要注意什么？",
-  );
+  const [sideAskInput, setSideAskInput] = useState("");
   const [sideAskStream, setSideAskStream] = useState("");
   const [sideAskErr, setSideAskErr] = useState("");
   const [sideAskNote, setSideAskNote] = useState("");
   const [sideAskHasAnswer, setSideAskHasAnswer] = useState(false);
+  type SideAskMsg = { role: "user" | "assistant"; content: string };
+  const [sideAskMsgs, setSideAskMsgs] = useState<SideAskMsg[]>([]);
+  const sideAskThreadRef = useRef<HTMLDivElement | null>(null);
   const [viewTab, setViewTab] = useState<"chat" | "trace">("chat");
   const [rightW, setRightW] = useState(0);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -260,6 +262,7 @@ export function App() {
           setSideAskBusy(true);
           setSideAskStream("");
           setSideAskErr("");
+          setSideAskNote("");
           setSideAskHasAnswer(false);
           if (data.id) setSideAskId(data.id);
           return;
@@ -270,9 +273,22 @@ export function App() {
         }
         if (t === "side_ask_turn_end") {
           setSideAskBusy(false);
-          if (data.answer) setSideAskStream(data.answer);
+          const ans =
+            (typeof data.answer === "string" && data.answer) ||
+            undefined;
           if (data.error) setSideAskErr(data.error);
-          setSideAskHasAnswer(!!(data.answer || data.error === ""));
+          if (ans) {
+            setSideAskMsgs((prev) => {
+              const last = prev[prev.length - 1];
+              if (last?.role === "assistant" && last.content === ans)
+                return prev;
+              return [...prev, { role: "assistant", content: ans }];
+            });
+            setSideAskHasAnswer(true);
+          } else {
+            setSideAskHasAnswer(false);
+          }
+          setSideAskStream("");
           void refresh();
           return;
         }
@@ -281,6 +297,7 @@ export function App() {
           setSideAskBusy(false);
           setSideAskHasAnswer(false);
           setSideAskStream("");
+          setSideAskMsgs([]);
           setSideAskErr(
             data.reason === "main_turn"
               ? "主进程有新输入，旁问分支已丢弃"
@@ -315,15 +332,37 @@ export function App() {
     };
   }, [refresh]);
 
+  const loadSideAskDialogue = useCallback(async () => {
+    try {
+      const r = await hermitApi.sideAskMessages();
+      const mapped = (r.messages || [])
+        .filter(
+          (m): m is { role: "user" | "assistant"; content: string } =>
+            (m.role === "user" || m.role === "assistant") &&
+            typeof m.content === "string" &&
+            !!m.content.trim(),
+        )
+        .map((m) => ({ role: m.role, content: m.content }));
+      setSideAskMsgs(mapped);
+      if (r.id) setSideAskId(r.id);
+      const lastAsst = [...mapped].reverse().find((m) => m.role === "assistant");
+      setSideAskHasAnswer(!!lastAsst);
+    } catch {
+      /* ignore hydrate errors */
+    }
+  }, []);
+
   const ensureSideAsk = useCallback(async () => {
     if (sideAskId && !sideAskBusy) return sideAskId;
     if (sideAskBusy && sideAskId) return sideAskId;
     setSideAskErr("");
+    setSideAskNote("");
     const r = await hermitApi.sideAskStart();
     const id = r.id || null;
     setSideAskId(id);
     setSideAskStream("");
     setSideAskHasAnswer(false);
+    setSideAskMsgs([]);
     await refresh();
     return id;
   }, [refresh, sideAskBusy, sideAskId]);
@@ -335,6 +374,8 @@ export function App() {
     setSideAskNote("");
     try {
       await ensureSideAsk();
+      setSideAskMsgs((prev) => [...prev, { role: "user", content: q }]);
+      setSideAskInput("");
       setSideAskStream("");
       setSideAskBusy(true);
       await hermitApi.sideAskTurn(q);
@@ -348,9 +389,14 @@ export function App() {
     try {
       setSideAskErr("");
       setSideAskNote("");
-      await hermitApi.sideAskInject(
-        sideAskStream.trim() ? sideAskStream.trim() : undefined,
-      );
+      const lastAsst = [...sideAskMsgs]
+        .reverse()
+        .find((m) => m.role === "assistant");
+      const text =
+        sideAskStream.trim() ||
+        lastAsst?.content.trim() ||
+        undefined;
+      await hermitApi.sideAskInject(text);
       setSideAskNote("已注入主会话思考链（note）");
       await refresh();
       /* Reload OpenUI thread so the inject user-note appears in the main chat. */
@@ -359,14 +405,32 @@ export function App() {
       setSideAskNote("");
       setSideAskErr(e instanceof Error ? e.message : String(e));
     }
-  }, [refresh, sideAskStream]);
+  }, [refresh, sideAskMsgs, sideAskStream]);
 
   useEffect(() => {
     if (rightTab !== "ask" || !rightOpen) return;
-    void ensureSideAsk().catch((e) =>
-      setSideAskErr(e instanceof Error ? e.message : String(e)),
-    );
-  }, [rightTab, rightOpen, ensureSideAsk]);
+    void (async () => {
+      try {
+        const st = await hermitApi.state();
+        if (st.side_ask?.id) {
+          setSideAskId(st.side_ask.id);
+          setSideAskBusy(!!st.side_ask.busy);
+          setSideAskHasAnswer(!!st.side_ask.has_answer);
+          await loadSideAskDialogue();
+          return;
+        }
+        await ensureSideAsk();
+      } catch (e) {
+        setSideAskErr(e instanceof Error ? e.message : String(e));
+      }
+    })();
+  }, [rightTab, rightOpen, ensureSideAsk, loadSideAskDialogue]);
+
+  useEffect(() => {
+    const el = sideAskThreadRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [sideAskMsgs, sideAskStream, sideAskBusy]);
 
   const selectSession = async (id: string) => {
     if (id === sessionId) return;
@@ -466,7 +530,7 @@ export function App() {
     const apply = () => {
       document
         .querySelectorAll<HTMLTextAreaElement>(
-          ".openui-agent-thread-composer__input, .openui-agent-desktop-welcome-composer__input, textarea",
+          ".openui-agent-thread-composer__input, .openui-agent-desktop-welcome-composer__input",
         )
         .forEach((el) => {
           if (el.placeholder !== PH) el.placeholder = PH;
@@ -823,47 +887,51 @@ export function App() {
                 </div>
               ) : null}
               {rightTab === "ask" ? (
-                <div className="hermit-right__panel hermit-side-ask">
-                  <p className="hermit-right__empty">
-                    只读分支旁问：禁写入工具；主输入会丢弃本分支。可显式注入结论到主链。
-                  </p>
-                  {sideAskId ? (
-                    <div className="hermit-side-ask__meta">
-                      分支 <code>{sideAskId}</code>
-                      {sideAskBusy ? " · 运行中" : ""}
-                    </div>
-                  ) : null}
-                  <textarea
-                    className="hermit-side-ask__input"
-                    rows={3}
-                    value={sideAskInput}
-                    disabled={sideAskBusy}
-                    onChange={(e) => setSideAskInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                        e.preventDefault();
-                        void runSideAsk();
-                      }
-                    }}
-                    placeholder="就当前上下文追问…"
-                  />
-                  <div className="hermit-side-ask__actions">
-                    <button
-                      type="button"
-                      className="hermit-right__action"
-                      disabled={sideAskBusy || !sideAskInput.trim()}
-                      onClick={() => void runSideAsk()}
-                    >
-                      {sideAskBusy ? "旁问中…" : "发送旁问"}
-                    </button>
-                    <button
-                      type="button"
-                      className="hermit-right__action hermit-right__action--ghost"
-                      disabled={sideAskBusy || (!sideAskHasAnswer && !sideAskStream.trim())}
-                      onClick={() => void injectSideAsk()}
-                    >
-                      注入主链
-                    </button>
+                <div className="hermit-right__panel hermit-side-ask hermit-side-ask--chat">
+                  <div className="hermit-side-ask__head">
+                    <p className="hermit-right__empty">
+                      只读多轮旁问：同一分支内可连续追问；主输入会丢弃本分支。
+                    </p>
+                    {sideAskId ? (
+                      <div className="hermit-side-ask__meta">
+                        分支 <code>{sideAskId}</code>
+                        {sideAskBusy ? " · 运行中" : ""}
+                        {sideAskMsgs.length
+                          ? ` · ${sideAskMsgs.length} 条`
+                          : ""}
+                      </div>
+                    ) : null}
+                  </div>
+                  <div
+                    className="hermit-side-ask__thread"
+                    ref={sideAskThreadRef}
+                  >
+                    {sideAskMsgs.length === 0 && !sideAskStream && !sideAskBusy ? (
+                      <p className="hermit-right__empty">
+                        在下方提问，开始与旁问分支的多轮对话。
+                      </p>
+                    ) : null}
+                    {sideAskMsgs.map((m, i) => (
+                      <div
+                        key={`${m.role}-${i}-${m.content.slice(0, 12)}`}
+                        className={`hermit-side-ask__bubble hermit-side-ask__bubble--${m.role}`}
+                      >
+                        <div className="hermit-side-ask__bubble-role">
+                          {m.role === "user" ? "你" : "旁问"}
+                        </div>
+                        <pre className="hermit-side-ask__bubble-body">
+                          {m.content}
+                        </pre>
+                      </div>
+                    ))}
+                    {sideAskBusy || sideAskStream ? (
+                      <div className="hermit-side-ask__bubble hermit-side-ask__bubble--assistant hermit-side-ask__bubble--live">
+                        <div className="hermit-side-ask__bubble-role">旁问</div>
+                        <pre className="hermit-side-ask__bubble-body">
+                          {sideAskStream || "…"}
+                        </pre>
+                      </div>
+                    ) : null}
                   </div>
                   {sideAskErr ? (
                     <p className="hermit-side-ask__err">{sideAskErr}</p>
@@ -871,13 +939,45 @@ export function App() {
                   {sideAskNote ? (
                     <p className="hermit-side-ask__ok">{sideAskNote}</p>
                   ) : null}
-                  {sideAskStream ? (
-                    <pre className="hermit-side-ask__out">{sideAskStream}</pre>
-                  ) : (
-                    <p className="hermit-right__empty">
-                      回答会出现在这里（SSE · channel=side_ask）。
-                    </p>
-                  )}
+                  <div className="hermit-side-ask__composer">
+                    <textarea
+                      className="hermit-side-ask__input"
+                      rows={2}
+                      value={sideAskInput}
+                      disabled={sideAskBusy}
+                      onChange={(e) => setSideAskInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          void runSideAsk();
+                        }
+                      }}
+                      placeholder="继续追问…（Enter 发送，Shift+Enter 换行）"
+                    />
+                    <div className="hermit-side-ask__actions">
+                      <button
+                        type="button"
+                        className="hermit-right__action"
+                        disabled={sideAskBusy || !sideAskInput.trim()}
+                        onClick={() => void runSideAsk()}
+                      >
+                        {sideAskBusy ? "旁问中…" : "发送"}
+                      </button>
+                      <button
+                        type="button"
+                        className="hermit-right__action hermit-right__action--ghost"
+                        disabled={
+                          sideAskBusy ||
+                          (!sideAskHasAnswer &&
+                            !sideAskStream.trim() &&
+                            !sideAskMsgs.some((m) => m.role === "assistant"))
+                        }
+                        onClick={() => void injectSideAsk()}
+                      >
+                        注入主链
+                      </button>
+                    </div>
+                  </div>
                 </div>
               ) : null}
             </div>

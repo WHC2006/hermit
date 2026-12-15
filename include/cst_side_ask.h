@@ -27,6 +27,10 @@ cst_agent_t *cst_side_ask_agent(cst_side_ask_t *sa);
 int cst_side_ask_busy(const cst_side_ask_t *sa);
 int cst_side_ask_live(const cst_side_ask_t *sa);
 const char *cst_side_ask_answer(const cst_side_ask_t *sa);
+/* Messages seeded from main before the first 旁问 turn. */
+int cst_side_ask_seed_count(const cst_side_ask_t *sa);
+/* Build JSON array of post-seed user/assistant dialogue turns (owned string). */
+char *cst_side_ask_dialogue_json(cst_side_ask_t *sa);
 
 /* Mark busy/live around a caller-driven turn thread. */
 int cst_side_ask_begin_turn(cst_side_ask_t *sa, char *err, size_t err_sz);

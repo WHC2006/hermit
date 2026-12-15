@@ -1719,6 +1719,35 @@ static int h_side_ask_inject(cst_http_conn_t *c, void *ud) {
   return wui_send_obj(c, 200, o);
 }
 
+/* GET /api/side_ask/messages — post-seed 旁问 dialogue turns only. */
+static int h_side_ask_messages(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  pthread_mutex_lock(&w->mu);
+  cst_side_ask_t *ask = w->side_ask;
+  char *dlg = ask ? cst_side_ask_dialogue_json(ask) : strdup("[]");
+  char id[64] = "";
+  int seed = ask ? cst_side_ask_seed_count(ask) : 0;
+  if (ask)
+    snprintf(id, sizeof(id), "%s", cst_side_ask_id(ask));
+  pthread_mutex_unlock(&w->mu);
+  if (!dlg)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON *msgs = cJSON_Parse(dlg);
+  free(dlg);
+  cJSON *o = cJSON_CreateObject();
+  if (!o) {
+    cJSON_Delete(msgs);
+    return cst_http_send_err(c, 500, "out of memory");
+  }
+  if (id[0])
+    cJSON_AddStringToObject(o, "id", id);
+  else
+    cJSON_AddNullToObject(o, "id");
+  cJSON_AddNumberToObject(o, "seed_count", seed);
+  cJSON_AddItemToObject(o, "messages", msgs ? msgs : cJSON_CreateArray());
+  return wui_send_obj(c, 200, o);
+}
+
 static int h_turn(cst_http_conn_t *c, void *ud) {
   wui_t *w = ud;
   const cst_http_req_t *req = cst_http_request(c);
@@ -3717,6 +3746,7 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
       {"POST", "/api/side_ask/start", h_side_ask_start, 0},
       {"POST", "/api/side_ask/turn", h_side_ask_turn, 0},
       {"POST", "/api/side_ask/inject", h_side_ask_inject, 0},
+      {"GET", "/api/side_ask/messages", h_side_ask_messages, 0},
       {"POST", "/api/cancel", h_cancel, 0},
       {"POST", "/api/permission", h_permission, 0},
       {"POST", "/api/ask_user", h_ask_user, 0},

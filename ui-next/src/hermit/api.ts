@@ -141,6 +141,12 @@ export const hermitApi = {
       "/api/side_ask/inject",
       text ? { text } : {},
     ),
+  sideAskMessages: () =>
+    req<{
+      id?: string | null;
+      seed_count?: number;
+      messages?: { role?: string; content?: string }[];
+    }>("GET", "/api/side_ask/messages"),
 };
 
 export function eventsUrl(since?: number): string {

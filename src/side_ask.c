@@ -22,6 +22,7 @@ struct cst_side_ask {
   char id[64];
   char path[4096];
   char *answer;
+  int seed_count;
   int busy;
   int live;
   pthread_mutex_t mu;
@@ -173,6 +174,7 @@ cst_side_ask_t *cst_side_ask_start(cst_agent_t *main, char *err, size_t err_sz) 
     free(sa);
     return NULL;
   }
+  sa->seed_count = cst_session_count(cst_agent_session(sa->agent));
   return sa;
 }
 
@@ -230,6 +232,46 @@ int cst_side_ask_live(const cst_side_ask_t *sa) {
 
 const char *cst_side_ask_answer(const cst_side_ask_t *sa) {
   return sa && sa->answer ? sa->answer : "";
+}
+
+int cst_side_ask_seed_count(const cst_side_ask_t *sa) {
+  return sa ? sa->seed_count : 0;
+}
+
+char *cst_side_ask_dialogue_json(cst_side_ask_t *sa) {
+  if (!sa || !sa->agent)
+    return strdup("[]");
+  cst_session_t *sess = cst_agent_session(sa->agent);
+  if (!sess)
+    return strdup("[]");
+  cJSON *arr = cJSON_CreateArray();
+  if (!arr)
+    return NULL;
+  int n = cst_session_count(sess);
+  int start = sa->seed_count;
+  if (start < 0)
+    start = 0;
+  for (int i = start; i < n; i++) {
+    const cst_message_t *m = cst_session_get(sess, i);
+    if (!m || !m->content || !m->content[0])
+      continue;
+    const char *role = NULL;
+    if (m->role == CST_ROLE_USER)
+      role = "user";
+    else if (m->role == CST_ROLE_ASSISTANT)
+      role = "assistant";
+    else
+      continue;
+    cJSON *o = cJSON_CreateObject();
+    if (!o)
+      continue;
+    cJSON_AddStringToObject(o, "role", role);
+    cJSON_AddStringToObject(o, "content", m->content);
+    cJSON_AddItemToArray(arr, o);
+  }
+  char *out = cJSON_PrintUnformatted(arr);
+  cJSON_Delete(arr);
+  return out;
 }
 
 int cst_side_ask_begin_turn(cst_side_ask_t *sa, char *err, size_t err_sz) {

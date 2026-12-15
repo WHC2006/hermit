@@ -727,6 +727,20 @@ body {
   background: transparent;
 }
 
+.hermit-side-ask--chat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  flex: 1;
+}
+
+.hermit-side-ask__head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .hermit-side-ask__meta {
   font: 11.5px/1.35 var(--h-mono);
   color: var(--h-muted);
@@ -737,11 +751,80 @@ body {
   color: var(--h-fg);
 }
 
+.hermit-side-ask__thread {
+  flex: 1;
+  min-height: 220px;
+  max-height: min(60vh, 520px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 2px 8px;
+}
+
+.hermit-side-ask__bubble {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.hermit-side-ask__bubble--user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.hermit-side-ask__bubble--assistant {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+
+.hermit-side-ask__bubble-role {
+  font: 10.5px/1.2 var(--h-font);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--h-muted);
+}
+
+.hermit-side-ask__bubble-body {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font: 12.5px/1.5 var(--h-font);
+  color: var(--h-fg);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.hermit-side-ask__bubble--user .hermit-side-ask__bubble-body {
+  background: color-mix(in srgb, var(--h-accent, #3a7) 18%, var(--h-panel, var(--h-bg)));
+  border: 0.5px solid color-mix(in srgb, var(--h-accent, #3a7) 35%, var(--h-line));
+}
+
+.hermit-side-ask__bubble--assistant .hermit-side-ask__bubble-body {
+  background: var(--h-bg);
+  border: 0.5px solid var(--h-line);
+}
+
+.hermit-side-ask__bubble--live .hermit-side-ask__bubble-body {
+  opacity: 0.92;
+}
+
+.hermit-side-ask__composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 0.5px solid var(--h-line);
+}
+
 .hermit-side-ask__input {
   width: 100%;
   box-sizing: border-box;
   resize: vertical;
-  min-height: 64px;
+  min-height: 52px;
   border-radius: 8px;
   border: 0.5px solid var(--h-line);
   background: var(--h-bg);
