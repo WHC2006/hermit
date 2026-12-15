@@ -47,15 +47,23 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 | `GET /api/state` | 顶栏状态（provider/model/mode/busy/plan_mode） |
 | `POST /api/config` `{plan_mode}` | Plan / Build 切换 |
 | `POST /api/turn` | 发消息 |
-| `GET /api/events` | SSE → AG-UI `TEXT_MESSAGE_*` 流 |
+| `GET /api/events` | SSE → 正文走 AG-UI `TEXT_MESSAGE_*`；`think_delta` / `tool` / `tool_result` → 对话内 TurnTimeline |
 | `POST /api/cancel` | 中止（AbortSignal） |
 | `GET /api/sessions` / `POST …/new` / `…/switch` | 线程列表与切换 |
 | `GET /api/session` | 历史消息灌入 OpenUI storage |
 
+## 对话内过程轨（P0）
+
+- `think_delta` → 可折叠「思考」块（与正文分离）
+- `tool` / `tool_result` → 工具行（名 / phase / args 摘要 / exit / 输出可展开）
+- 实现：`HermitAssistantMessage` + `hermit/timeline.ts`；OpenUI 原生 `ToolCallTimeline` 关闭（Hermit SSE 不是 AG-UI tool 协议）
+- 深色模式：顶栏右上角「深色/浅色」切换；`useThemeModePreference` 持久化，并驱动 OpenUI `theme.mode`
+
 ## 仍缺（预览边界）
 
-- 工具调用时间线、permission / ask_user 完整交互
-- `assistant_html` 富文本（现用纯文本 delta）
+- permission / ask_user 完整交互（现有简易审批条）
+- `assistant_html` 富文本（现用 Markdown 渲染 delta 文本）
+- 历史重建含 think/tool 结构（今会话快照仍偏扁平）
 - OpenUI Lang / GenUI 组件库（Hermit 编码回复不是 OpenUI Lang）
 - 提供商/API key 弹窗（缺 key 时提示去经典壳 `/`）
 - 与 Android `Engine` 桥的 native 路径

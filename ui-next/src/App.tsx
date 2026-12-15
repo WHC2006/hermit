@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AgentInterface } from "@openuidev/react-ui";
+import {
+  AgentInterface,
+  useThemeModePreference,
+} from "@openuidev/react-ui";
+import {
+  HermitAssistantMessage,
+  HermitToolCallTimelineNull,
+} from "./hermit/HermitAssistantMessage";
 import { createHermitLLM } from "./hermit/llm";
 import { createHermitStorage } from "./hermit/storage";
 import { hermitApi, type HermitState } from "./hermit/api";
@@ -24,12 +31,17 @@ type PendingPerm = { id: number; tool?: string; detail?: string };
 export function App() {
   const llm = useMemo(() => createHermitLLM(), []);
   const storage = useMemo(() => createHermitStorage(), []);
+  const { mode, setPreference } = useThemeModePreference();
   const [state, setState] = useState<HermitState | null>(null);
   const [needKey, setNeedKey] = useState(false);
   const [busyToggle, setBusyToggle] = useState(false);
   const [err, setErr] = useState("");
   const [perm, setPerm] = useState<PendingPerm | null>(null);
   const [activity, setActivity] = useState("");
+
+  const toggleTheme = () => {
+    setPreference(mode === "dark" ? "light" : "dark");
+  };
 
   const refresh = useCallback(async () => {
     try {
@@ -93,7 +105,7 @@ export function App() {
   };
 
   return (
-    <div className="hermit-shell">
+    <div className="hermit-shell" data-theme={mode}>
       <header className="hermit-chrome">
         <strong>Hermit</strong>
         <span className="muted">UI Next · 编码代理</span>
@@ -123,6 +135,15 @@ export function App() {
         {activity ? <span className="activity">{activity}</span> : null}
         <span className="spacer" />
         <a href="/">经典壳</a>
+        <button
+          type="button"
+          className="theme-toggle"
+          aria-label={mode === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+          title={mode === "dark" ? "浅色" : "深色"}
+          onClick={toggleTheme}
+        >
+          {mode === "dark" ? "浅色" : "深色"}
+        </button>
       </header>
 
       {(needKey || err) && (
@@ -156,10 +177,14 @@ export function App() {
           llm={llm}
           storage={storage}
           agentName="Hermit"
-          theme={{ mode: "light" }}
+          theme={{ mode }}
           starters={starters}
           starterVariant="card"
           scrollVariant="always"
+          components={{
+            AssistantMessage: HermitAssistantMessage,
+            ToolCallTimeline: HermitToolCallTimelineNull,
+          }}
         >
           <AgentInterface.ThreadHeader showChatTitle />
           <AgentInterface.Welcome

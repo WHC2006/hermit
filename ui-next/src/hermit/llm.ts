@@ -1,6 +1,13 @@
 import { EventType } from "@ag-ui/core";
 import type { ChatLLM, Message, StreamProtocolAdapter } from "@openuidev/react-ui";
 import { ApiError, eventsUrl, hermitApi } from "./api";
+import {
+  appendThink,
+  applyToolResult,
+  beginTurn,
+  endThink,
+  upsertTool,
+} from "./timeline";
 
 /** NDJSON of AG-UI events — our streamProtocol parses line by line. */
 const ndjsonProtocol: StreamProtocolAdapter = {
@@ -62,9 +69,14 @@ function emitActivity(text: string) {
   }
 }
 
+/** Zero-width space: creates an AG-UI assistant message so our rail can mount
+ * before the first prose token, without polluting the visible answer. */
+const PLACEHOLDER = "\u200b";
+
 /**
- * ChatLLM that drives Hermit's cst-webui/1 turn + SSE, mapped to AG-UI
- * text-message events so AgentInterface can render the stream.
+ * ChatLLM that drives Hermit's cst-webui/1 turn + SSE.
+ * Prose → AG-UI TEXT_MESSAGE_*; think/tool → TurnTimeline side store
+ * (rendered by HermitAssistantMessage).
  */
 export function createHermitLLM(): ChatLLM {
   return {
@@ -76,12 +88,34 @@ export function createHermitLLM(): ChatLLM {
 
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
-          const fail = (msg: string) => {
+          let aguiStarted = false;
+          let placeholderSent = false;
+
+          const ensureAgui = () => {
+            if (aguiStarted) return;
             pushLine(controller, enc, {
               type: EventType.TEXT_MESSAGE_START,
               messageId,
               role: "assistant",
             });
+            aguiStarted = true;
+          };
+
+          /** Mount assistant bubble early for in-conversation timeline. */
+          const ensureMounted = () => {
+            ensureAgui();
+            if (placeholderSent) return;
+            pushLine(controller, enc, {
+              type: EventType.TEXT_MESSAGE_CONTENT,
+              messageId,
+              delta: PLACEHOLDER,
+            });
+            placeholderSent = true;
+          };
+
+          const fail = (msg: string) => {
+            beginTurn(messageId);
+            ensureAgui();
             pushLine(controller, enc, {
               type: EventType.TEXT_MESSAGE_CONTENT,
               messageId,
@@ -99,6 +133,8 @@ export function createHermitLLM(): ChatLLM {
             fail("(empty message)");
             return;
           }
+
+          beginTurn(messageId);
 
           let since = 0;
           try {
@@ -125,18 +161,15 @@ export function createHermitLLM(): ChatLLM {
               } catch {
                 /* ignore */
               }
-              fail("Hermit 需要 API key。请用 --provider deepseek --api-key … 启动，或 POST /api/key。");
+              fail(
+                "Hermit 需要 API key。请用 --provider deepseek --api-key … 启动，或 POST /api/key。",
+              );
               return;
             }
             fail(e instanceof Error ? e.message : String(e));
             return;
           }
 
-          pushLine(controller, enc, {
-            type: EventType.TEXT_MESSAGE_START,
-            messageId,
-            role: "assistant",
-          });
           emitActivity("运行中…");
 
           const url = eventsUrl(since);
@@ -156,31 +189,36 @@ export function createHermitLLM(): ChatLLM {
             let buf = "";
             let ended = false;
 
-            const content = (delta: string) =>
+            const prose = (delta: string) => {
+              ensureAgui();
               pushLine(controller, enc, {
                 type: EventType.TEXT_MESSAGE_CONTENT,
                 messageId,
                 delta,
               });
+            };
 
             const handleEvent = (ev: Record<string, unknown>) => {
               const type = String(ev.type || "");
-              /* Only assistant_delta goes into the chat bubble. Tool / think /
-               * permission status stays in the chrome activity bar so it does
-               * not merge into the final answer. */
+
               if (type === "assistant_delta" && typeof ev.text === "string") {
-                content(ev.text);
-              } else if (type === "think_delta") {
+                endThink(messageId);
+                prose(ev.text);
+              } else if (type === "think_delta" && typeof ev.text === "string") {
+                ensureMounted();
+                appendThink(messageId, ev.text);
                 emitActivity("思考中…");
               } else if (type === "tool") {
-                const phase = String(ev.phase || "");
-                const call = ev.call as { name?: string } | undefined;
-                const name = (call && call.name) || String(ev.name || "tool");
-                emitActivity(`工具 ${name} · ${phase || "…"}`);
+                ensureMounted();
+                endThink(messageId);
+                upsertTool(messageId, ev);
+                const name = String(ev.name || "tool");
+                const phase = String(ev.phase || "…");
+                emitActivity(`工具 ${name} · ${phase}`);
               } else if (type === "tool_result") {
-                const call = ev.call as { name?: string } | undefined;
-                const name = (call && call.name) || "tool";
-                emitActivity(`工具 ${name} 完成`);
+                ensureMounted();
+                applyToolResult(messageId, ev);
+                emitActivity(`工具 ${String(ev.name || "tool")} 完成`);
               } else if (type === "status" && typeof ev.message === "string") {
                 emitActivity(ev.message);
               } else if (type === "permission") {
@@ -202,10 +240,11 @@ export function createHermitLLM(): ChatLLM {
                   `提问：${String(ev.question || ev.text || "ask_user").slice(0, 80)}`,
                 );
               } else if (type === "error") {
-                content(
+                prose(
                   `\n[error] ${String(ev.message || ev.error || "unknown")}\n`,
                 );
               } else if (type === "turn_end") {
+                endThink(messageId);
                 ended = true;
               }
             };
@@ -232,6 +271,7 @@ export function createHermitLLM(): ChatLLM {
               }
             }
 
+            ensureAgui();
             pushLine(controller, enc, {
               type: EventType.TEXT_MESSAGE_END,
               messageId,
@@ -250,10 +290,12 @@ export function createHermitLLM(): ChatLLM {
               } catch {
                 /* ignore */
               }
-              pushLine(controller, enc, {
-                type: EventType.TEXT_MESSAGE_END,
-                messageId,
-              });
+              if (aguiStarted) {
+                pushLine(controller, enc, {
+                  type: EventType.TEXT_MESSAGE_END,
+                  messageId,
+                });
+              }
               emitActivity("");
               controller.close();
               return;

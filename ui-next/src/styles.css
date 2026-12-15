@@ -39,6 +39,21 @@ body {
   flex: 1;
 }
 
+.theme-toggle {
+  border: 1px solid color-mix(in srgb, var(--openui-color-fg, #111) 18%, transparent);
+  background: color-mix(in srgb, var(--openui-color-bg, #fff) 88%, transparent);
+  color: inherit;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font: inherit;
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.theme-toggle:hover {
+  opacity: 1;
+}
+
 .plan-build {
   display: inline-flex;
   border: 1px solid color-mix(in srgb, var(--openui-color-fg, #111) 18%, transparent);
@@ -122,5 +137,191 @@ body {
   padding: 4px 10px;
   font: inherit;
   cursor: pointer;
+}
+
+/* —— P0: in-conversation think + tool timeline —— */
+.hermit-assistant {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 48rem;
+}
+
+.hermit-turn-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font: 12.5px/1.45 ui-sans-serif, system-ui, sans-serif;
+}
+
+.hermit-step {
+  border: 1px solid color-mix(in srgb, var(--openui-color-fg, #111) 14%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--openui-color-bg, #fff) 88%, #888);
+  overflow: hidden;
+}
+
+.hermit-step.is-live {
+  border-color: color-mix(in srgb, #2a6f4e 45%, transparent);
+}
+
+.hermit-step.is-fail {
+  border-color: color-mix(in srgb, #a33 40%, transparent);
+}
+
+.hermit-step--think {
+  background: color-mix(in srgb, var(--openui-color-bg, #fff) 92%, #6b7c8a);
+}
+
+.hermit-step__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  width: 100%;
+  margin: 0;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hermit-step__label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.hermit-step__label code {
+  font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.hermit-step__phase {
+  font-weight: 500;
+  opacity: 0.65;
+  font-size: 11.5px;
+}
+
+.hermit-step__meta {
+  opacity: 0.62;
+  font-size: 11.5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hermit-step.is-live .hermit-step__label {
+  color: #1f5c40;
+}
+
+.hermit-step__body {
+  margin: 0;
+  padding: 0 10px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--openui-color-fg, #111) 8%, transparent);
+}
+
+.hermit-step__body--think,
+.hermit-step__args,
+.hermit-step__out {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  max-height: 14rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--openui-color-bg, #fff) 70%, #000);
+  font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.hermit-step__detail {
+  margin: 8px 0 0;
+  opacity: 0.75;
+}
+
+.hermit-step__detail.muted {
+  opacity: 0.5;
+  font-style: italic;
+}
+
+.hermit-prose {
+  font: 14px/1.55 ui-sans-serif, system-ui, sans-serif;
+}
+
+.hermit-prose__md {
+  max-width: 100%;
+}
+
+/* Dark mode: chrome + process rail (OpenUI chat follows theme.mode) */
+.hermit-shell[data-theme="dark"] {
+  color-scheme: dark;
+  background: #12141a;
+  color: #e8eaef;
+}
+
+.hermit-shell[data-theme="dark"] .hermit-chrome {
+  background: #0e1016;
+  border-bottom-color: color-mix(in srgb, #fff 12%, transparent);
+}
+
+.hermit-shell[data-theme="dark"] .plan-build {
+  border-color: color-mix(in srgb, #fff 18%, transparent);
+}
+
+.hermit-shell[data-theme="dark"] .plan-build button[aria-pressed="true"] {
+  background: color-mix(in srgb, #fff 12%, transparent);
+}
+
+.hermit-shell[data-theme="dark"] .theme-toggle {
+  border-color: color-mix(in srgb, #fff 18%, transparent);
+  background: color-mix(in srgb, #fff 6%, transparent);
+}
+
+.hermit-shell[data-theme="dark"] .need-key {
+  border-color: #8a4a2a;
+  background: #2a1810;
+  color: #f0d0c0;
+}
+
+.hermit-shell[data-theme="dark"] .perm-bar {
+  border-bottom-color: #6a5a30;
+  background: #2a2410;
+  color: #e8dcb0;
+}
+
+.hermit-shell[data-theme="dark"] .perm-bar button {
+  border-color: #8a7a40;
+  background: #1a1810;
+  color: inherit;
+}
+
+.hermit-shell[data-theme="dark"] .hermit-step {
+  border-color: color-mix(in srgb, #fff 14%, transparent);
+  background: color-mix(in srgb, #1a1d26 92%, #888);
+}
+
+.hermit-shell[data-theme="dark"] .hermit-step--think {
+  background: color-mix(in srgb, #1a1d26 90%, #6b7c8a);
+}
+
+.hermit-shell[data-theme="dark"] .hermit-step.is-live {
+  border-color: color-mix(in srgb, #5ecf9a 45%, transparent);
+}
+
+.hermit-shell[data-theme="dark"] .hermit-step.is-live .hermit-step__label {
+  color: #8ee0b8;
+}
+
+.hermit-shell[data-theme="dark"] .hermit-step__body--think,
+.hermit-shell[data-theme="dark"] .hermit-step__args,
+.hermit-shell[data-theme="dark"] .hermit-step__out {
+  background: color-mix(in srgb, #0a0c10 80%, #fff);
 }
 
