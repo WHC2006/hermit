@@ -84,12 +84,14 @@ static int conpty_load(void) {
     k = LoadLibraryW(L"kernel32.dll");
   if (!k)
     return -1;
-  g_CreatePseudoConsole =
-      (CreatePseudoConsole_fn)GetProcAddress(k, "CreatePseudoConsole");
-  g_ClosePseudoConsole =
-      (ClosePseudoConsole_fn)GetProcAddress(k, "ClosePseudoConsole");
-  g_ResizePseudoConsole =
-      (ResizePseudoConsole_fn)GetProcAddress(k, "ResizePseudoConsole");
+  /* Cast through void(*)(void) like os_win.c: mingw -Werror=cast-function-type
+   * rejects a direct FARPROC → typed-fn conversion. */
+  g_CreatePseudoConsole = (CreatePseudoConsole_fn)(void (*)(void))GetProcAddress(
+      k, "CreatePseudoConsole");
+  g_ClosePseudoConsole = (ClosePseudoConsole_fn)(void (*)(void))GetProcAddress(
+      k, "ClosePseudoConsole");
+  g_ResizePseudoConsole = (ResizePseudoConsole_fn)(void (*)(void))GetProcAddress(
+      k, "ResizePseudoConsole");
   return g_CreatePseudoConsole && g_ClosePseudoConsole && g_ResizePseudoConsole
              ? 0
              : -1;

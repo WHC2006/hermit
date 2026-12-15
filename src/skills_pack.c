@@ -594,7 +594,12 @@ static int install_from_zip_bytes(const unsigned char *data, size_t len,
     set_err(err, err_sz, "cannot create config skills dir");
     return -1;
   }
-  snprintf(dest, sizeof(dest), "%s/%s", root, info.name);
+  if (snprintf(dest, sizeof(dest), "%s/%s", root, info.name) >=
+      (int)sizeof(dest)) {
+    cst_forge_zip_close(&z);
+    set_err(err, err_sz, "skill install path too long");
+    return -1;
+  }
   os_stat_t st;
   int exists = os_stat(dest, &st) == 0 && st.is_dir;
   if (exists && !replace) {
@@ -603,7 +608,12 @@ static int install_from_zip_bytes(const unsigned char *data, size_t len,
              "skill %.60s already installed (use /skills update)", info.name);
     return -1;
   }
-  snprintf(tmp, sizeof(tmp), "%s/.%s.pack-tmp", root, info.name);
+  if (snprintf(tmp, sizeof(tmp), "%s/.%s.pack-tmp", root, info.name) >=
+      (int)sizeof(tmp)) {
+    cst_forge_zip_close(&z);
+    set_err(err, err_sz, "skill temp path too long");
+    return -1;
+  }
   rm_tree(tmp);
   if (os_mkdir_p(tmp, 0700) != 0) {
     cst_forge_zip_close(&z);
@@ -715,7 +725,12 @@ static int dir_to_zip_bytes(const char *dir, pack_buf_t *out, char *err,
   int ok = 1;
   for (int i = 0; i < npaths; i++) {
     char from[OS_PATH_MAX];
-    snprintf(from, sizeof(from), "%s/%s", dir, paths[i]);
+    if (snprintf(from, sizeof(from), "%s/%s", dir, paths[i]) >=
+        (int)sizeof(from)) {
+      set_err(err, err_sz, "path too long");
+      ok = 0;
+      break;
+    }
     FILE *fp = fopen(from, "rb");
     if (!fp) {
       set_errf(err, err_sz, "cannot read %.200s", from);
@@ -967,7 +982,9 @@ int cst_skills_pack_list(cst_skill_pack_info_t *out, int max) {
     if (os_stat(dir, &st) != 0 || !st.is_dir)
       continue;
     char mpath[OS_PATH_MAX];
-    snprintf(mpath, sizeof(mpath), "%s/%s", dir, MANIFEST_NAME);
+    if (snprintf(mpath, sizeof(mpath), "%s/%s", dir, MANIFEST_NAME) >=
+        (int)sizeof(mpath))
+      continue;
     if (os_stat(mpath, &st) != 0 || !st.is_reg)
       continue;
     if (read_installed_manifest(dir, &out[n], err, sizeof(err)) == 0)
