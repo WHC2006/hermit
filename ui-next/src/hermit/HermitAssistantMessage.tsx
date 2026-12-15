@@ -114,11 +114,14 @@ function ThinkBlock({
   defaultOpen: boolean;
 }): ReactNode {
   const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    if (step.closed) setOpen(false);
+  }, [step.closed]);
   if (!step.text.trim()) return null;
   /* Labels from ui-chat locale: stepProcess.thinking / done.thinking */
   const label = step.closed ? "已完成分析" : "正在分析请求";
   return (
-    <div className={`hermit-think${open ? " is-open" : ""}`}>
+    <div className={`hermit-think${open ? " is-open" : ""}${step.closed ? " is-done" : " is-live"}`}>
       <button
         type="button"
         className="hermit-think__head"
@@ -126,16 +129,15 @@ function ThinkBlock({
         onClick={() => setOpen((v) => !v)}
       >
         <span className="hermit-think__ico" aria-hidden>
-          ◉
+          {open ? "▾" : "▸"}
         </span>
-        <span>{label}</span>
+        <span className="hermit-think__label">{label}</span>
         {!open && step.text ? (
           <span className="hermit-think__preview">
             {step.text.replace(/\s+/g, " ").slice(0, 72)}
             {step.text.length > 72 ? "…" : ""}
           </span>
         ) : null}
-        <span className="hermit-chain__chev">{open ? "▴" : "▾"}</span>
       </button>
       {open ? <pre className="hermit-think__body">{step.text}</pre> : null}
     </div>
@@ -153,6 +155,7 @@ function RunCommandCard({ step }: { step: ToolStep }): ReactNode {
   const ok = step.done ? step.exit == null || step.exit === 0 : true;
   /* locale: stepProcess.commands / done.commands */
   const label = step.done ? "执行了命令" : "正在运行命令";
+  const hasOut = !!(step.out && step.out.trim());
 
   return (
     <div
@@ -176,27 +179,37 @@ function RunCommandCard({ step }: { step: ToolStep }): ReactNode {
       {open ? (
         <div className="hermit-run__body">
           <div className="hermit-run__cmd">
-            <span className={`hermit-run__status${ok ? " is-ok" : " is-bad"}`} />
-            <span className="hermit-run__ws">workspace</span>
-            <button
-              type="button"
-              className="hermit-run__copy"
-              onClick={(e) => {
-                e.stopPropagation();
-                void navigator.clipboard?.writeText(cmd);
-              }}
-            >
-              复制
-            </button>
+            <div className="hermit-run__cmd-meta">
+              <span className={`hermit-run__status${ok ? " is-ok" : " is-bad"}`} />
+              <span className="hermit-run__ws">workspace</span>
+              <button
+                type="button"
+                className="hermit-run__copy"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void navigator.clipboard?.writeText(cmd);
+                }}
+              >
+                复制
+              </button>
+            </div>
             <pre className="hermit-run__pre">{cmd || "(no command)"}</pre>
           </div>
-          {step.out ? (
+          {hasOut ? (
             <pre className="hermit-run__out">
               {step.out}
               {step.truncated ? "\n…(截断)" : ""}
             </pre>
           ) : null}
         </div>
+      ) : hasOut ? (
+        <button
+          type="button"
+          className="hermit-run__peek"
+          onClick={() => setOpen(true)}
+        >
+          <span aria-hidden>{"</>"}</span> 查看
+        </button>
       ) : null}
     </div>
   );
@@ -349,32 +362,37 @@ function ProcessChain({
   if (!turn.steps.length) return null;
 
   const sec = turnDurationSec(turn);
-  const summary = chainSummary(turn);
-  /* ui-chat locale: message.turnProcess.took + duration.compactSeconds */
-  const title = isStreaming
-    ? summary || "正在处理"
-    : `已完成，用时 ${formatDuration(sec)}`;
+  const summary = chainSummary(turn, isStreaming);
+  /* ui-chat TurnProcessNodeView: took + tabular duration; live uses step titles */
+  const dur = formatDuration(sec);
+  const canCollapse = turn.steps.length > 0;
 
   return (
     <div
-      className={`hermit-chain${isStreaming ? " is-live" : ""}${done ? " is-done" : ""}`}
+      className={`hermit-chain${isStreaming ? " is-live" : ""}${done ? " is-done" : ""}${open ? " is-open" : ""}`}
     >
       <button
         type="button"
         className="hermit-chain__head"
         aria-expanded={open}
+        disabled={!canCollapse}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="hermit-chain__pulse" aria-hidden />
-        <span className="hermit-chain__title">{title}</span>
+        {isStreaming ? (
+          <span className="hermit-chain__title">{summary}</span>
+        ) : (
+          <span className="hermit-chain__title">
+            已完成，用时 <span className="hermit-chain__dur">{dur}</span>
+          </span>
+        )}
         {!isStreaming && summary ? (
           <span className="hermit-chain__hint">{summary}</span>
         ) : (
           <span className="hermit-chain__hint" />
         )}
-        <span className="hermit-chain__chev" aria-hidden>
-          {open ? "▴" : "▾"}
-        </span>
+        {canCollapse ? (
+          <span className="hermit-chain__chev" aria-hidden />
+        ) : null}
       </button>
       {open ? (
         <div className="hermit-chain__body" role="region">

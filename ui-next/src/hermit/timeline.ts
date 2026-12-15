@@ -250,14 +250,75 @@ export function formatDuration(sec: number): string {
   return `${Math.round(sec)}秒`;
 }
 
-export function chainSummary(turn: TurnTimeline): string {
-  const tools = turn.steps.filter((s) => s.kind === "tool") as ToolStep[];
-  const thinks = turn.steps.filter((s) => s.kind === "think").length;
-  const parts: string[] = [];
-  if (thinks) parts.push("思考");
-  if (tools.length === 1) parts.push(tools[0].name);
-  else if (tools.length > 1) parts.push(`${tools.length} 个工具`);
-  return parts.join(" · ") || "过程";
+/** Locale-style done labels (ui-chat `message.stepProcess.done.*`). */
+const DONE_LABEL: Record<string, string> = {
+  think: "已完成分析",
+  shell: "执行了命令",
+  edit: "修改了文件",
+  write: "已写入文件",
+  read: "已读取文件",
+  search: "已搜索代码",
+  tools: "已调用工具",
+};
+
+const LIVE_LABEL: Record<string, string> = {
+  think: "正在分析请求",
+  shell: "正在运行命令",
+  edit: "正在编辑文件",
+  write: "正在写入文件",
+  read: "正在读取文件",
+  search: "正在搜索代码",
+  tools: "正在调用工具",
+};
+
+function toolKind(name: string): keyof typeof DONE_LABEL {
+  const n = name.toLowerCase();
+  if (
+    /^(run_shell|bash|shell|run_command|exec|terminal)$/.test(n)
+  )
+    return "shell";
+  if (/^(write|write_file|create_file)$/.test(n)) return "write";
+  if (
+    /^(edit|edit_file|apply_patch|str_replace|search_replace)$/.test(n)
+  )
+    return "edit";
+  if (/^(read|read_file|cat|open)$/.test(n)) return "read";
+  if (/^(grep|search|find|glob|codebase_search)$/.test(n)) return "search";
+  return "tools";
+}
+
+/**
+ * Collapsed-chain secondary title — mirrors ui-chat `processTitle` /
+ * `thinkingTitle` (top kinds, join with 「并」/「，」).
+ */
+export function chainSummary(turn: TurnTimeline, live = false): string {
+  const kinds: string[] = [];
+  const seen = new Set<string>();
+  for (const s of turn.steps) {
+    const k = s.kind === "think" ? "think" : toolKind(s.name);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    kinds.push(k);
+    if (kinds.length >= 3) break;
+  }
+  if (!kinds.length) return live ? "正在处理" : "过程";
+  const table = live ? LIVE_LABEL : DONE_LABEL;
+  const labels = kinds.map((k) => table[k] || table.tools);
+  if (labels.length === 1) return labels[0];
+  if (labels.length === 2) {
+    const a = labels[0];
+    const b = labels[1];
+    const prefix = "已";
+    if (!live && a.startsWith(prefix) && b.startsWith(prefix)) {
+      return `${a}并${b.slice(prefix.length)}`;
+    }
+    return `${a}并${b.charAt(0).toLowerCase()}${b.slice(1)}`;
+  }
+  const joined = [
+    labels[0],
+    ...labels.slice(1).map((l) => l.charAt(0).toLowerCase() + l.slice(1)),
+  ].join("，");
+  return joined;
 }
 
 /** Summarize tool args for the collapsed row. */

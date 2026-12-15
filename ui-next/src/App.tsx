@@ -132,7 +132,9 @@ export function App() {
       return false;
     }
   });
-  const [rightTab, setRightTab] = useState<"start" | "changes" | "ctx">("start");
+  const [rightTab, setRightTab] = useState<"start" | "changes" | "ctx" | "ask">(
+    "start",
+  );
   const [viewTab, setViewTab] = useState<"chat" | "trace">("chat");
   const [rightW, setRightW] = useState(0);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -268,7 +270,7 @@ export function App() {
   const fillComposer = (text: string) => {
     const el =
       document.querySelector<HTMLTextAreaElement>(
-        ".openui-agent-thread-composer__input, textarea",
+        ".openui-agent-thread-composer__input, .openui-agent-desktop-welcome-composer__input, textarea",
       ) || null;
     if (!el) return;
     const proto = Object.getOwnPropertyDescriptor(
@@ -279,6 +281,28 @@ export function App() {
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.focus();
   };
+
+  /* ui-conversation placeholder.default / hero (zh) */
+  useEffect(() => {
+    const apply = () => {
+      const empty =
+        !document.querySelector(".hermit-user") &&
+        !document.querySelector(".hermit-assistant");
+      const ph = empty
+        ? "描述你想要构建的内容, / 调用指令, @ 文件或对话"
+        : "发消息或创建任务, / 调用指令, @ 文件或对话";
+      document
+        .querySelectorAll<HTMLTextAreaElement>(
+          ".openui-agent-thread-composer__input, .openui-agent-desktop-welcome-composer__input, textarea",
+        )
+        .forEach((el) => {
+          if (el.placeholder !== ph) el.placeholder = ph;
+        });
+    };
+    apply();
+    const t = setInterval(apply, 1200);
+    return () => clearInterval(t);
+  }, [chatEpoch, sessionId]);
 
   return (
     <div
@@ -440,7 +464,7 @@ export function App() {
             <ThreadBridge sessionId={sessionId} />
             <AgentInterface.Welcome
               title="Hermit"
-              description="对话是主舞台。选下面工具卡，或直接输入。"
+              description="选工具卡开始，或直接在下方输入。"
               starterVariant="short"
             />
           </AgentInterface>
@@ -483,6 +507,7 @@ export function App() {
                   ["start", "开始"],
                   ["changes", "改动"],
                   ["ctx", "上下文"],
+                  ["ask", "旁问"],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -513,16 +538,32 @@ export function App() {
                           <span className="hermit-start__title">{c.title}</span>
                           <span className="hermit-start__desc">{c.desc}</span>
                         </span>
+                        {c.shortcut ? (
+                          <kbd className="hermit-start__kbd">{c.shortcut}</kbd>
+                        ) : null}
                       </button>
                     </li>
                   ))}
                 </ul>
               ) : null}
               {rightTab === "changes" ? (
-                <p className="hermit-right__empty">
-                  本轮文件改动会在对话里以「已编辑」条出现；完整 diff 仍走经典壳 /
-                  工作区。
-                </p>
+                <div className="hermit-right__panel">
+                  <p className="hermit-right__empty">
+                    本轮文件改动会在对话里以「已编辑」条出现。完整 diff 走经典壳
+                    / 工作区。
+                  </p>
+                  <button
+                    type="button"
+                    className="hermit-right__action"
+                    onClick={() =>
+                      fillComposer(
+                        "总结本会话里你改过的文件，列出路径与大致改动",
+                      )
+                    }
+                  >
+                    汇总本轮改动
+                  </button>
+                </div>
               ) : null}
               {rightTab === "ctx" ? (
                 <div className="hermit-ctx">
@@ -544,6 +585,12 @@ export function App() {
                     <i style={{ width: `${ctxPct ?? 0}%` }} />
                   </div>
                   <div className="hermit-ctx__row">
+                    <span>会话</span>
+                    <span className="hermit-ctx__mono">
+                      {(sessionId || state?.session || "—").slice(0, 8)}
+                    </span>
+                  </div>
+                  <div className="hermit-ctx__row">
                     <span>审批</span>
                     <span>{state?.approval || "—"}</span>
                   </div>
@@ -553,6 +600,24 @@ export function App() {
                       {state?.todo?.trim() || "没有进行中的任务"}
                     </span>
                   </div>
+                </div>
+              ) : null}
+              {rightTab === "ask" ? (
+                <div className="hermit-right__panel">
+                  <p className="hermit-right__empty">
+                    旁问：不打断主流程，就当前上下文追问（对齐右栏旁问入口）。
+                  </p>
+                  <button
+                    type="button"
+                    className="hermit-right__action"
+                    onClick={() =>
+                      fillComposer(
+                        "用旁问方式：根据当前会话，我还需要注意什么？",
+                      )
+                    }
+                  >
+                    写入旁问草稿
+                  </button>
                 </div>
               ) : null}
             </div>
