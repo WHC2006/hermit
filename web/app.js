@@ -107,6 +107,8 @@ const state = {
   lastDiff: null,
   /* Interactive PTY (WebView VT). Hermit owns the master; lazybox on slave. */
   pty: { id: null, term: null, shell: "", opening: false },
+  /* Ignore double-clicks while Plan/Build POST is in flight. */
+  planToggleBusy: false,
 };
 
 const tr = new Transcript();
@@ -384,8 +386,23 @@ function fmtCost(u) {
   return (u.currency || "$") + c.toFixed(4);
 }
 
+/** True when `s` is a real /api/state (or SSE state) payload, not a bare ACK. */
+function looksLikeState(s) {
+  if (!s || typeof s !== "object") return false;
+  /* POST /api/config replies with {ok:true[, warning]} — never a snapshot.
+   * Applying that used to wipe plan_mode and flash Build until SSE arrived. */
+  if (s.ok === true &&
+      s.plan_mode === undefined &&
+      s.session === undefined &&
+      s.provider === undefined &&
+      s.status_busy === undefined) {
+    return false;
+  }
+  return true;
+}
+
 function applyState(s) {
-  if (!s) return;
+  if (!looksLikeState(s)) return;
   state.snapshot = s;
   state.busy = !!s.status_busy;
   state.showThinking = !!s.show_thinking;
@@ -487,11 +504,14 @@ function paintSandboxChip(sb) {
 function paintComposerSeats(s) {
   if (dom.seatPlan) {
     const plan = !!s.plan_mode;
-    dom.seatPlan.textContent = plan ? "Plan" : "Build";
     dom.seatPlan.dataset.plan = plan ? "true" : "false";
     dom.seatPlan.title = plan
-      ? "计划模式（只读）· 点按切回 Build"
-      : "构建模式 · 点按进入 Plan";
+      ? "计划模式（只读）· 点 Build 切回"
+      : "构建模式 · 点 Plan 进入只读计划";
+    for (const btn of dom.seatPlan.querySelectorAll(".seat-seg-opt")) {
+      const isPlan = btn.dataset.value === "plan";
+      btn.setAttribute("aria-pressed", isPlan === plan ? "true" : "false");
+    }
   }
   if (dom.seatMode) {
     const mode = s.mode || "coding";
@@ -2486,7 +2506,9 @@ function toast(msg) {
   dom.hintStatus.textContent = msg;
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    if (!state.busy) dom.hintStatus.textContent = "就绪";
+    if (state.busy) return;
+    dom.hintStatus.textContent =
+      (state.snapshot && state.snapshot.plan_mode) ? "计划模式" : "就绪";
   }, 4000);
 }
 
@@ -2565,11 +2587,40 @@ async function setApproval(mode) {
 
 async function setConfig(patch, label) {
   try {
-    applyState(await api.config(patch));
+    /* Optimistic merge first so Plan/Build (and other gauges) flip immediately
+     * and never flash through a wiped snapshot. /api/config itself only ACKs. */
+    if (state.snapshot) {
+      Object.assign(state.snapshot, patch);
+      applyState(state.snapshot);
+    }
+    await api.config(patch);
+    applyState(await api.state());
     toast(label);
   } catch (e) {
+    try {
+      applyState(await api.state());
+    } catch {
+      /* stream / next paint will catch up */
+    }
     toast("设置失败：" + e.message);
   }
+}
+
+/** Plan ↔ Build with an in-flight lock (double-click used to race on stale snapshot). */
+async function setPlanMode(wantPlan) {
+  if (state.planToggleBusy) return;
+  const cur = !!(state.snapshot && state.snapshot.plan_mode);
+  if (!!wantPlan === cur) return;
+  state.planToggleBusy = true;
+  try {
+    await setConfig({ plan_mode: !!wantPlan }, wantPlan ? "计划模式" : "构建模式");
+  } finally {
+    state.planToggleBusy = false;
+  }
+}
+
+async function togglePlanMode() {
+  await setPlanMode(!(state.snapshot && state.snapshot.plan_mode));
 }
 
 const MODE_ORDER = ["coding", "general", "math"];
@@ -2621,9 +2672,8 @@ async function setToggle(key, arg, label) {
   const cur = !!(state.snapshot && state.snapshot[key]);
   const on = arg === "on" ? true : arg === "off" ? false : !cur;
   try {
-    applyState(await api.config({ [key]: on }));
+    await setConfig({ [key]: on }, label + (on ? "：开" : "：关"));
     if (key === "show_thinking") state.showThinking = on;
-    toast(label + (on ? "：开" : "：关"));
     paint();
   } catch (e) {
     toast("设置失败：" + e.message);
@@ -3608,9 +3658,13 @@ if (dom.sandboxChip) {
   dom.sandboxChip.addEventListener("click", () => openSettings());
 }
 if (dom.seatPlan) {
-  dom.seatPlan.addEventListener("click", () => {
-    const next = !(state.snapshot && state.snapshot.plan_mode);
-    setConfig({ plan_mode: next }, next ? "计划模式" : "构建模式");
+  dom.seatPlan.addEventListener("click", (e) => {
+    const opt = e.target.closest(".seat-seg-opt");
+    if (opt && opt.dataset.value) {
+      setPlanMode(opt.dataset.value === "plan");
+      return;
+    }
+    togglePlanMode();
   });
 }
 if (dom.seatMode) {
@@ -3630,8 +3684,7 @@ dom.topbarMeta.addEventListener("click", (e) => {
   if (!g) return;
   const kind = g.dataset.kind;
   if (kind === "plan" || kind === "build") {
-    const next = !(state.snapshot && state.snapshot.plan_mode);
-    setConfig({ plan_mode: next }, next ? "计划模式" : "构建模式");
+    togglePlanMode();
   } else if (kind === "mode") {
     pickMode();
   } else if (kind === "model") {

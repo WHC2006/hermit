@@ -271,10 +271,14 @@ html.panel-open .panel {
 
 .brand {
   font-family: var(--ui-font-display);
-  font-size: var(--mx-text-footnote1);
+  font-size: 0.8rem;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.16em;
   color: var(--ui-accent);
+}
+.brand span {
+  color: var(--ui-text);
+  letter-spacing: 0.16em;
 }
 
 .new-session {
@@ -726,6 +730,13 @@ button.gauge[data-clickable="true"]:focus-visible {
   outline-offset: 1px;
 }
 
+.topbar-meta .gauge[data-kind="plan"],
+.topbar-meta .gauge[data-kind="build"] {
+  /* Plan / Build share a fixed slot so the meta row does not jump on toggle. */
+  min-width: 4.8em;
+  justify-content: center;
+}
+
 .topbar-meta .gauge[data-kind="plan"] {
   color: var(--hermit-teal-soft);
   border-color: color-mix(in srgb, var(--hermit-teal) 40%, var(--ui-divider));
@@ -843,15 +854,17 @@ button.gauge[data-clickable="true"]:focus-visible {
 }
 .approval-chip:hover { filter: brightness(1.08); }
 
-/* Transcript instrument: one change card, not a KPI wall. */
+/* Transcript instrument: one change summary strip — not a stacked card. */
 .change-card {
   align-self: stretch;
   max-width: 520px;
+  box-shadow: none;
   margin: 2px 0;
   padding: 0;
-  border: 1px solid var(--ui-divider);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--ui-surface) 92%, transparent);
+  border: 0;
+  border-bottom: 1px solid var(--ui-divider);
+  border-radius: 0;
+  background: transparent;
   overflow: hidden;
 }
 .change-card-head {
@@ -891,29 +904,30 @@ button.gauge[data-clickable="true"]:focus-visible {
   background: transparent;
 }
 
-/* Panel substitute: one instrument line above the composer. */
+/* Panel substitute: one instrument line above the composer (not a card stack). */
 .pulse-strip {
   display: flex;
   align-items: center;
   gap: var(--mx-gap-sm);
   width: 100%;
   margin: 0 0 var(--mx-gap-sm);
-  padding: 5px 10px;
+  padding: 4px 2px 6px;
   font: inherit;
   font-size: var(--mx-text-footnote1);
   color: var(--ui-text-dim);
   text-align: left;
-  background: color-mix(in srgb, var(--ui-surface) 88%, transparent);
-  border: 1px solid var(--ui-divider);
-  border-radius: 8px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--ui-divider);
+  border-radius: 0;
   cursor: pointer;
-  transition: border-color var(--dur-fast) var(--ease-standard),
-              background var(--dur-fast) var(--ease-standard);
+  transition: color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard);
 }
 .pulse-strip[hidden] { display: none; }
 .pulse-strip:hover {
-  border-color: color-mix(in srgb, var(--hermit-teal) 40%, var(--ui-divider));
-  background: color-mix(in srgb, var(--hermit-teal) 10%, var(--ui-surface));
+  color: var(--ui-text);
+  border-bottom-color: color-mix(in srgb, var(--hermit-teal) 45%, var(--ui-divider));
 }
 .pulse-kicker {
   flex: none;
@@ -930,57 +944,99 @@ button.gauge[data-clickable="true"]:focus-visible {
   color: var(--ui-text-faint);
 }
 
-/* ── empty state — one composition: brand + line + composer below ── */
+/* ── empty state — brand-first welcome; composer below is the CTA ── */
 
 .empty {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--mx-gap);
-  padding: 0 var(--mx-gap-xl) 12vh;
+  padding: 0 var(--mx-gap-xl) 10vh;
   color: var(--ui-text-faint);
   text-align: center;
+  overflow: hidden;
 }
 
 .empty[hidden] { display: none; }
 
+/* Soft brand wash behind the mark (intentional motion #1). */
+.empty-glow {
+  position: absolute;
+  width: min(28rem, 70vw);
+  height: min(14rem, 36vw);
+  border-radius: 50%;
+  background: radial-gradient(closest-side,
+    color-mix(in srgb, var(--hermit-teal) 28%, transparent),
+    transparent 72%);
+  filter: blur(2px);
+  pointer-events: none;
+  animation: empty-glow-breathe 4.5s var(--ease-standard) infinite;
+}
+
+@keyframes empty-glow-breathe {
+  0%, 100% { opacity: 0.55; transform: scale(1); }
+  50% { opacity: 0.9; transform: scale(1.06); }
+}
+
 .empty-mark {
+  position: relative;
   font-family: var(--ui-font-display);
-  font-size: clamp(1.75rem, 4vw, 2.25rem);
+  font-size: clamp(2rem, 5.5vw, 2.75rem);
   font-weight: 700;
-  letter-spacing: 0.22em;
+  letter-spacing: 0.24em;
   line-height: 1;
   color: var(--ui-accent);
+  animation: empty-mark-in var(--dur-slow) var(--ease-emphasized) both;
 }
 
 .empty-mark span {
   color: var(--ui-text);
-  letter-spacing: 0.22em;
+  letter-spacing: 0.24em;
+}
+
+@keyframes empty-mark-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .empty-tagline {
+  position: relative;
   margin: 0;
-  max-width: 28rem;
+  max-width: 26rem;
   font-size: var(--mx-text-body2);
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--ui-text-dim);
+  animation: empty-mark-in var(--dur-slow) var(--ease-emphasized) 60ms both;
 }
 
 .empty-hint {
+  position: relative;
   margin: 0;
   font-size: var(--mx-text-footnote1);
   color: var(--ui-text-faint);
+  animation: empty-mark-in var(--dur-slow) var(--ease-emphasized) 110ms both;
 }
 .empty-hint code {
   font-family: var(--ui-font-mono);
   font-size: var(--mx-text-footnote2);
   padding: 1px 5px;
   border-radius: 4px;
-  color: var(--hermit-teal-soft);
-  background: color-mix(in srgb, var(--hermit-teal) 16%, transparent);
+  color: var(--hermit-teal-deep);
+  background: color-mix(in srgb, var(--hermit-teal) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--hermit-teal) 28%, transparent);
+}
+[data-miuix-theme="dark"] .empty-hint code {
+  color: var(--hermit-teal-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .empty-glow,
+  .empty-mark,
+  .empty-tagline,
+  .empty-hint { animation: none; }
 }
 
 /* ── thread ────────────────────────────────────────────────────────── */
@@ -1385,19 +1441,25 @@ button.gauge[data-clickable="true"]:focus-visible {
 .composer {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 8px 10px 8px 12px;
+  gap: 6px;
+  padding: 10px 12px 10px 14px;
   border: 1px solid var(--ui-border);
-  border-radius: var(--mx-radius);
+  border-radius: 14px;
   corner-shape: var(--mx-corner-shape, round);
-  background: var(--mx-surfaceContainer);
+  background: color-mix(in srgb, var(--mx-surfaceContainer) 92%, transparent);
   transition: border-color var(--dur-fast) var(--ease-standard),
-              box-shadow var(--dur-fast) var(--ease-standard);
+              box-shadow var(--dur-base) var(--ease-emphasized),
+              transform var(--dur-base) var(--ease-emphasized);
 }
 
 .composer:focus-within {
   border-color: var(--hermit-teal);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hermit-teal) 22%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hermit-teal) 22%, transparent),
+              0 10px 28px color-mix(in srgb, var(--hermit-teal) 10%, transparent);
+  transform: translateY(-1px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer:focus-within { transform: none; }
 }
 
 .composer-main {
@@ -1465,10 +1527,63 @@ button.gauge[data-clickable="true"]:focus-visible {
   outline: 2px solid var(--hermit-teal);
   outline-offset: 1px;
 }
-.seat[data-kind="plan"],
-#seat-plan[data-plan="true"] {
+/* Plan | Build segmented control — fixed width, sliding thumb (motion #2). */
+.seat-seg {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  flex: none;
+  min-width: 7.6em;
+  padding: 2px;
+  background: color-mix(in srgb, var(--ui-surface-alt) 55%, transparent);
+  border: 1px solid var(--ui-divider);
+  border-radius: 8px;
+}
+.seat-seg-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(50% - 2px);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--hermit-teal) 22%, var(--ui-surface));
+  border: 1px solid color-mix(in srgb, var(--hermit-teal) 40%, transparent);
+  transition: transform var(--dur-base) var(--ease-emphasized),
+              background var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard);
+  pointer-events: none;
+}
+.seat-seg[data-plan="true"] .seat-seg-thumb {
+  transform: translateX(100%);
+  background: color-mix(in srgb, var(--hermit-teal) 32%, var(--ui-surface));
+}
+.seat-seg-opt {
+  position: relative;
+  z-index: 1;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: var(--mx-text-footnote2);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ui-text-faint);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.seat-seg-opt[aria-pressed="true"] {
+  /* Deep teal on light thumb; soft teal only in dark (soft-on-teal washes out). */
+  color: var(--hermit-teal-deep);
+}
+[data-miuix-theme="dark"] .seat-seg-opt[aria-pressed="true"] {
   color: var(--hermit-teal-soft);
-  border-color: color-mix(in srgb, var(--hermit-teal) 35%, transparent);
+}
+.seat-seg-opt:focus-visible {
+  outline: 2px solid var(--hermit-teal);
+  outline-offset: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .seat-seg-thumb { transition: none; }
 }
 #sandbox-chip[data-active="true"] {
   color: var(--hermit-teal-soft);
