@@ -151,6 +151,7 @@ export function App() {
   const [rightW, setRightW] = useState(0);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [chatEpoch, setChatEpoch] = useState(0);
+  const [threadEmpty, setThreadEmpty] = useState(true);
   const [sideOpen, setSideOpen] = useState(() => {
     if (typeof window === "undefined") return true;
     return window.innerWidth > SIDEBAR_DRAWER_BREAKPOINT;
@@ -524,9 +525,25 @@ export function App() {
     el.focus();
   };
 
+  /* Empty thread → centered welcome; first message restores session layout. */
+  useEffect(() => {
+    const host = document.querySelector(".chat-host");
+    if (!host) return;
+    const check = () => {
+      const empty = !host.querySelector(".hermit-user, .hermit-assistant");
+      setThreadEmpty(empty);
+    };
+    check();
+    const mo = new MutationObserver(check);
+    mo.observe(host, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, [chatEpoch, sessionId]);
+
   /* Composer placeholder — single clear line (avoid narrow-textarea wrap/叠字). */
   useEffect(() => {
-    const PH = "发消息或创建任务，/ 调用命令，@ 文件或对话";
+    const PH = threadEmpty
+      ? "输入消息，或用 @ 关联文件与对话"
+      : "发消息或创建任务，/ 调用命令，@ 文件或对话";
     const apply = () => {
       document
         .querySelectorAll<HTMLTextAreaElement>(
@@ -541,7 +558,7 @@ export function App() {
     apply();
     const t = setInterval(apply, 1200);
     return () => clearInterval(t);
-  }, [chatEpoch, sessionId]);
+  }, [chatEpoch, sessionId, threadEmpty]);
 
   return (
     <div
@@ -716,7 +733,7 @@ export function App() {
       )}
 
       <div className="hermit-main">
-        <div className="chat-host">
+        <div className={`chat-host${threadEmpty ? " is-empty" : ""}`}>
           <AgentInterface
             key={`${sessionId || "none"}-${chatEpoch}`}
             llm={llm}
@@ -735,46 +752,33 @@ export function App() {
             <ThreadBridge sessionId={sessionId} />
             <AgentInterface.Welcome
               title="Hermit"
-              description="选工具卡开始，或直接在下方输入。"
+              description="需要我帮你做什么？"
               starterVariant="short"
             />
           </AgentInterface>
-          {/* Shown only while OpenUI welcome is mounted (:has). */}
-          <div className="hermit-welcome-tools">
-            <div className="hermit-start">
-              <div className="hermit-start__bar">
-                <span className="hermit-start__label">开始</span>
-              </div>
-                <ul className="hermit-start__cards">
-                {startCards.map((c) => (
-                  <li key={c.id}>
-                    <button
-                      type="button"
-                      className={`hermit-start__card tone-${c.tone}`}
-                      disabled={c.id !== "ask" && !c.prompt}
-                      onClick={() => {
-                        if (c.id === "ask") {
-                          setRightOpen(true);
-                          setRightTab("ask");
-                          return;
-                        }
-                        if (c.prompt) fillComposer(c.prompt);
-                      }}
-                    >
-                      <span className="hermit-start__ico" aria-hidden />
-                      <span className="hermit-start__text">
-                        <span className="hermit-start__title">{c.title}</span>
-                        <span className="hermit-start__desc">{c.desc}</span>
-                      </span>
-                      {c.shortcut ? (
-                        <kbd className="hermit-start__kbd">{c.shortcut}</kbd>
-                      ) : null}
-                    </button>
-                  </li>
-                ))}
-              </ul>
+          {/* Empty-only: 对话 / 任务 under the centered composer. */}
+          {threadEmpty ? (
+            <div className="hermit-empty-mode" role="group" aria-label="模式">
+              <button
+                type="button"
+                className={!planMode ? "is-on" : ""}
+                aria-pressed={!planMode}
+                disabled={busyToggle}
+                onClick={() => void setPlan(false)}
+              >
+                对话
+              </button>
+              <button
+                type="button"
+                className={planMode ? "is-on" : ""}
+                aria-pressed={planMode}
+                disabled={busyToggle}
+                onClick={() => void setPlan(true)}
+              >
+                任务
+              </button>
             </div>
-          </div>
+          ) : null}
         </div>
 
         {rightOpen && rightW > 0 ? (
