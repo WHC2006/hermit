@@ -106,7 +106,13 @@ else
   fi
   echo "==> creating release $tag at $head"
   body="$(python3 -c 'import json,sys; print(json.dumps({"tag_name": sys.argv[1], "target_commitish": sys.argv[2], "name": "Hermit " + sys.argv[1], "body": sys.argv[3]}))' "$tag" "$head" "$BODY")"
-  if ! rel="$(api POST /releases -H 'Content-Type: application/json' -d "$body" 2>/dev/null)"; then
+  create_err="$(mktemp)"
+  if ! rel="$(api POST /releases -H 'Content-Type: application/json' -d "$body" 2>"$create_err")"; then
+    # Another job created it first (409), or the tag/commit is missing on the
+    # mirror (common when Gitea lags GitHub). Surface the API body either way.
+    echo "create release $tag failed:" >&2
+    head -c 800 "$create_err" >&2 || true
+    echo >&2
     # Another job created it first (409).
     rel=""
     for _ in 1 2 3 4 5 6; do
@@ -114,8 +120,15 @@ else
       rel="$(api GET "/releases/tags/$tag" 2>/dev/null)" && break
       rel=""
     done
-    [[ -n "$rel" ]] || { echo "could not create or find release $tag" >&2; exit 1; }
+    rm -f "$create_err"
+    [[ -n "$rel" ]] || {
+      echo "could not create or find release $tag" >&2
+      echo "hint: ensure $tag (commit $head) exists on $SERVER/$REPO before mirroring" >&2
+      exit 1
+    }
     echo "==> release $tag created by another job"
+  else
+    rm -f "$create_err"
   fi
 fi
 id="$(json 'print(d["id"])' <<<"$rel")"

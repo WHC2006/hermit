@@ -12,6 +12,9 @@ Web `/ui-next` shell and shared kernel 旁问 (side-ask).
 - Quiet musl `-Werror=format-truncation` on `<exe>/web` path join in
   `webui.c`, and replace mingw-unavailable `strndup` with `xstrndup` in
   TUI side-ask submit (release artifacts).
+- Release workflow pushes the version tag to the Gitea mirror before
+  `scripts/release.sh`, and soft-fails the Gitea upload so a lagging mirror
+  cannot mark a successful GitHub publish as failed.
 
 ### Web UI
 
