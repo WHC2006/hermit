@@ -4,7 +4,7 @@
 的 **OpenUI `AgentInterface` 壳**接 Hermit 真实 `cst-webui/1` API。  
 **不**覆盖经典对话壳 `/`；也**不是** `#20` 那种官方页 iframe。
 
-MIT 归因（页面页脚 + 仓库文件）：`ui-next/NOTICE`、`ui-next/LICENSE-MIT-openui.txt`。
+MIT 归因只写在仓库文档，不进界面大字：`ui-next/NOTICE`、`ui-next/LICENSE-MIT-openui.txt`（本页亦简述来源）。
 
 ## 试用
 

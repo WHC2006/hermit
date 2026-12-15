@@ -18,7 +18,8 @@ Upstream license text is copied at:
   - ui-next/LICENSE-MIT-openui.txt  (Thesys Inc. MIT, 2026)
   - Also see each package's LICENSE under node_modules when building.
 
-The in-app footer on `/ui-next` repeats this attribution for end users.
+Attribution for end users is this NOTICE (and docs/ui-next.md), not an
+in-app marketing footer.
 
 Hermit (this repository) remains under its own license (MPL-2.0). The OpenUI
 MIT terms apply to the OpenUI-derived UI Next sources and vendored CSS/JS

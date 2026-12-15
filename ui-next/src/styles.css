@@ -124,17 +124,3 @@ body {
   cursor: pointer;
 }
 
-.hermit-attr {
-  padding: 8px 14px 10px;
-  border-top: 1px solid color-mix(in srgb, var(--openui-color-fg, #111) 10%, transparent);
-  font: 11.5px/1.45 ui-sans-serif, system-ui, sans-serif;
-  opacity: 0.72;
-}
-
-.hermit-attr a {
-  color: inherit;
-}
-
-.hermit-attr code {
-  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
-}

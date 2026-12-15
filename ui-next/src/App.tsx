@@ -164,27 +164,11 @@ export function App() {
           <AgentInterface.ThreadHeader showChatTitle />
           <AgentInterface.Welcome
             title="Hermit"
-            description="单进程编码代理。本页是 Hermit 新壳预览：对话走本机 cst-webui/1（/api/turn · SSE），不是第三方聊天产品。"
+            description="单进程编码代理。对话走本机 cst-webui/1（/api/turn · SSE）。"
             starterVariant="card"
           />
         </AgentInterface>
       </div>
-
-      <footer className="hermit-attr" role="contentinfo">
-        <span>
-          Hermit UI Next 基于{" "}
-          <a
-            href="https://github.com/thesysdev/open-intelligent-ui"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            open-intelligent-ui
-          </a>{" "}
-          / OpenUI（MIT · Thesys Inc.）改造；完整 NOTICE 见仓库{" "}
-          <code>ui-next/NOTICE</code>、<code>ui-next/LICENSE-MIT-openui.txt</code>
-          。产品名为 Hermit，与 OpenAI / ChatGPT 无关。
-        </span>
-      </footer>
     </div>
   );
 }
