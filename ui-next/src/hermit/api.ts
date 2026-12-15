@@ -1,9 +1,21 @@
 /** Minimal cst-webui/1 client for the Hermit OpenUI-based shell. */
 
+export type HermitUsage = {
+  requests?: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  cached_tokens?: number;
+  cache_miss_tokens?: number;
+  cost?: number;
+  priced?: boolean;
+  currency?: string;
+};
+
 export type HermitState = {
   protocol?: string;
   session?: string;
   busy?: boolean;
+  status_busy?: boolean;
   plan_mode?: boolean;
   mode?: string;
   model?: string;
@@ -11,6 +23,12 @@ export type HermitState = {
   approval?: string;
   workspace?: string;
   need_key?: boolean;
+  context_tokens?: number;
+  todo?: string;
+  usage?: HermitUsage;
+  turn_usage?: HermitUsage;
+  model_info?: { label?: string; context?: number };
+  version?: string;
 };
 
 export type HermitMessage = {

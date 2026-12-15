@@ -6,6 +6,7 @@ import {
 import {
   HermitAssistantMessage,
   HermitToolCallTimelineNull,
+  HermitUserMessage,
 } from "./hermit/HermitAssistantMessage";
 import { createHermitLLM } from "./hermit/llm";
 import { createHermitStorage } from "./hermit/storage";
@@ -28,6 +29,80 @@ const starters = [
 
 type PendingPerm = { id: number; tool?: string; detail?: string };
 
+const THEME_KEY = "openui-theme-mode";
+const RIGHT_KEY = "hermit-right-rail";
+
+type StartCard = {
+  id: string;
+  title: string;
+  desc: string;
+  shortcut?: string;
+  tone: "folder" | "term" | "web" | "ask" | "more";
+  prompt?: string;
+};
+
+const startCards: StartCard[] = [
+  {
+    id: "files",
+    title: "工作区文件",
+    desc: "浏览当前会话工作区里的文件与改动",
+    shortcut: "Ctrl P",
+    tone: "folder",
+    prompt: "列出工作区里的主要文件，并说明最近可能相关的改动",
+  },
+  {
+    id: "term",
+    title: "新建终端",
+    desc: "在工作区里跑命令、看输出",
+    shortcut: "Ctrl `",
+    tone: "term",
+    prompt: "在工作区跑一条安全的自检命令，并总结结果",
+  },
+  {
+    id: "browse",
+    title: "浏览器",
+    desc: "打开网页或对照文档（需工具支持）",
+    shortcut: "Ctrl T",
+    tone: "web",
+    prompt: "如果当前任务需要查文档，说明你会怎么查",
+  },
+  {
+    id: "ask",
+    title: "旁问",
+    desc: "不打断主对话，就当前上下文追问",
+    tone: "ask",
+    prompt: "用旁问方式：根据当前会话，我还需要注意什么？",
+  },
+  {
+    id: "more",
+    title: "更多工具",
+    desc: "Plan / Build、审批与模型座位都在顶栏与输入区",
+    tone: "more",
+  },
+];
+
+function fmtTok(n?: number): string {
+  if (n == null || !Number.isFinite(n)) return "—";
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+
+function cacheHit(u?: HermitState["usage"]): string {
+  if (!u) return "—";
+  const hit = u.cached_tokens ?? 0;
+  const miss = u.cache_miss_tokens ?? 0;
+  const total = hit + miss;
+  if (!total) return "—";
+  return `${((hit / total) * 100).toFixed(1)}%`;
+}
+
+function wsTail(ws?: string): string {
+  if (!ws) return "";
+  const parts = ws.replace(/\\/g, "/").split("/");
+  return parts.filter(Boolean).slice(-2).join("/") || ws;
+}
+
 export function App() {
   const llm = useMemo(() => createHermitLLM(), []);
   const storage = useMemo(() => createHermitStorage(), []);
@@ -38,6 +113,30 @@ export function App() {
   const [err, setErr] = useState("");
   const [perm, setPerm] = useState<PendingPerm | null>(null);
   const [activity, setActivity] = useState("");
+  const [rightOpen, setRightOpen] = useState(() => {
+    try {
+      return localStorage.getItem(RIGHT_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [rightTab, setRightTab] = useState<"start" | "changes" | "ctx">("start");
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(THEME_KEY) == null) setPreference("dark");
+    } catch {
+      setPreference("dark");
+    }
+  }, [setPreference]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(RIGHT_KEY, rightOpen ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [rightOpen]);
 
   const toggleTheme = () => {
     setPreference(mode === "dark" ? "light" : "dark");
@@ -80,6 +179,14 @@ export function App() {
   }, []);
 
   const planMode = !!state?.plan_mode;
+  const busy = !!(state?.status_busy || state?.busy);
+  const usage = state?.turn_usage ?? state?.usage;
+  const ctxUsed = state?.context_tokens;
+  const ctxMax = state?.model_info?.context;
+  const ctxPct =
+    ctxUsed != null && ctxMax
+      ? Math.min(100, Math.round((ctxUsed / ctxMax) * 100))
+      : null;
 
   const setPlan = async (want: boolean) => {
     if (busyToggle || want === planMode) return;
@@ -104,46 +211,97 @@ export function App() {
     }
   };
 
+  const fillComposer = (text: string) => {
+    const el =
+      document.querySelector<HTMLTextAreaElement>(
+        ".openui-agent-thread-composer__input, textarea",
+      ) || null;
+    if (!el) return;
+    const proto = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    );
+    proto?.set?.call(el, text);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.focus();
+  };
+
   return (
-    <div className="hermit-shell" data-theme={mode}>
+    <div
+      className={`hermit-shell${rightOpen ? " has-right" : ""}`}
+      data-theme={mode}
+    >
       <header className="hermit-chrome">
-        <strong>Hermit</strong>
-        <span className="muted">UI Next · 编码代理</span>
-        <div className="plan-build" role="group" aria-label="Plan or Build">
+        <div className="hermit-chrome__left">
+          <span className="hermit-brand">Hermit</span>
+          <div className="plan-build" role="group" aria-label="Plan or Build">
+            <button
+              type="button"
+              aria-pressed={planMode ? "true" : "false"}
+              disabled={busyToggle}
+              onClick={() => void setPlan(true)}
+            >
+              Plan
+            </button>
+            <button
+              type="button"
+              aria-pressed={!planMode ? "true" : "false"}
+              disabled={busyToggle}
+              onClick={() => void setPlan(false)}
+            >
+              Build
+            </button>
+          </div>
+          <span className="hermit-chip">{state?.mode || "coding"}</span>
+          <span className="hermit-chip hermit-chip--model">
+            {[state?.provider, state?.model].filter(Boolean).join(" · ") || "…"}
+          </span>
+          {busy ? (
+            <span className="hermit-pill hermit-pill--run">运行中</span>
+          ) : null}
+          {activity ? <span className="activity">{activity}</span> : null}
+        </div>
+        <div className="hermit-chrome__right">
+          {state?.workspace ? (
+            <span className="hermit-path" title={state.workspace}>
+              {wsTail(state.workspace)}
+            </span>
+          ) : null}
+          <a className="hermit-link" href="/" title="经典壳">
+            经典壳
+          </a>
           <button
             type="button"
-            aria-pressed={planMode ? "true" : "false"}
-            disabled={busyToggle}
-            onClick={() => void setPlan(true)}
+            className="theme-toggle"
+            aria-label={mode === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+            title={mode === "dark" ? "浅色" : "深色"}
+            onClick={toggleTheme}
           >
-            Plan
+            {mode === "dark" ? (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+              </svg>
+            ) : (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+                <path d="M21 14.5A8.5 8.5 0 1 1 9.5 3a7 7 0 0 0 11.5 11.5z" />
+              </svg>
+            )}
           </button>
           <button
             type="button"
-            aria-pressed={!planMode ? "true" : "false"}
-            disabled={busyToggle}
-            onClick={() => void setPlan(false)}
+            className={`theme-toggle${rightOpen ? " is-on" : ""}`}
+            aria-pressed={rightOpen}
+            aria-label={rightOpen ? "收起右辅栏" : "打开右辅栏"}
+            title="右辅栏"
+            onClick={() => setRightOpen((v) => !v)}
           >
-            Build
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M15 4v16" />
+            </svg>
           </button>
         </div>
-        <span className="muted">
-          {[state?.provider, state?.model, state?.mode, state?.busy ? "busy" : "idle"]
-            .filter(Boolean)
-            .join(" · ")}
-        </span>
-        {activity ? <span className="activity">{activity}</span> : null}
-        <span className="spacer" />
-        <a href="/">经典壳</a>
-        <button
-          type="button"
-          className="theme-toggle"
-          aria-label={mode === "dark" ? "切换到浅色模式" : "切换到深色模式"}
-          title={mode === "dark" ? "浅色" : "深色"}
-          onClick={toggleTheme}
-        >
-          {mode === "dark" ? "浅色" : "深色"}
-        </button>
       </header>
 
       {(needKey || err) && (
@@ -172,28 +330,172 @@ export function App() {
         </div>
       )}
 
-      <div className="chat-host">
-        <AgentInterface
-          llm={llm}
-          storage={storage}
-          agentName="Hermit"
-          theme={{ mode }}
-          starters={starters}
-          starterVariant="card"
-          scrollVariant="always"
-          components={{
-            AssistantMessage: HermitAssistantMessage,
-            ToolCallTimeline: HermitToolCallTimelineNull,
-          }}
-        >
-          <AgentInterface.ThreadHeader showChatTitle />
-          <AgentInterface.Welcome
-            title="Hermit"
-            description="单进程编码代理。对话走本机 cst-webui/1（/api/turn · SSE）。"
-            starterVariant="card"
-          />
-        </AgentInterface>
+      <div className="hermit-main">
+        <div className="chat-host">
+          <AgentInterface
+            llm={llm}
+            storage={storage}
+            agentName="Hermit"
+            theme={{ mode }}
+            starters={starters}
+            starterVariant="short"
+            scrollVariant="always"
+            components={{
+              AssistantMessage: HermitAssistantMessage,
+              UserMessage: HermitUserMessage,
+              ToolCallTimeline: HermitToolCallTimelineNull,
+            }}
+          >
+            <AgentInterface.ThreadHeader showChatTitle />
+            <AgentInterface.Welcome
+              title="Hermit"
+              description="对话是主舞台。选下面工具卡，或直接输入。"
+              starterVariant="short"
+            />
+          </AgentInterface>
+          {/* Shown only while OpenUI welcome is mounted (:has). */}
+          <div className="hermit-welcome-tools">
+            <div className="hermit-start">
+              <div className="hermit-start__bar">
+                <span className="hermit-start__label">开始</span>
+              </div>
+              <ul className="hermit-start__cards">
+                {startCards.map((c) => (
+                  <li key={c.id}>
+                    <button
+                      type="button"
+                      className={`hermit-start__card tone-${c.tone}`}
+                      disabled={!c.prompt}
+                      onClick={() => c.prompt && fillComposer(c.prompt)}
+                    >
+                      <span className="hermit-start__ico" aria-hidden />
+                      <span className="hermit-start__text">
+                        <span className="hermit-start__title">{c.title}</span>
+                        <span className="hermit-start__desc">{c.desc}</span>
+                      </span>
+                      {c.shortcut ? (
+                        <kbd className="hermit-start__kbd">{c.shortcut}</kbd>
+                      ) : null}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        {rightOpen ? (
+          <aside className="hermit-right" aria-label="右辅栏">
+            <div className="hermit-right__tabs" role="tablist">
+              {(
+                [
+                  ["start", "开始"],
+                  ["changes", "改动"],
+                  ["ctx", "上下文"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={rightTab === id}
+                  className={rightTab === id ? "is-on" : ""}
+                  onClick={() => setRightTab(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="hermit-right__body">
+              {rightTab === "start" ? (
+                <ul className="hermit-start__cards hermit-start__cards--rail">
+                  {startCards.map((c) => (
+                    <li key={c.id}>
+                      <button
+                        type="button"
+                        className={`hermit-start__card tone-${c.tone}`}
+                        disabled={!c.prompt}
+                        onClick={() => c.prompt && fillComposer(c.prompt)}
+                      >
+                        <span className="hermit-start__ico" aria-hidden />
+                        <span className="hermit-start__text">
+                          <span className="hermit-start__title">{c.title}</span>
+                          <span className="hermit-start__desc">{c.desc}</span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {rightTab === "changes" ? (
+                <p className="hermit-right__empty">
+                  本轮文件改动会在对话里以「已编辑」条出现；完整 diff 仍走经典壳 /
+                  工作区。
+                </p>
+              ) : null}
+              {rightTab === "ctx" ? (
+                <div className="hermit-ctx">
+                  <div className="hermit-ctx__row">
+                    <span>上下文</span>
+                    <span>
+                      {fmtTok(ctxUsed)}
+                      {ctxMax ? ` / ${fmtTok(ctxMax)}` : ""}
+                      {ctxPct != null ? ` · ${ctxPct}%` : ""}
+                    </span>
+                  </div>
+                  <div
+                    className="hermit-ctx__bar"
+                    role="progressbar"
+                    aria-valuenow={ctxPct ?? 0}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <i style={{ width: `${ctxPct ?? 0}%` }} />
+                  </div>
+                  <div className="hermit-ctx__row">
+                    <span>审批</span>
+                    <span>{state?.approval || "—"}</span>
+                  </div>
+                  <div className="hermit-ctx__row">
+                    <span>Todo</span>
+                    <span className="hermit-ctx__todo">
+                      {state?.todo?.trim() || "没有进行中的任务"}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </aside>
+        ) : null}
       </div>
+
+      <footer className="hermit-telemetry" aria-label="遥测">
+        <span className={`hermit-telemetry__dot${busy ? " is-busy" : ""}`} />
+        <span>{busy ? "运行中" : "就绪"}</span>
+        <span className="hermit-telemetry__sep" />
+        <span title="本轮/累计请求">
+          {usage?.requests != null ? `${usage.requests} 请求` : "—"}
+        </span>
+        <span>
+          prompt {fmtTok(usage?.prompt_tokens)} · out{" "}
+          {fmtTok(usage?.completion_tokens)}
+        </span>
+        <span>缓存 {cacheHit(usage)}</span>
+        <span>
+          ctx {fmtTok(ctxUsed)}
+          {ctxPct != null ? ` · ${ctxPct}%` : ""}
+        </span>
+        {usage?.priced && usage.cost != null ? (
+          <span>
+            {usage.currency === "CNY" || !usage.currency ? "¥" : ""}
+            {Number(usage.cost).toFixed(2)}
+          </span>
+        ) : null}
+        <span className="hermit-telemetry__grow" />
+        <span>{state?.approval || "auto"}</span>
+        <span>{state?.mode || "coding"}</span>
+        {state?.version ? <span>v{state.version}</span> : null}
+      </footer>
     </div>
   );
 }

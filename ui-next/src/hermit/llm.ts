@@ -6,6 +6,7 @@ import {
   applyToolResult,
   beginTurn,
   endThink,
+  finishTurn,
   upsertTool,
 } from "./timeline";
 
@@ -245,6 +246,7 @@ export function createHermitLLM(): ChatLLM {
                 );
               } else if (type === "turn_end") {
                 endThink(messageId);
+                finishTurn(messageId);
                 ended = true;
               }
             };
@@ -271,6 +273,7 @@ export function createHermitLLM(): ChatLLM {
               }
             }
 
+            finishTurn(messageId);
             ensureAgui();
             pushLine(controller, enc, {
               type: EventType.TEXT_MESSAGE_END,
@@ -290,6 +293,7 @@ export function createHermitLLM(): ChatLLM {
               } catch {
                 /* ignore */
               }
+              finishTurn(messageId);
               if (aguiStarted) {
                 pushLine(controller, enc, {
                   type: EventType.TEXT_MESSAGE_END,

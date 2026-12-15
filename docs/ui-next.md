@@ -52,12 +52,25 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 | `GET /api/sessions` / `POST …/new` / `…/switch` | 线程列表与切换 |
 | `GET /api/session` | 历史消息灌入 OpenUI storage |
 
+## 视觉目标（Harness / DSH-like）
+
+对齐 DeepSeek Harness 布局安排（品牌仍是 Hermit，**绿色强调**）：
+
+- 三栏：左会话侧栏 · 中对话 · 可选右辅栏（开始 / 改动 / 上下文）
+- 过程链：「已完成，用时 Ns」→ 思考块 + 运行命令卡（绿点）
+- 文件编辑条：「已编辑 path」+绿/-红
+- 开始页工具卡（欢迎态 / 右栏「开始」）
+- 底栏遥测（usage / ctx / approval）
+- 深色主界面、干净顶栏 + 主题与右栏开关、大输入、用户气泡
+
+布局拆解见商店文档 `docs/dsh-layout-breakdown.md`（对照 `media/dsh-refs/`）。
+
 ## 对话内过程轨（P0）
 
-- `think_delta` → 可折叠「思考」块（与正文分离）
-- `tool` / `tool_result` → 工具行（名 / phase / args 摘要 / exit / 输出可展开）
-- 实现：`HermitAssistantMessage` + `hermit/timeline.ts`；OpenUI 原生 `ToolCallTimeline` 关闭（Hermit SSE 不是 AG-UI tool 协议）
-- 深色模式：顶栏右上角「深色/浅色」切换；`useThemeModePreference` 持久化，并驱动 OpenUI `theme.mode`
+- `think_delta` / `tool` / `tool_result` → **一条**可展开过程链（`已完成，用时 Ns` / 运行中）
+- 展开后可见思考与运行命令/工具卡；写文件类另出编辑条；正文只吃 `assistant_delta`
+- 实现：`HermitAssistantMessage` + `hermit/timeline.ts`；OpenUI 原生 `ToolCallTimeline` 关闭
+- 主题：`useThemeModePreference`（默认深色）→ OpenUI `theme.mode`
 
 ## 仍缺（预览边界）
 

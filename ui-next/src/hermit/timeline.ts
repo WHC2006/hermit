@@ -26,6 +26,8 @@ export type TurnTimeline = {
   messageId: string;
   steps: TimelineStep[];
   hadTools: boolean;
+  startedAt: number;
+  finishedAt: number | null;
 };
 
 type Listener = () => void;
@@ -45,10 +47,20 @@ function emit() {
   }
 }
 
+function blank(messageId: string): TurnTimeline {
+  return {
+    messageId,
+    steps: [],
+    hadTools: false,
+    startedAt: Date.now(),
+    finishedAt: null,
+  };
+}
+
 function ensure(messageId: string): TurnTimeline {
   let t = turns.get(messageId);
   if (!t) {
-    t = { messageId, steps: [], hadTools: false };
+    t = blank(messageId);
     turns.set(messageId, t);
   }
   latestMessageId = messageId;
@@ -63,7 +75,7 @@ function active(messageId: string): TurnTimeline {
 }
 
 export function beginTurn(messageId: string): void {
-  turns.set(messageId, { messageId, steps: [], hadTools: false });
+  turns.set(messageId, blank(messageId));
   latestMessageId = messageId;
   emit();
 }
@@ -82,13 +94,19 @@ export function adoptTurn(openUiMessageId: string): void {
     prev.messageId = openUiMessageId;
     turns.set(openUiMessageId, prev);
   } else if (!turns.has(openUiMessageId)) {
-    turns.set(openUiMessageId, {
-      messageId: openUiMessageId,
-      steps: [],
-      hadTools: false,
-    });
+    turns.set(openUiMessageId, blank(openUiMessageId));
   }
   latestMessageId = openUiMessageId;
+  emit();
+}
+
+export function finishTurn(messageId?: string): void {
+  const t =
+    (messageId ? turns.get(messageId) : undefined) ??
+    (latestMessageId ? turns.get(latestMessageId) : undefined);
+  if (!t) return;
+  t.finishedAt = Date.now();
+  endThink(t.messageId);
   emit();
 }
 
@@ -207,7 +225,10 @@ export function applyToolResult(
 }
 
 export function getTurn(messageId: string): TurnTimeline | undefined {
-  return turns.get(messageId) ?? (messageId === latestMessageId ? turns.get(latestMessageId) : undefined);
+  return (
+    turns.get(messageId) ??
+    (messageId === latestMessageId ? turns.get(latestMessageId) : undefined)
+  );
 }
 
 export function getLatestTurn(): TurnTimeline | undefined {
@@ -217,6 +238,26 @@ export function getLatestTurn(): TurnTimeline | undefined {
 export function subscribeTimeline(listener: Listener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+export function turnDurationSec(turn: TurnTimeline, now = Date.now()): number {
+  const end = turn.finishedAt ?? now;
+  return Math.max(0, (end - turn.startedAt) / 1000);
+}
+
+export function formatDuration(sec: number): string {
+  if (sec < 10) return `${sec.toFixed(1)}秒`;
+  return `${Math.round(sec)}秒`;
+}
+
+export function chainSummary(turn: TurnTimeline): string {
+  const tools = turn.steps.filter((s) => s.kind === "tool") as ToolStep[];
+  const thinks = turn.steps.filter((s) => s.kind === "think").length;
+  const parts: string[] = [];
+  if (thinks) parts.push("思考");
+  if (tools.length === 1) parts.push(tools[0].name);
+  else if (tools.length > 1) parts.push(`${tools.length} 个工具`);
+  return parts.join(" · ") || "过程";
 }
 
 /** Summarize tool args for the collapsed row. */
