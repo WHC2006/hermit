@@ -115,6 +115,8 @@ function ThinkBlock({
 }): ReactNode {
   const [open, setOpen] = useState(defaultOpen);
   if (!step.text.trim()) return null;
+  /* Labels from ui-chat locale: stepProcess.thinking / done.thinking */
+  const label = step.closed ? "已完成分析" : "正在分析请求";
   return (
     <div className={`hermit-think${open ? " is-open" : ""}`}>
       <button
@@ -126,7 +128,13 @@ function ThinkBlock({
         <span className="hermit-think__ico" aria-hidden>
           ◉
         </span>
-        <span>思考</span>
+        <span>{label}</span>
+        {!open && step.text ? (
+          <span className="hermit-think__preview">
+            {step.text.replace(/\s+/g, " ").slice(0, 72)}
+            {step.text.length > 72 ? "…" : ""}
+          </span>
+        ) : null}
         <span className="hermit-chain__chev">{open ? "▴" : "▾"}</span>
       </button>
       {open ? <pre className="hermit-think__body">{step.text}</pre> : null}
@@ -135,10 +143,16 @@ function ThinkBlock({
 }
 
 function RunCommandCard({ step }: { step: ToolStep }): ReactNode {
+  /* Done steps start collapsed (Harness turn-process: click to expand). */
   const [open, setOpen] = useState(!step.done);
+  useEffect(() => {
+    if (step.done) setOpen(false);
+  }, [step.done]);
   const cmd = commandFromArgs(step.args);
   const desc = step.detail || argsSummary(step.args, 72) || step.name;
   const ok = step.done ? step.exit == null || step.exit === 0 : true;
+  /* locale: stepProcess.commands / done.commands */
+  const label = step.done ? "执行了命令" : "正在运行命令";
 
   return (
     <div
@@ -153,7 +167,7 @@ function RunCommandCard({ step }: { step: ToolStep }): ReactNode {
         <span className="hermit-run__chev" aria-hidden>
           {open ? "▾" : "▸"}
         </span>
-        <span className="hermit-run__label">运行命令</span>
+        <span className="hermit-run__label">{label}</span>
         <span className="hermit-run__dot" aria-hidden>
           ·
         </span>
@@ -336,8 +350,9 @@ function ProcessChain({
 
   const sec = turnDurationSec(turn);
   const summary = chainSummary(turn);
+  /* ui-chat locale: message.turnProcess.took + duration.compactSeconds */
   const title = isStreaming
-    ? `运行中 · ${summary}`
+    ? summary
     : `已完成，用时 ${formatDuration(sec)}`;
 
   return (

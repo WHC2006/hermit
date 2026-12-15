@@ -22,7 +22,17 @@
   --h-font: "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC",
     ui-sans-serif, system-ui, sans-serif;
   --h-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --h-right-w: 300px;
+  /* From Harness columns.ts — applied/overridden by App */
+  --h-sidebar-w: 280px;
+  --h-sidebar-min: 264px;
+  --h-sidebar-max: 420px;
+  --h-sidebar-collapsed: 56px;
+  --h-center-min: 400px;
+  --h-right-w: 0px;
+  --h-right-min: 300px;
+  --h-chat-content-max: 880px;
+  --h-composer-max: 912px;
+  --h-composer-side: 16px;
 }
 
 .hermit-shell[data-theme="light"] {
@@ -251,35 +261,69 @@ body {
   cursor: pointer;
 }
 
-/* —— Three columns: chat + right —— */
+/* —— Three columns (AppFrame-like: sidebar inside OpenUI + center + right) —— */
 .hermit-main {
   position: relative;
   flex: 1;
   min-height: 0;
-  display: flex;
-  flex-direction: row;
+  display: grid;
+  grid-template-columns: minmax(var(--h-center-min), 1fr) var(--h-right-w);
+  min-width: 0;
+}
+
+.hermit-shell:not(.has-right) .hermit-main {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .chat-host {
-  flex: 1;
   min-width: 0;
   min-height: 0;
   position: relative;
+  display: flex;
+  flex-direction: column;
 }
 
 .chat-host > .openui-agent-container,
 .chat-host > *:first-child {
   height: 100%;
+  min-width: 0;
 }
 
 .hermit-right {
   width: var(--h-right-w);
+  min-width: var(--h-right-min);
+  max-width: 70vw;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid var(--h-line);
+  border-left: 0.5px solid var(--h-line);
   background: var(--h-bg-elev);
   animation: hermit-slide-in 180ms ease both;
+  overflow: hidden;
+}
+
+/* 对话 | 轨迹 — Harness conversation header tabs */
+.hermit-views {
+  display: inline-flex;
+  gap: 2px;
+  align-items: stretch;
+}
+
+.hermit-views button {
+  border: 0;
+  background: transparent;
+  color: var(--h-muted);
+  font: 12.5px/1.3 var(--h-font);
+  padding: 6px 10px 8px;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.hermit-views button.is-on {
+  color: var(--h-fg);
+  font-weight: 600;
+  border-bottom-color: var(--h-accent);
 }
 
 @keyframes hermit-slide-in {
@@ -496,9 +540,9 @@ body {
 .hermit-assistant {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  max-width: 46rem;
+  max-width: var(--h-chat-content-max);
   animation: hermit-fade-up 280ms ease both;
 }
 
@@ -676,8 +720,19 @@ body {
 }
 
 .hermit-think__ico {
-  color: var(--h-accent);
+  color: var(--h-muted);
   font-size: 10px;
+}
+
+.hermit-think__preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--h-muted);
+  font-size: 11.5px;
 }
 
 .hermit-think__body {
@@ -956,15 +1011,44 @@ body {
   flex: 1;
 }
 
-/* —— OpenUI overrides —— */
+/* —— OpenUI overrides (Harness proportions) —— */
 .hermit-shell .openui-agent-container {
   background: var(--h-bg) !important;
   color: var(--h-fg);
+  display: flex !important;
+  flex-direction: row !important;
+  min-width: 0 !important;
 }
 
 .hermit-shell .openui-agent-sidebar-container {
   background: var(--h-bg-elev) !important;
-  border-right: 1px solid var(--h-line) !important;
+  border-right: 0.5px solid var(--h-line) !important;
+  width: var(--h-sidebar-w) !important;
+  min-width: var(--h-sidebar-min) !important;
+  max-width: var(--h-sidebar-max) !important;
+  flex: 0 0 var(--h-sidebar-w) !important;
+}
+
+@media (max-width: 1024px) {
+  /* SIDEBAR_AUTO_COLLAPSE — squeeze toward rail feel */
+  .hermit-shell .openui-agent-sidebar-container {
+    width: var(--h-sidebar-collapsed) !important;
+    min-width: var(--h-sidebar-collapsed) !important;
+    max-width: var(--h-sidebar-collapsed) !important;
+    flex-basis: var(--h-sidebar-collapsed) !important;
+  }
+}
+
+@media (max-width: 768px) {
+  .hermit-shell .openui-agent-sidebar-container {
+    position: absolute !important;
+    z-index: 8;
+    height: 100%;
+    width: var(--h-sidebar-w) !important;
+    min-width: var(--h-sidebar-w) !important;
+    max-width: var(--h-sidebar-max) !important;
+    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.35);
+  }
 }
 
 .hermit-shell .openui-agent-sidebar-header__agent-name,
@@ -1004,25 +1088,57 @@ body {
   background: transparent !important;
 }
 
-.hermit-shell .openui-agent-thread-composer__input-wrapper {
+/* Composer: Harness InputBar card — max ~912, side clearance 16 */
+.hermit-shell .openui-agent-thread-composer,
+.hermit-shell .openui-agent-composer-slot,
+.hermit-shell [class*="welcome-composer"],
+.hermit-shell [class*="WelcomeComposer"] {
+  display: flex !important;
+  justify-content: center !important;
+  padding-inline: var(--h-composer-side) !important;
+}
+
+.hermit-shell .openui-agent-thread-composer__input-wrapper,
+.hermit-shell [class*="welcome-composer"] [class*="input-wrapper"],
+.hermit-shell [class*="composer__input-wrapper"] {
+  width: 100% !important;
+  max-width: var(--h-composer-max) !important;
   border-radius: var(--h-radius) !important;
-  border: 1px solid var(--h-line) !important;
+  border: 0 !important;
+  outline: 0.5px solid var(--h-line) !important;
   background: var(--h-bg-elev) !important;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22) !important;
-  padding: 10px 12px !important;
-  transition: border-color 160ms ease, box-shadow 160ms ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18), 0 12px 32px rgba(0, 0, 0, 0.12) !important;
+  padding: 8px 12px 12px !important;
+  transition: outline-color 160ms ease, box-shadow 160ms ease;
 }
 
-.hermit-shell .openui-agent-thread-composer__input-wrapper:focus-within {
-  border-color: color-mix(in srgb, var(--h-accent) 50%, var(--h-line)) !important;
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.28),
-    0 0 0 1px color-mix(in srgb, var(--h-accent) 25%, transparent) !important;
+.hermit-shell .openui-agent-thread-composer__input-wrapper:focus-within,
+.hermit-shell [class*="composer__input-wrapper"]:focus-within {
+  outline-color: color-mix(in srgb, var(--h-accent) 45%, var(--h-line)) !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22), 0 14px 36px rgba(0, 0, 0, 0.14) !important;
 }
 
-.hermit-shell .openui-agent-thread-composer__input {
+.hermit-shell .openui-agent-thread-composer__input,
+.hermit-shell [class*="composer__input"],
+.hermit-shell textarea {
   color: var(--h-fg) !important;
-  font: 14.5px/1.5 var(--h-font) !important;
-  min-height: 52px !important;
+  font: 14px/1.7 var(--h-font) !important;
+  min-height: 48px !important;
+  max-height: 336px !important; /* InputBar --dsh-composer-text-max-height */
+}
+
+/* Transcript column width ≈ Harness --dsh-chat-content-width */
+.hermit-shell .hermit-assistant,
+.hermit-shell .hermit-user {
+  max-width: var(--h-chat-content-max);
+  margin-inline: auto;
+  width: 100%;
+}
+
+.hermit-shell .openui-agent-thread-messages,
+.hermit-shell [class*="thread-message"],
+.hermit-shell [class*="Messages"] {
+  padding-inline: calc(var(--h-composer-side) + 16px) !important;
 }
 
 .hermit-shell .openui-agent-thread-composer__submit-button {
@@ -1067,12 +1183,16 @@ body {
 }
 
 @media (max-width: 960px) {
+  .hermit-main {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
   .hermit-right {
     position: absolute;
     right: 0;
-    top: 44px;
-    bottom: 28px;
+    top: 0;
+    bottom: 0;
     z-index: 6;
+    width: min(var(--h-right-w), 90vw);
     box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
   }
 }

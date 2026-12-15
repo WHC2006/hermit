@@ -54,16 +54,14 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 
 ## 视觉目标（Harness 布局 · Hermit 灰阶）
 
-**布局/密度**对齐官方 DeepSeek Harness 包结构（`ui-layout` 三栏、`ui-chat` 过程链文案、`ui-theme` token 分层），**配色不抄 DSHU 截图绿**：Hermit 用黑白灰阶。官方 `--dsw-alias-brand-primary` 本身就是近黑/近白，不是绿。
+**布局/交互**对齐官方 `ui-layout/columns.ts` 与 `ui-conversation` / `ui-chat`（侧栏 280、中栏保底 400、右栏默认 45% 视口且 ≥300、正文 ≤880、composer ≤912）；**配色黑白灰**（官方 brand-primary 近黑/近白，不抄绿）。
 
-- 三栏：左会话侧栏 · 中对话 · 可选右辅栏（开始 / 改动 / 上下文）
-- 过程链：「已完成，用时 Ns」→ 思考块 + 运行命令卡（灰阶状态点）
-- 文件编辑条：「已编辑 path」+亮/-暗灰
-- 开始页工具卡（欢迎态 / 右栏「开始」）
-- 底栏遥测（usage / ctx / approval）
-- 深色主界面、干净顶栏 + 主题与右栏开关、大输入、用户气泡
+- 三栏比例 + 对话|轨迹页签；右辅栏按 `computeColumns` 同序收缩
+- 过程链文案/收展：`已完成，用时`、分析/命令步骤默认收起可点开
+- 文件编辑条、开始工具卡、底栏遥测
+- Composer 居中浮卡 + 侧向 clearance
 
-源码对照与配色说明见商店 `docs/dsh-layout-breakdown.md`、`internal/dsh-source-palette.md`。
+源码对照：`internal/dsh-source-palette.md`、`docs/dsh-layout-breakdown.md`。
 
 ## 对话内过程轨（P0）
 

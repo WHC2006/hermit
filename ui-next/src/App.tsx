@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+} from "react";
 import {
   AgentInterface,
   useThemeModePreference,
@@ -11,6 +17,10 @@ import {
 import { createHermitLLM } from "./hermit/llm";
 import { createHermitStorage } from "./hermit/storage";
 import { hermitApi, type HermitState } from "./hermit/api";
+import {
+  SIDEBAR_DEFAULT,
+  computeRightbarWidth,
+} from "./hermit/layout";
 
 const starters = [
   {
@@ -121,6 +131,19 @@ export function App() {
     }
   });
   const [rightTab, setRightTab] = useState<"start" | "changes" | "ctx">("start");
+  const [viewTab, setViewTab] = useState<"chat" | "trace">("chat");
+  const [rightW, setRightW] = useState(0);
+
+  useEffect(() => {
+    const calc = () => {
+      setRightW(
+        computeRightbarWidth(window.innerWidth, SIDEBAR_DEFAULT, rightOpen),
+      );
+    };
+    calc();
+    window.addEventListener("resize", calc);
+    return () => window.removeEventListener("resize", calc);
+  }, [rightOpen]);
 
   useEffect(() => {
     try {
@@ -228,12 +251,40 @@ export function App() {
 
   return (
     <div
-      className={`hermit-shell${rightOpen ? " has-right" : ""}`}
+      className={`hermit-shell${rightOpen && rightW > 0 ? " has-right" : ""}`}
       data-theme={mode}
+      style={
+        {
+          ["--h-sidebar-w"]: `${SIDEBAR_DEFAULT}px`,
+          ["--h-right-w"]: `${rightW}px`,
+        } as CSSProperties
+      }
     >
       <header className="hermit-chrome">
         <div className="hermit-chrome__left">
           <span className="hermit-brand">Hermit</span>
+          <nav className="hermit-views" aria-label="视图">
+            <button
+              type="button"
+              className={viewTab === "chat" ? "is-on" : ""}
+              aria-pressed={viewTab === "chat"}
+              onClick={() => setViewTab("chat")}
+            >
+              对话
+            </button>
+            <button
+              type="button"
+              className={viewTab === "trace" ? "is-on" : ""}
+              aria-pressed={viewTab === "trace"}
+              onClick={() => {
+                setViewTab("trace");
+                setRightOpen(true);
+                setRightTab("ctx");
+              }}
+            >
+              轨迹
+            </button>
+          </nav>
           <div className="plan-build" role="group" aria-label="Plan or Build">
             <button
               type="button"
@@ -384,7 +435,7 @@ export function App() {
           </div>
         </div>
 
-        {rightOpen ? (
+        {rightOpen && rightW > 0 ? (
           <aside className="hermit-right" aria-label="右辅栏">
             <div className="hermit-right__tabs" role="tablist">
               {(
