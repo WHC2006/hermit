@@ -81,10 +81,12 @@ stop_server() {
 }
 
 # 1. the page and the state endpoint
-curl -fsS --max-time 5 "$BASE/" | grep -q "<title>Hermit</title>" || fail "GET / is not the app page"
-curl -fsS --max-time 5 "$BASE/" | grep -q 'src="app.js"' || fail "GET / does not load the app module"
+curl -fsS --max-time 5 "$BASE/" | grep -q "ui-next.js" ||
+  fail "GET / is not the Hermit UI Next shell"
 curl -fsS --max-time 5 "$BASE/ui-next" | grep -q "ui-next.js" ||
   fail "GET /ui-next is not the Hermit UI Next shell"
+curl -fsS --max-time 5 "$BASE/classic" | grep -q 'src="app.js"' ||
+  fail "GET /classic is not the classic shell"
 # JS/CSS are on-disk (not embedded); with --web from the build tree they resolve.
 curl -fsS --max-time 5 -o /dev/null -w "%{http_code}" "$BASE/ui-next.js" | grep -q 200 ||
   fail "GET /ui-next.js (disk bundle) failed"

@@ -73,6 +73,15 @@ if [[ -d res/hermit-frames ]]; then
   mkdir -p "$rel/share/hermit/frames"
   cp -a res/hermit-frames/. "$rel/share/hermit/frames/"
 fi
+# UI Next JS/CSS are too large to embed; ship next to the binary and under
+# share/hermit/web so --web /ui-next works after install (see wui_ui_next_disk).
+if [[ -f web/ui-next.js && -f web/ui-next.css ]]; then
+  mkdir -p "$rel/web" "$rel/share/hermit/web"
+  cp -f web/ui-next.html web/ui-next.js web/ui-next.css "$rel/web/"
+  cp -f web/ui-next.html web/ui-next.js web/ui-next.css "$rel/share/hermit/web/"
+else
+  echo "warning: web/ui-next.{js,css} missing; /ui-next will white-screen" >&2
+fi
 tgz="$(cst_pack_tgz dist "$name")"
 ls -la "$rel"
 echo "$ROOT/$tgz"

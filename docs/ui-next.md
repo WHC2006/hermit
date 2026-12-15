@@ -8,19 +8,27 @@ MIT 归因只写在仓库文档，不进界面大字：`ui-next/NOTICE`、`ui-ne
 
 ## 试用
 
-在**仓库根目录**启动（`ui-next.js` / `.css` 从磁盘的 `web/` 读取，不编进二进制）：
+自 1.4.5 起，`hermit --web` 的默认 `/` 就是 UI Next；经典中文壳在 `/classic`。`/ui-next` 仍可用（同页）。
+
+`ui-next.js` / `.css` **不编进二进制**（体积太大）；HTML 可嵌入，但 JS/CSS 必须从磁盘提供，否则白屏（DevTools 里 `/ui-next.js` 404）。
+
+查找顺序：`--web-dev` / `WEB_ROOT` → 当前目录 `web/` → `<exe>/web/` → `<prefix>/share/hermit/web/`（`hermit` 在 `<prefix>/bin` 时）。
 
 ```bash
 make hermit
 ./hermit --web --web-port 8787
 # 浏览器 / WebView:
-#   http://127.0.0.1:8787/ui-next
-# 对照:
-#   http://127.0.0.1:8787/          经典壳
-#   http://127.0.0.1:8787/oui       iframe 挂载（若已合入 #20）
+#   http://127.0.0.1:8787/          UI Next（默认）
+#   http://127.0.0.1:8787/ui-next   同上
+#   http://127.0.0.1:8787/classic   经典壳
 ```
 
-也可 `HERMIT_WEB_ROOT=./web` / `CST_WEB_ROOT=./web`，或把 `web/ui-next.*` 放在二进制旁的 `web/` 下。
+也可 `HERMIT_WEB_ROOT=./web` / `CST_WEB_ROOT=./web`。发版 tarball / `hermit-update --release` 会把 `web/ui-next.*` 装到二进制旁；本地临时验证可：
+
+```bash
+mkdir -p "$(dirname "$(command -v hermit)")/web"
+cp web/ui-next.html web/ui-next.js web/ui-next.css "$(dirname "$(command -v hermit)")/web/"
+```
 
 DeepSeek 实机试用（本机已有 key 时）：
 

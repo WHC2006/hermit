@@ -50,6 +50,21 @@ install_bin() {
     ln -sf hermit "$prefix/bin/cst-agent"
 }
 
+# UI Next JS/CSS are served from disk (not embedded). Install beside the
+# binary and under share/hermit/web for FHS layouts.
+install_ui_next() {
+  local prefix="$1" src="$2"
+  local f
+  [[ -f "$src/ui-next.js" && -f "$src/ui-next.css" ]] || return 0
+  mkdir -p "$prefix/bin/web" "$prefix/share/hermit/web"
+  for f in ui-next.html ui-next.js ui-next.css; do
+    [[ -f "$src/$f" ]] || continue
+    install -m 0644 "$src/$f" "$prefix/bin/web/$f"
+    install -m 0644 "$src/$f" "$prefix/share/hermit/web/$f"
+  done
+  echo "==> installed UI Next assets -> $prefix/bin/web + share/hermit/web"
+}
+
 install_font() {
   local prefix="$1" dir="$2"
   local ttf=""
@@ -170,6 +185,11 @@ install_from_release() {
   local rel_dir
   rel_dir="$(dirname "$bin")"
   install_font "$prefix" "$rel_dir"
+  if [[ -d "$rel_dir/web" ]]; then
+    install_ui_next "$prefix" "$rel_dir/web"
+  elif [[ -d "$rel_dir/share/hermit/web" ]]; then
+    install_ui_next "$prefix" "$rel_dir/share/hermit/web"
+  fi
   rm -rf "$tmp"
   echo "==> installed release $ver ($arch) -> $prefix/bin/hermit"
 }
@@ -284,6 +304,9 @@ main() {
   echo "==> install to $prefix/bin (+ font)"
   install_bin "$prefix" "$dir/hermit"
   install_font "$prefix" "$dir"
+  if [[ -d "$dir/web" ]]; then
+    install_ui_next "$prefix" "$dir/web"
+  fi
   install_helpers "$prefix" "$dir"
 
   echo

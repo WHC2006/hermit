@@ -82,6 +82,14 @@ if [ -n "$APP_BIN" ]; then
   cp "$APP_BIN" "$APPDIR/usr/bin/hermit-app"
   chmod 755 "$APPDIR/usr/bin/hermit-app"
 fi
+# UI Next disk bundles (not embedded).
+if [ -f "$ROOT/web/ui-next.js" ] && [ -f "$ROOT/web/ui-next.css" ]; then
+  mkdir -p "$APPDIR/usr/bin/web" "$APPDIR/usr/share/hermit/web"
+  cp -f "$ROOT/web/ui-next.html" "$ROOT/web/ui-next.js" "$ROOT/web/ui-next.css" \
+    "$APPDIR/usr/bin/web/"
+  cp -f "$ROOT/web/ui-next.html" "$ROOT/web/ui-next.js" "$ROOT/web/ui-next.css" \
+    "$APPDIR/usr/share/hermit/web/"
+fi
 
 # --- desktop entry -------------------------------------------------------
 cat > "$APPDIR/hermit.desktop" <<'DESKTOP'

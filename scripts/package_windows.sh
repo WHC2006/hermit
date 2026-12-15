@@ -39,6 +39,13 @@ cp -f "$ROOT/docs/README-windows.md" "$REL/README.md"
 cp -f "$ROOT/LICENSE" "$REL/LICENSE.txt"
 cp -f "$ROOT/scripts/windows/hermit-update.cmd" "$ROOT/scripts/install_windows.ps1" "$REL/"
 echo "$ver" >"$REL/VERSION"
+# UI Next disk bundles (not embedded); required for /ui-next after install.
+if [[ -f "$ROOT/web/ui-next.js" && -f "$ROOT/web/ui-next.css" ]]; then
+  mkdir -p "$REL/web"
+  cp -f "$ROOT/web/ui-next.html" "$ROOT/web/ui-next.js" "$ROOT/web/ui-next.css" "$REL/web/"
+else
+  echo "warning: web/ui-next.{js,css} missing; /ui-next will white-screen" >&2
+fi
 
 zip="$ROOT/dist/hermit-$ver-windows-x86_64.zip"
 rm -f "$zip"

@@ -3,6 +3,26 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.5 — 2026-12-15
+
+Default WebUI is UI Next; release packages ship the disk JS/CSS bundle.
+
+### Web UI
+
+- `hermit --web` serves **UI Next at `/`** (and `/ui-next`); classic Chinese
+  shell moves to **`/classic`**.
+- Ship `web/ui-next.{html,js,css}` in Linux/Windows/AppImage packages and
+  install them next to the binary (and under `share/hermit/web`); without
+  these disk assets `/` / `/ui-next` was a blank page after release installs.
+- Look up UI Next assets under `<prefix>/share/hermit/web` when the binary
+  lives in `<prefix>/bin`.
+
+### Build
+
+- Release workflow pushes the version tag to the Gitea mirror before
+  `scripts/release.sh`, and soft-fails the Gitea upload so a lagging mirror
+  cannot mark a successful GitHub publish as failed.
+
 ## 1.4.4 — 2026-12-15
 
 Web `/ui-next` shell and shared kernel 旁问 (side-ask).
@@ -12,9 +32,6 @@ Web `/ui-next` shell and shared kernel 旁问 (side-ask).
 - Quiet musl `-Werror=format-truncation` on `<exe>/web` path join in
   `webui.c`, and replace mingw-unavailable `strndup` with `xstrndup` in
   TUI side-ask submit (release artifacts).
-- Release workflow pushes the version tag to the Gitea mirror before
-  `scripts/release.sh`, and soft-fails the Gitea upload so a lagging mirror
-  cannot mark a successful GitHub publish as failed.
 
 ### Web UI
 
