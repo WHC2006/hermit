@@ -1024,9 +1024,12 @@ button.gauge[data-clickable="true"]:focus-visible {
   font-size: var(--mx-text-footnote2);
   padding: 1px 5px;
   border-radius: 4px;
-  color: var(--hermit-teal-soft);
-  background: color-mix(in srgb, var(--hermit-teal) 16%, transparent);
+  color: var(--hermit-teal-deep);
+  background: color-mix(in srgb, var(--hermit-teal) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--hermit-teal) 28%, transparent);
+}
+[data-miuix-theme="dark"] .empty-hint code {
+  color: var(--hermit-teal-soft);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1569,6 +1572,10 @@ button.gauge[data-clickable="true"]:focus-visible {
   cursor: pointer;
 }
 .seat-seg-opt[aria-pressed="true"] {
+  /* Deep teal on light thumb; soft teal only in dark (soft-on-teal washes out). */
+  color: var(--hermit-teal-deep);
+}
+[data-miuix-theme="dark"] .seat-seg-opt[aria-pressed="true"] {
   color: var(--hermit-teal-soft);
 }
 .seat-seg-opt:focus-visible {
