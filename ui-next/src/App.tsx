@@ -304,21 +304,18 @@ export function App() {
     el.focus();
   };
 
-  /* ui-conversation placeholder.default / hero (zh) */
+  /* Composer placeholder — single clear line (avoid narrow-textarea wrap/叠字). */
   useEffect(() => {
+    const PH = "发消息或创建任务，/ 调用命令，@ 文件或对话";
     const apply = () => {
-      const empty =
-        !document.querySelector(".hermit-user") &&
-        !document.querySelector(".hermit-assistant");
-      const ph = empty
-        ? "描述你想要构建的内容, / 调用指令, @ 文件或对话"
-        : "发消息或创建任务, / 调用指令, @ 文件或对话";
       document
         .querySelectorAll<HTMLTextAreaElement>(
           ".openui-agent-thread-composer__input, .openui-agent-desktop-welcome-composer__input, textarea",
         )
         .forEach((el) => {
-          if (el.placeholder !== ph) el.placeholder = ph;
+          if (el.placeholder !== PH) el.placeholder = PH;
+          /* cols=20 makes the field ~172px wide → placeholder wraps mid-phrase */
+          if (el.cols !== 1) el.cols = 1;
         });
     };
     apply();

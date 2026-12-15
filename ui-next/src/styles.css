@@ -1521,6 +1521,7 @@ body {
 .hermit-shell [class*="composer__input-wrapper"] {
   display: flex !important;
   flex-direction: column !important;
+  align-items: stretch !important;
   gap: 12px !important; /* InputBar.card gap */
   width: 100% !important;
   max-width: var(--h-composer-max) !important;
@@ -1539,21 +1540,37 @@ body {
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16), 0 10px 28px rgba(0, 0, 0, 0.16) !important;
 }
 
+.hermit-shell .openui-agent-thread-composer__action-bar,
+.hermit-shell [class*="composer__action-bar"] {
+  align-self: flex-end !important;
+  width: auto !important;
+}
+
 .hermit-shell .openui-agent-thread-composer__input,
 .hermit-shell [class*="composer__input"],
 .hermit-shell textarea {
   color: var(--h-fg) !important;
   font: 14px/1.55 var(--h-font) !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  align-self: stretch !important;
+  flex: 1 1 auto !important;
   min-height: 40px !important;
   max-height: 336px !important; /* InputBar --dsh-composer-text-max-height */
   box-sizing: border-box !important;
+  /* Keep placeholder readable as one line when possible */
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere !important;
 }
 
-/* ui-conversation placeholder.default / hero */
 .hermit-shell textarea::placeholder,
 .hermit-shell [class*="composer__input"]::placeholder {
   color: var(--h-muted) !important;
-  opacity: 0.85;
+  opacity: 0.9;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
 }
 
 /* Transcript column width ≈ Harness --dsh-chat-content-width */
