@@ -1095,8 +1095,12 @@ static int wui_ui_next_disk(cst_http_conn_t *c, wui_t *w, const char *rel) {
   exe_web[0] = 0;
   {
     char dir[OS_PATH_MAX];
-    if (os_exe_dir(dir, sizeof(dir)) == 0)
-      snprintf(exe_web, sizeof(exe_web), "%s/web", dir);
+    /* Check snprintf bounds: dir is OS_PATH_MAX and "/web" may not fit
+     * under musl -Werror=format-truncation. */
+    if (os_exe_dir(dir, sizeof(dir)) == 0 &&
+        snprintf(exe_web, sizeof(exe_web), "%s/web", dir) >=
+            (int)sizeof(exe_web))
+      exe_web[0] = 0;
   }
 
   const char *roots[4];
