@@ -54,6 +54,14 @@ function pushLine(
   controller.enqueue(enc.encode(JSON.stringify(ev) + "\n"));
 }
 
+function emitActivity(text: string) {
+  try {
+    window.dispatchEvent(new CustomEvent("hermit-activity", { detail: text }));
+  } catch {
+    /* ignore */
+  }
+}
+
 /**
  * ChatLLM that drives Hermit's cst-webui/1 turn + SSE, mapped to AG-UI
  * text-message events so AgentInterface can render the stream.
@@ -84,6 +92,7 @@ export function createHermitLLM(): ChatLLM {
               messageId,
             });
             controller.close();
+            emitActivity("");
           };
 
           if (!text) {
@@ -95,6 +104,14 @@ export function createHermitLLM(): ChatLLM {
           try {
             const snap = await hermitApi.session(0);
             if (typeof snap.seq === "number") since = snap.seq;
+            const p = snap.pending;
+            if (p && p.type === "permission" && typeof p.id === "number") {
+              window.dispatchEvent(
+                new CustomEvent("hermit-permission", {
+                  detail: { id: p.id, tool: p.tool, detail: p.detail },
+                }),
+              );
+            }
           } catch {
             /* fresh connection: since=0 is fine */
           }
@@ -108,9 +125,7 @@ export function createHermitLLM(): ChatLLM {
               } catch {
                 /* ignore */
               }
-              fail(
-                "Hermit needs an API key. Open the classic shell at / and set one, or POST /api/key.",
-              );
+              fail("Hermit 需要 API key。请用 --provider deepseek --api-key … 启动，或 POST /api/key。");
               return;
             }
             fail(e instanceof Error ? e.message : String(e));
@@ -122,6 +137,7 @@ export function createHermitLLM(): ChatLLM {
             messageId,
             role: "assistant",
           });
+          emitActivity("运行中…");
 
           const url = eventsUrl(since);
           try {
@@ -140,25 +156,56 @@ export function createHermitLLM(): ChatLLM {
             let buf = "";
             let ended = false;
 
-            const handleEvent = (ev: {
-              type?: string;
-              text?: string;
-              message?: string;
-              error?: string;
-            }) => {
-              if (ev.type === "assistant_delta" && ev.text) {
-                pushLine(controller, enc, {
-                  type: EventType.TEXT_MESSAGE_CONTENT,
-                  messageId,
-                  delta: ev.text,
-                });
-              } else if (ev.type === "error") {
-                pushLine(controller, enc, {
-                  type: EventType.TEXT_MESSAGE_CONTENT,
-                  messageId,
-                  delta: `\n[error] ${ev.message || ev.error || "unknown"}\n`,
-                });
-              } else if (ev.type === "turn_end") {
+            const content = (delta: string) =>
+              pushLine(controller, enc, {
+                type: EventType.TEXT_MESSAGE_CONTENT,
+                messageId,
+                delta,
+              });
+
+            const handleEvent = (ev: Record<string, unknown>) => {
+              const type = String(ev.type || "");
+              /* Only assistant_delta goes into the chat bubble. Tool / think /
+               * permission status stays in the chrome activity bar so it does
+               * not merge into the final answer. */
+              if (type === "assistant_delta" && typeof ev.text === "string") {
+                content(ev.text);
+              } else if (type === "think_delta") {
+                emitActivity("思考中…");
+              } else if (type === "tool") {
+                const phase = String(ev.phase || "");
+                const call = ev.call as { name?: string } | undefined;
+                const name = (call && call.name) || String(ev.name || "tool");
+                emitActivity(`工具 ${name} · ${phase || "…"}`);
+              } else if (type === "tool_result") {
+                const call = ev.call as { name?: string } | undefined;
+                const name = (call && call.name) || "tool";
+                emitActivity(`工具 ${name} 完成`);
+              } else if (type === "status" && typeof ev.message === "string") {
+                emitActivity(ev.message);
+              } else if (type === "permission") {
+                const id = Number(ev.id);
+                if (Number.isFinite(id)) {
+                  window.dispatchEvent(
+                    new CustomEvent("hermit-permission", {
+                      detail: {
+                        id,
+                        tool: String(ev.tool || ""),
+                        detail: String(ev.detail || ""),
+                      },
+                    }),
+                  );
+                  emitActivity("等待审批…");
+                }
+              } else if (type === "ask_user") {
+                emitActivity(
+                  `提问：${String(ev.question || ev.text || "ask_user").slice(0, 80)}`,
+                );
+              } else if (type === "error") {
+                content(
+                  `\n[error] ${String(ev.message || ev.error || "unknown")}\n`,
+                );
+              } else if (type === "turn_end") {
                 ended = true;
               }
             };
@@ -178,7 +225,7 @@ export function createHermitLLM(): ChatLLM {
                 }
                 if (!data) continue;
                 try {
-                  handleEvent(JSON.parse(data));
+                  handleEvent(JSON.parse(data) as Record<string, unknown>);
                 } catch {
                   /* ignore malformed */
                 }
@@ -189,6 +236,7 @@ export function createHermitLLM(): ChatLLM {
               type: EventType.TEXT_MESSAGE_END,
               messageId,
             });
+            emitActivity("");
             try {
               reader.cancel();
             } catch {
@@ -206,6 +254,7 @@ export function createHermitLLM(): ChatLLM {
                 type: EventType.TEXT_MESSAGE_END,
                 messageId,
               });
+              emitActivity("");
               controller.close();
               return;
             }

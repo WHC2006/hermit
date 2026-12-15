@@ -19,6 +19,8 @@ const starters = [
   },
 ];
 
+type PendingPerm = { id: number; tool?: string; detail?: string };
+
 export function App() {
   const llm = useMemo(() => createHermitLLM(), []);
   const storage = useMemo(() => createHermitStorage(), []);
@@ -26,6 +28,8 @@ export function App() {
   const [needKey, setNeedKey] = useState(false);
   const [busyToggle, setBusyToggle] = useState(false);
   const [err, setErr] = useState("");
+  const [perm, setPerm] = useState<PendingPerm | null>(null);
+  const [activity, setActivity] = useState("");
 
   const refresh = useCallback(async () => {
     try {
@@ -45,8 +49,22 @@ export function App() {
 
   useEffect(() => {
     const onNeedKey = () => setNeedKey(true);
+    const onPerm = (e: Event) => {
+      const d = (e as CustomEvent<PendingPerm>).detail;
+      if (d && typeof d.id === "number") setPerm(d);
+    };
+    const onAct = (e: Event) => {
+      const d = (e as CustomEvent<string>).detail;
+      if (typeof d === "string") setActivity(d);
+    };
     window.addEventListener("hermit-need-key", onNeedKey);
-    return () => window.removeEventListener("hermit-need-key", onNeedKey);
+    window.addEventListener("hermit-permission", onPerm as EventListener);
+    window.addEventListener("hermit-activity", onAct as EventListener);
+    return () => {
+      window.removeEventListener("hermit-need-key", onNeedKey);
+      window.removeEventListener("hermit-permission", onPerm as EventListener);
+      window.removeEventListener("hermit-activity", onAct as EventListener);
+    };
   }, []);
 
   const planMode = !!state?.plan_mode;
@@ -64,11 +82,21 @@ export function App() {
     }
   };
 
+  const answerPerm = async (answer: string) => {
+    if (!perm) return;
+    try {
+      await hermitApi.permission(perm.id, answer);
+      setPerm(null);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   return (
     <div className="hermit-shell">
       <header className="hermit-chrome">
-        <strong>Hermit · UI Next</strong>
-        <span className="muted">OpenUI AgentInterface + cst-webui/1</span>
+        <strong>Hermit</strong>
+        <span className="muted">UI Next · 编码代理</span>
         <div className="plan-build" role="group" aria-label="Plan or Build">
           <button
             type="button"
@@ -92,24 +120,34 @@ export function App() {
             .filter(Boolean)
             .join(" · ")}
         </span>
+        {activity ? <span className="activity">{activity}</span> : null}
         <span className="spacer" />
         <a href="/">经典壳</a>
-        <a href="/oui">OUI iframe</a>
-        <a
-          href="https://github.com/thesysdev/open-intelligent-ui"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          OpenUI 上游
-        </a>
       </header>
 
       {(needKey || err) && (
         <div className="need-key" role="status">
           {needKey
-            ? "引擎回报 need_key：请先在经典壳 / 里配置提供商与 API key，再回到本页发消息。"
-            : err}{" "}
-          {needKey && <a href="/">打开 /</a>}
+            ? "引擎回报 need_key：请先配置提供商与 API key（例如 deepseek），再发消息。"
+            : err}
+        </div>
+      )}
+
+      {perm && (
+        <div className="perm-bar" role="alertdialog" aria-label="工具审批">
+          <span>
+            审批 <code>{perm.tool || "tool"}</code>
+            {perm.detail ? ` — ${perm.detail.slice(0, 160)}` : ""}
+          </span>
+          <button type="button" onClick={() => void answerPerm("allow once")}>
+            允许一次
+          </button>
+          <button type="button" onClick={() => void answerPerm("allow")}>
+            允许
+          </button>
+          <button type="button" onClick={() => void answerPerm("deny")}>
+            拒绝
+          </button>
         </div>
       )}
 
@@ -125,12 +163,28 @@ export function App() {
         >
           <AgentInterface.ThreadHeader showChatTitle />
           <AgentInterface.Welcome
-            title="Hermit + OpenUI"
-            description="这是基于 open-intelligent-ui 壳改造的预览：消息走 Hermit 真实 /api/turn 与 SSE，不是官方 demo 的 iframe。"
+            title="Hermit"
+            description="单进程编码代理。本页是 Hermit 新壳预览：对话走本机 cst-webui/1（/api/turn · SSE），不是第三方聊天产品。"
             starterVariant="card"
           />
         </AgentInterface>
       </div>
+
+      <footer className="hermit-attr" role="contentinfo">
+        <span>
+          Hermit UI Next 基于{" "}
+          <a
+            href="https://github.com/thesysdev/open-intelligent-ui"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            open-intelligent-ui
+          </a>{" "}
+          / OpenUI（MIT · Thesys Inc.）改造；完整 NOTICE 见仓库{" "}
+          <code>ui-next/NOTICE</code>、<code>ui-next/LICENSE-MIT-openui.txt</code>
+          。产品名为 Hermit，与 OpenAI / ChatGPT 无关。
+        </span>
+      </footer>
     </div>
   );
 }

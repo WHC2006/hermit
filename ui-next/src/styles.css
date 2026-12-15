@@ -89,3 +89,52 @@ body {
 .need-key code {
   font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+
+.activity {
+  font-size: 12px;
+  opacity: 0.75;
+  max-width: 28rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perm-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid #c9b28a;
+  background: #fff8e8;
+  color: #4a3a1a;
+  font: 13px/1.4 ui-sans-serif, system-ui, sans-serif;
+}
+
+.perm-bar code {
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.perm-bar button {
+  border: 1px solid #b8974a;
+  background: #fff;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.hermit-attr {
+  padding: 8px 14px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--openui-color-fg, #111) 10%, transparent);
+  font: 11.5px/1.45 ui-sans-serif, system-ui, sans-serif;
+  opacity: 0.72;
+}
+
+.hermit-attr a {
+  color: inherit;
+}
+
+.hermit-attr code {
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}

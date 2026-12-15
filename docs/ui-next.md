@@ -1,10 +1,10 @@
 # Hermit UI Next（OpenUI 壳预览）
 
-独立路由 `/ui-next`：用 [open-intelligent-ui](https://github.com/thesysdev/open-intelligent-ui)
+独立路由 `/ui-next`：产品名为 **Hermit**。用 [open-intelligent-ui](https://github.com/thesysdev/open-intelligent-ui)
 的 **OpenUI `AgentInterface` 壳**接 Hermit 真实 `cst-webui/1` API。  
 **不**覆盖经典对话壳 `/`；也**不是** `#20` 那种官方页 iframe。
 
-MIT 归因见 `ui-next/NOTICE` 与 `ui-next/LICENSE-MIT-openui.txt`。
+MIT 归因（页面页脚 + 仓库文件）：`ui-next/NOTICE`、`ui-next/LICENSE-MIT-openui.txt`。
 
 ## 试用
 
@@ -21,6 +21,17 @@ make hermit
 ```
 
 也可 `HERMIT_WEB_ROOT=./web` / `CST_WEB_ROOT=./web`，或把 `web/ui-next.*` 放在二进制旁的 `web/` 下。
+
+DeepSeek 实机试用（本机已有 key 时）：
+
+```bash
+export DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY:-$DEEPSEEK_KEY}"
+CST_IDLE_RETRIES=0 ./hermit --web --web-port 8787 --workspace "$PWD" --new \
+  --provider deepseek --model deepseek-flash --api-key "$DEEPSEEK_API_KEY" --yolo
+# 打开 http://127.0.0.1:8787/ui-next
+```
+
+`CST_IDLE_RETRIES=0` 避免空闲再问一轮把回复拼两次。
 
 开发改前端（可选，需 Node）：
 

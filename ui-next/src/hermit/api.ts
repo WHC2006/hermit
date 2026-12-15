@@ -1,4 +1,4 @@
-/** Minimal cst-webui/1 client for the OpenUI-based shell. */
+/** Minimal cst-webui/1 client for the Hermit OpenUI-based shell. */
 
 export type HermitState = {
   protocol?: string;
@@ -25,6 +25,7 @@ export type HermitSessionSnap = {
   seq?: number;
   busy?: boolean;
   messages?: HermitMessage[];
+  pending?: { type?: string; id?: number; tool?: string; detail?: string };
 };
 
 export type HermitSessionList = {
@@ -96,6 +97,10 @@ export const hermitApi = {
   turn: (text: string) => req("POST", "/api/turn", { text }),
   cancel: () => req("POST", "/api/cancel", {}),
   config: (patch: Record<string, unknown>) => req("POST", "/api/config", patch),
+  permission: (id: number, answer: string) =>
+    req("POST", "/api/permission", { id, answer }),
+  askUser: (id: number, text: string) =>
+    req("POST", "/api/ask_user", { id, text }),
 };
 
 export function eventsUrl(since?: number): string {
