@@ -23,6 +23,7 @@
 #include "cst_plugins.h"
 #include "cst_provider_switch.h"
 #include "cst_sandbox.h"
+#include "cst_side_ask.h"
 #include "cst_skills.h"
 #include "cst_subagent.h"
 #include "cst_runtime.h"
@@ -40,6 +41,7 @@
 
 #include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,8 +133,14 @@ typedef struct cst_webui_ctx {
    * [0] think_delta, [1] assistant_delta */
   cst_utf8_hold_t carry[2];
 
+  /* Side ask (旁问): shared kernel handle; independent of w->busy. */
+  cst_side_ask_t *side_ask;
+
   volatile int stopping;
 } wui_t;
+
+static void wui_side_ask_discard(wui_t *w, const char *reason);
+static void wui_emit_state(wui_t *w);
 
 /* --- events --------------------------------------------------------------- */
 
@@ -335,7 +343,9 @@ static cJSON *wui_state_new(wui_t *w) {
         "assistant_delta", "think_delta", "assistant_html", "status", "tool",
         "tool_result",     "todo",        "permission",     "ask_user",
         "state",           "turn_begin",  "turn_end",       "error",
-        "session",         "resync",      "pty_out",        "pty_exit"};
+        "session",         "resync",      "pty_out",        "pty_exit",
+        "side_ask_turn_begin", "side_ask_delta", "side_ask_think_delta",
+        "side_ask_tool", "side_ask_turn_end", "side_ask_discarded"};
     cJSON *cap = cJSON_AddArrayToObject(o, "capabilities");
     for (size_t i = 0; cap && i < sizeof(caps) / sizeof(caps[0]); i++)
       cJSON_AddItemToArray(cap, cJSON_CreateString(caps[i]));
@@ -352,6 +362,22 @@ static cJSON *wui_state_new(wui_t *w) {
   cJSON_AddBoolToObject(o, "plan_mode", cfg->plan_mode);
   cJSON_AddBoolToObject(o, "show_thinking", w->show_thinking);
   cJSON_AddBoolToObject(o, "status_busy", w->busy);
+  {
+    cJSON *sa = cJSON_AddObjectToObject(o, "side_ask");
+    /* Snapshot without w->mu: wui_emit already takes mu, and state may be
+     * built from emit_state — locking here would deadlock. */
+    cst_side_ask_t *ask = w->side_ask;
+    if (sa && ask && cst_side_ask_id(ask)[0]) {
+      cJSON_AddStringToObject(sa, "id", cst_side_ask_id(ask));
+      cJSON_AddBoolToObject(sa, "busy", cst_side_ask_busy(ask) != 0);
+      const char *ans = cst_side_ask_answer(ask);
+      cJSON_AddBoolToObject(sa, "has_answer", ans && ans[0]);
+    } else if (sa) {
+      cJSON_AddNullToObject(sa, "id");
+      cJSON_AddBoolToObject(sa, "busy", 0);
+      cJSON_AddBoolToObject(sa, "has_answer", 0);
+    }
+  }
   cJSON_AddStringToObject(o, "todo", cst_agent_todo(w->agent)
                                        ? cst_agent_todo(w->agent)
                                        : "");
@@ -1331,6 +1357,8 @@ static void *wui_turn_main(void *arg) {
  * released either way. */
 static int wui_start_turn(wui_t *w, const char *text, int claimed, char *err,
                           size_t err_sz) {
+  /* Any main-path turn drops the side-ask fork (design: lifecycle). */
+  wui_side_ask_discard(w, "main_turn");
   pthread_mutex_lock(&w->mu);
   if (claimed)
     w->op_busy = 0;
@@ -1381,6 +1409,314 @@ static int wui_start_turn(wui_t *w, const char *text, int claimed, char *err,
   pthread_detach(th);
   wui_emit_state(w);
   return 0;
+}
+
+/* --- side ask (旁问) — HTTP/SSE over shared cst_side_ask --------------- */
+
+static void wui_side_emit(wui_t *w, const char *type, cJSON *data) {
+  if (!data)
+    data = cJSON_CreateObject();
+  if (!data)
+    return;
+  cJSON_AddStringToObject(data, "channel", "side_ask");
+  wui_emit(w, type, data);
+}
+
+static void wui_side_ask_discard(wui_t *w, const char *reason) {
+  char id[64] = "";
+  pthread_mutex_lock(&w->mu);
+  cst_side_ask_t *ask = w->side_ask;
+  w->side_ask = NULL;
+  if (ask)
+    snprintf(id, sizeof(id), "%s", cst_side_ask_id(ask));
+  pthread_mutex_unlock(&w->mu);
+  if (!ask)
+    return;
+  cst_side_ask_discard(&ask);
+  cJSON *o = cJSON_CreateObject();
+  if (o) {
+    cJSON_AddStringToObject(o, "id", id);
+    cJSON_AddStringToObject(o, "reason", reason ? reason : "discard");
+    wui_side_emit(w, "side_ask_discarded", o);
+  }
+  wui_emit_state(w);
+}
+
+static void on_side_assistant_delta(const char *text, size_t len, void *ud) {
+  wui_t *w = ud;
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return;
+  char *s = malloc(len + 1);
+  if (!s) {
+    cJSON_Delete(o);
+    return;
+  }
+  memcpy(s, text, len);
+  s[len] = 0;
+  cJSON_AddStringToObject(o, "text", s);
+  free(s);
+  wui_side_emit(w, "side_ask_delta", o);
+}
+
+static void on_side_think_delta(const char *text, size_t len, void *ud) {
+  wui_t *w = ud;
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return;
+  char *s = malloc(len + 1);
+  if (!s) {
+    cJSON_Delete(o);
+    return;
+  }
+  memcpy(s, text, len);
+  s[len] = 0;
+  cJSON_AddStringToObject(o, "text", s);
+  free(s);
+  wui_side_emit(w, "side_ask_think_delta", o);
+}
+
+static void on_side_tool_event(const char *phase, const ctl_tool_call_t *call,
+                               const char *detail, void *ud) {
+  wui_t *w = ud;
+  cJSON *o = call ? call_json(call) : cJSON_CreateObject();
+  if (!o)
+    return;
+  cJSON_AddStringToObject(o, "phase", phase ? phase : "");
+  if (detail)
+    cJSON_AddStringToObject(o, "detail", detail);
+  wui_side_emit(w, "side_ask_tool", o);
+}
+
+static void on_side_status(const char *message, void *ud) {
+  wui_t *w = ud;
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return;
+  cJSON_AddStringToObject(o, "message", message ? message : "");
+  wui_side_emit(w, "status", o);
+}
+
+static void on_side_turn_begin(const char *text, void *ud) {
+  wui_t *w = ud;
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return;
+  cJSON_AddStringToObject(o, "text", text ? text : "");
+  pthread_mutex_lock(&w->mu);
+  if (w->side_ask)
+    cJSON_AddStringToObject(o, "id", cst_side_ask_id(w->side_ask));
+  pthread_mutex_unlock(&w->mu);
+  wui_side_emit(w, "side_ask_turn_begin", o);
+}
+
+static void on_side_turn_end(int rc, const char *err, void *ud) {
+  wui_t *w = ud;
+  pthread_mutex_lock(&w->mu);
+  cst_side_ask_t *ask = w->side_ask;
+  pthread_mutex_unlock(&w->mu);
+  if (ask) {
+    cst_side_ask_capture_answer(ask);
+    cst_side_ask_end_turn(ask);
+  }
+  cJSON *o = cJSON_CreateObject();
+  if (o) {
+    cJSON_AddNumberToObject(o, "rc", rc);
+    cJSON_AddStringToObject(o, "error", err ? err : "");
+    if (ask) {
+      cJSON_AddStringToObject(o, "id", cst_side_ask_id(ask));
+      const char *ans = cst_side_ask_answer(ask);
+      if (ans && ans[0])
+        cJSON_AddStringToObject(o, "answer", ans);
+    }
+    wui_side_emit(w, "side_ask_turn_end", o);
+  }
+  wui_emit_state(w);
+}
+
+static void on_side_error(const char *kind, const char *message, void *ud) {
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return;
+  cJSON_AddStringToObject(o, "kind", kind ? kind : "");
+  cJSON_AddStringToObject(o, "message", message ? message : "");
+  wui_side_emit((wui_t *)ud, "error", o);
+}
+
+typedef struct {
+  wui_t *w;
+  char *prompt;
+} wui_side_turn_t;
+
+static void *wui_side_turn_main(void *arg) {
+  wui_side_turn_t *t = arg;
+  wui_t *w = t->w;
+  cst_agent_hooks_t hooks;
+  memset(&hooks, 0, sizeof(hooks));
+  hooks.on_status = on_side_status;
+  hooks.on_assistant_delta = on_side_assistant_delta;
+  hooks.on_think_delta = on_side_think_delta;
+  hooks.on_tool_event = on_side_tool_event;
+  hooks.on_turn_begin = on_side_turn_begin;
+  hooks.on_turn_end = on_side_turn_end;
+  hooks.on_error = on_side_error;
+  hooks.userdata = w;
+  char err[512];
+  err[0] = 0;
+  pthread_mutex_lock(&w->mu);
+  cst_side_ask_t *ask = w->side_ask;
+  cst_agent_t *child = ask ? cst_side_ask_agent(ask) : NULL;
+  pthread_mutex_unlock(&w->mu);
+  if (child)
+    (void)cst_agent_run_turn_ex(child, t->prompt, &hooks, err, sizeof(err));
+  else
+    on_side_turn_end(-1, "side ask branch gone", w);
+  free(t->prompt);
+  free(t);
+  if (ask)
+    cst_side_ask_set_live(ask, 0);
+  return NULL;
+}
+
+static int wui_side_start_turn(wui_t *w, const char *text, char *err,
+                               size_t err_sz) {
+  pthread_mutex_lock(&w->mu);
+  cst_side_ask_t *ask = w->side_ask;
+  pthread_mutex_unlock(&w->mu);
+  if (!ask) {
+    snprintf(err, err_sz, "no side ask branch; POST /api/side_ask/start first");
+    return -1;
+  }
+  if (cst_side_ask_begin_turn(ask, err, err_sz) != 0)
+    return -1;
+  wui_side_turn_t *t = calloc(1, sizeof(*t));
+  if (!t) {
+    cst_side_ask_end_turn(ask);
+    cst_side_ask_set_live(ask, 0);
+    snprintf(err, err_sz, "out of memory");
+    return -1;
+  }
+  t->w = w;
+  t->prompt = strdup(text ? text : "");
+  if (!t->prompt) {
+    free(t);
+    cst_side_ask_end_turn(ask);
+    cst_side_ask_set_live(ask, 0);
+    snprintf(err, err_sz, "out of memory");
+    return -1;
+  }
+  pthread_t th;
+  if (pthread_create(&th, NULL, wui_side_turn_main, t) != 0) {
+    free(t->prompt);
+    free(t);
+    cst_side_ask_end_turn(ask);
+    cst_side_ask_set_live(ask, 0);
+    snprintf(err, err_sz, "cannot start the side ask thread");
+    return -1;
+  }
+  pthread_detach(th);
+  wui_emit_state(w);
+  return 0;
+}
+
+static int h_side_ask_start(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  wui_side_ask_discard(w, "restart");
+  char err[256] = "";
+  cst_side_ask_t *ask = cst_side_ask_start(w->agent, err, sizeof(err));
+  if (!ask) {
+    if (strstr(err, "API key") || strstr(err, "模型")) {
+      cJSON *o = cJSON_CreateObject();
+      if (!o)
+        return cst_http_send_err(c, 500, "out of memory");
+      cJSON_AddStringToObject(o, "error", err);
+      cJSON_AddBoolToObject(o, strstr(err, "API") ? "need_key" : "need_model",
+                            1);
+      return wui_send_obj(c, 400, o);
+    }
+    return cst_http_send_err(c, 500, err[0] ? err : "side ask start failed");
+  }
+  pthread_mutex_lock(&w->mu);
+  w->side_ask = ask;
+  pthread_mutex_unlock(&w->mu);
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON_AddStringToObject(o, "id", cst_side_ask_id(ask));
+  cJSON_AddBoolToObject(o, "read_only", 1);
+  cJSON_AddNumberToObject(
+      o, "seeded_messages",
+      cst_session_count(cst_agent_session(cst_side_ask_agent(ask))));
+  wui_emit_state(w);
+  return wui_send_obj(c, 200, o);
+}
+
+static int h_side_ask_turn(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  const cst_http_req_t *req = cst_http_request(c);
+  cJSON *body = req->body_len ? cJSON_Parse(req->body) : NULL;
+  const cJSON *text = body ? cJSON_GetObjectItem(body, "text") : NULL;
+  if (!body || !cJSON_IsString(text) || !text->valuestring[0]) {
+    cJSON_Delete(body);
+    return cst_http_send_err(c, 400, "expected {\"text\": \"...\"}");
+  }
+  char err[256] = "";
+  int rc = wui_side_start_turn(w, text->valuestring, err, sizeof(err));
+  cJSON_Delete(body);
+  if (rc != 0)
+    return cst_http_send_err(c, 409, err);
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return cst_http_send_err(c, 500, "out of memory");
+  pthread_mutex_lock(&w->mu);
+  if (w->side_ask)
+    cJSON_AddStringToObject(o, "id", cst_side_ask_id(w->side_ask));
+  pthread_mutex_unlock(&w->mu);
+  cJSON_AddBoolToObject(o, "ok", 1);
+  return wui_send_obj(c, 202, o);
+}
+
+static int h_side_ask_inject(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  const cst_http_req_t *req = cst_http_request(c);
+  cJSON *body = req->body_len ? cJSON_Parse(req->body) : NULL;
+  const cJSON *text = body ? cJSON_GetObjectItem(body, "text") : NULL;
+  char *payload = NULL;
+  char sid[64] = "";
+  pthread_mutex_lock(&w->mu);
+  cst_side_ask_t *ask = w->side_ask;
+  if (ask)
+    snprintf(sid, sizeof(sid), "%s", cst_side_ask_id(ask));
+  if (cJSON_IsString(text) && text->valuestring[0])
+    payload = strdup(text->valuestring);
+  else if (ask) {
+    const char *ans = cst_side_ask_answer(ask);
+    if (ans && ans[0])
+      payload = strdup(ans);
+  }
+  pthread_mutex_unlock(&w->mu);
+  cJSON_Delete(body);
+  if (!payload || !payload[0]) {
+    free(payload);
+    return cst_http_send_err(c, 400, "nothing to inject; run a side ask turn "
+                                     "or pass {\"text\":\"...\"}");
+  }
+  if (w->busy || w->op_busy) {
+    free(payload);
+    return cst_http_send_err(c, 409, "main turn is busy; inject after it ends");
+  }
+  char err[256] = "";
+  int rc = cst_side_ask_inject(w->agent, sid, payload, err, sizeof(err));
+  free(payload);
+  if (rc != 0)
+    return cst_http_send_err(c, 500, err[0] ? err : "inject failed");
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON_AddBoolToObject(o, "ok", 1);
+  cJSON_AddStringToObject(o, "id", sid);
+  wui_emit_state(w);
+  return wui_send_obj(c, 200, o);
 }
 
 static int h_turn(cst_http_conn_t *c, void *ud) {
@@ -1594,6 +1930,7 @@ static int h_sessions(cst_http_conn_t *c, void *ud) {
 
 static int h_session_new_x(cst_http_conn_t *c, void *ud) {
   wui_t *w = ud;
+  wui_side_ask_discard(w, "session_new");
   char id[128] = "";
   if (cst_agent_new_session(w->agent, id, sizeof(id)) != 0)
     return cst_http_send_err(c, 500, "cannot start a session");
@@ -1651,8 +1988,14 @@ static int h_session_switch_x(cst_http_conn_t *c, void *ud) {
   cJSON *j = req->body_len ? cJSON_Parse(req->body) : NULL;
   const cJSON *id = j ? cJSON_GetObjectItem(j, "id") : NULL;
   int rc = -2;
-  if (cJSON_IsString(id))
+  if (cJSON_IsString(id)) {
+    char cur[128] = "";
+    cst_agent_session_id(w->agent, cur, sizeof(cur));
+    /* Same-session "switch" is used by UI reload paths — keep 旁问 branch. */
+    if (cur[0] && strcmp(cur, id->valuestring) != 0)
+      wui_side_ask_discard(w, "session_switch");
     rc = cst_agent_switch_session(w->agent, id->valuestring);
+  }
   cJSON_Delete(j);
   if (rc != 0)
     return cst_http_send_err(c, 404, "no such session");
@@ -3371,6 +3714,9 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
       {"POST", "/api/extensions/trust", h_ext_trust, 0},
       {"POST", "/api/workspace", h_workspace, 0},
       {"POST", "/api/turn", h_turn, 0},
+      {"POST", "/api/side_ask/start", h_side_ask_start, 0},
+      {"POST", "/api/side_ask/turn", h_side_ask_turn, 0},
+      {"POST", "/api/side_ask/inject", h_side_ask_inject, 0},
       {"POST", "/api/cancel", h_cancel, 0},
       {"POST", "/api/permission", h_permission, 0},
       {"POST", "/api/ask_user", h_ask_user, 0},
@@ -3469,6 +3815,7 @@ static void wui_free(wui_t *w) {
     return;
   cst_pty_close_all();
   cst_pty_set_hooks(NULL);
+  wui_side_ask_discard(w, "shutdown");
   for (int i = 0; i < WUI_RING; i++)
     free(w->ring[i].frame);
   cst_buf_free(&w->live_html);

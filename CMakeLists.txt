@@ -120,6 +120,7 @@ set(CST_CORE_SOURCES
   src/plugins.c
   src/mcp.c
   src/subagent.c
+  src/side_ask.c
   src/runtime.c
   src/worktree.c
   src/realm.c

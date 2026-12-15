@@ -54,7 +54,9 @@ const threadStore: ThreadStorage = {
 
   async getMessages(threadId: string) {
     try {
-      await hermitApi.switchSession(threadId);
+      const st = await hermitApi.state();
+      /* Avoid no-op switchSession: server discards 旁问 when the session changes. */
+      if (st.session !== threadId) await hermitApi.switchSession(threadId);
     } catch {
       /* may already be current */
     }

@@ -11,6 +11,12 @@ export type HermitUsage = {
   currency?: string;
 };
 
+export type HermitSideAsk = {
+  id?: string | null;
+  busy?: boolean;
+  has_answer?: boolean;
+};
+
 export type HermitState = {
   protocol?: string;
   session?: string;
@@ -29,6 +35,7 @@ export type HermitState = {
   turn_usage?: HermitUsage;
   model_info?: { label?: string; context?: number };
   version?: string;
+  side_ask?: HermitSideAsk;
 };
 
 export type HermitMessage = {
@@ -119,6 +126,21 @@ export const hermitApi = {
     req("POST", "/api/permission", { id, answer }),
   askUser: (id: number, text: string) =>
     req("POST", "/api/ask_user", { id, text }),
+  /** Read-only context fork (旁问). */
+  sideAskStart: () =>
+    req<{ id?: string; read_only?: boolean; seeded_messages?: number }>(
+      "POST",
+      "/api/side_ask/start",
+      {},
+    ),
+  sideAskTurn: (text: string) =>
+    req<{ ok?: boolean; id?: string }>("POST", "/api/side_ask/turn", { text }),
+  sideAskInject: (text?: string) =>
+    req<{ ok?: boolean; id?: string }>(
+      "POST",
+      "/api/side_ask/inject",
+      text ? { text } : {},
+    ),
 };
 
 export function eventsUrl(since?: number): string {

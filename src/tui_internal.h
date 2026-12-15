@@ -12,6 +12,7 @@
 #include "cJSON.h"
 #include "cst_agent.h"
 #include "cst_keymap.h"
+#include "cst_side_ask.h"
 #include "cst_util.h"
 #include "os_compat.h"
 
@@ -221,15 +222,29 @@ typedef struct {
   WINDOW *status;
   WINDOW *input;
   WINDOW *side;
+  WINDOW *ask_log;   /* 旁问 transcript (right half when show_side_ask) */
+  WINDOW *ask_input; /* 旁问 composer */
   int rows, cols;
   int input_rows; /* 1..INPUT_MAX_ROWS */
   int todo_rows;
   int home;       /* empty transcript: centered start screen */
   int show_side;  /* /sidebar */
+  int show_side_ask; /* /side-ask — mid-screen split */
+  int side_focus;    /* 0 = main composer, 1 = 旁问 composer */
   int motion_on;  /* /motion — Seat Deck ASCII micro-motion */
   int side_w;
+  int ask_w; /* right pane width when show_side_ask */
   int in_x, in_y, in_w, in_h; /* input box, screen coords */
+  int ask_in_x, ask_in_y, ask_in_w, ask_in_h;
+  int ask_log_x, ask_log_y, ask_log_h;
   int log_x, log_y;           /* logw origin, screen coords */
+  cst_side_ask_t *side_ask;
+  char ask_inbuf[INPUT_CAP];
+  size_t ask_in_len;
+  size_t ask_cur;
+  cst_buf_t ask_hist; /* sealed 旁问 transcript (plain text) */
+  cst_buf_t ask_live; /* streaming assistant text */
+  volatile int ask_dirty;
   int *row_blk;               /* logw row → hist block (-1 none) */
   int row_blk_cap;
   /* D5: skip full-window werase when only a few transcript rows changed. */
@@ -490,6 +505,9 @@ void input_set(tui_t *t, const char *s);
 void layout_maybe_grow_input(tui_t *t);
 const char * money_sym(const char *cur);
 void push_system_line(tui_t *t, const char *fmt, ...);
+void tui_side_ask_toggle(tui_t *t);
+void tui_side_ask_inject(tui_t *t);
+int tui_side_ask_submit(tui_t *t); /* send ask_inbuf; 0 ok */
 void redraw_all(tui_t *t);
 void reload_hist_from_session(tui_t *t);
 int run_keys_panel(tui_t *t, int busy, int *quit);
