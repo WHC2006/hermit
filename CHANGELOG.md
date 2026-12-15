@@ -54,6 +54,11 @@ native Anthropic/Gemini, and skill packs.
 - `docs/plugins.md`, `docs/android.md`, `docs/webui.md`, `docs/env_openai.md`
   updated for the above.
 
+### Build
+
+- Quiet mingw `-Werror=cast-function-type` on ConPTY `GetProcAddress` loads and
+  musl `-Werror=format-truncation` in skill-pack path joins (release artifacts).
+
 ## 1.4.2 — 2026-12-14
 
 Closed most of the 2026-11 review findings (atomic writes, context compact,
