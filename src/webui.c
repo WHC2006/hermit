@@ -1159,8 +1159,78 @@ static int wui_serve_asset(cst_http_conn_t *c, wui_t *w, const char *path) {
   return -1;
 }
 
+/* True when ui-next.js can be served from disk for this process. */
+static int wui_ui_next_js_ready(wui_t *w) {
+  /* Probe via the same roots as wui_ui_next_disk without sending. */
+  char path[OS_PATH_MAX];
+  const char *env = hermit_getenv("WEB_ROOT");
+  char exe_web[OS_PATH_MAX];
+  char share_web[OS_PATH_MAX];
+  exe_web[0] = share_web[0] = 0;
+  {
+    char dir[OS_PATH_MAX];
+    if (os_exe_dir(dir, sizeof(dir)) == 0) {
+      if (snprintf(exe_web, sizeof(exe_web), "%s/web", dir) >=
+          (int)sizeof(exe_web))
+        exe_web[0] = 0;
+      size_t n = strlen(dir);
+      if (n >= 4 && strcmp(dir + n - 4, "/bin") == 0 && n - 4 < sizeof(dir)) {
+        char prefix[OS_PATH_MAX];
+        memcpy(prefix, dir, n - 4);
+        prefix[n - 4] = 0;
+        if (snprintf(share_web, sizeof(share_web), "%s/share/hermit/web",
+                     prefix) >= (int)sizeof(share_web))
+          share_web[0] = 0;
+      }
+    }
+  }
+  const char *roots[6];
+  int nr = 0;
+  if (w && w->root && w->root[0])
+    roots[nr++] = w->root;
+  if (env && env[0])
+    roots[nr++] = env;
+  roots[nr++] = "web";
+  if (exe_web[0])
+    roots[nr++] = exe_web;
+  if (share_web[0])
+    roots[nr++] = share_web;
+  for (int i = 0; i < nr; i++) {
+    if (snprintf(path, sizeof(path), "%s/ui-next.js", roots[i]) >=
+        (int)sizeof(path))
+      continue;
+    FILE *f = fopen(path, "rb");
+    if (f) {
+      fclose(f);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /* OpenUI×Hermit shell (default / and /ui-next). */
 static int h_ui_next(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  if (!wui_ui_next_js_ready(w)) {
+    static const char help[] =
+        "<!DOCTYPE html><meta charset=utf-8><title>Hermit UI Next</title>"
+        "<body style=\"font:16px/1.5 system-ui;max-width:40rem;margin:3rem "
+        "auto;padding:0 1rem\">"
+        "<h1>UI Next 资源缺失</h1>"
+        "<p><code>/ui-next.js</code> 未找到（常见于旧版 "
+        "<code>install_linux.sh</code> / <code>hermit-update</code> 只装了二进制）。</p>"
+        "<ol><li><code>hermit --version</code> 需 ≥ 1.4.6</li>"
+        "<li>再跑一次 <code>hermit-update</code>（会装 "
+        "<code>…/bin/web/ui-next.*</code>）</li>"
+        "<li>或手动：把发版包 <code>web/ui-next.*</code> 放到 "
+        "<code>$(dirname $(command -v hermit))/web/</code></li>"
+        "<li>临时：经典壳 <a href=\"/classic\">/classic</a></li></ol>"
+        "<p>Release：<a "
+        "href=\"https://github.com/WHC2006/hermit/releases/tag/v1.4.6\">"
+        "v1.4.6</a></p></body>";
+    return cst_http_send(c, 503, "text/html; charset=utf-8", help,
+                         sizeof(help) - 1);
+  }
   return wui_serve_asset(c, ud, "/ui-next.html");
 }
 
@@ -4032,6 +4102,15 @@ int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
   fprintf(stderr, "webui: %s\n", url);
   if (w->need_auth)
     fprintf(stderr, "webui: token %s  (the URL above carries it)\n", w->token);
+  if (!wui_ui_next_js_ready(w)) {
+    char dir[OS_PATH_MAX];
+    fprintf(stderr,
+            "webui: UI Next missing ui-next.js (page will be blank/help).\n"
+            "       Place web/ui-next.{html,js,css} next to the binary "
+            "(…/web/), or set WEB_ROOT. See /classic for the legacy shell.\n");
+    if (os_exe_dir(dir, sizeof(dir)) == 0)
+      fprintf(stderr, "webui: expected e.g. %s/web/ui-next.js\n", dir);
+  }
   fflush(stderr);
   if (opts->open_browser)
     open_browser(url);

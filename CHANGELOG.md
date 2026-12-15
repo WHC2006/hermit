@@ -3,6 +3,17 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.6 — 2026-12-15
+
+### Fix
+
+- `scripts/install_linux.sh` (the `hermit-update` fast path) now installs
+  `web/ui-next.{html,js,css}` next to the binary. 1.4.5 tarballs already
+  shipped those files, but the installer only copied `hermit`, so `--web`
+  stayed on a white screen (`/ui-next.js` 404).
+- Missing-asset startup warning and a short HTML help page when the bundle
+  cannot be found.
+
 ## 1.4.5 — 2026-12-15
 
 Default WebUI is UI Next; release packages ship the disk JS/CSS bundle.
