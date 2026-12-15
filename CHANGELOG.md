@@ -57,7 +57,8 @@ native Anthropic/Gemini, and skill packs.
 ### Build
 
 - Quiet mingw `-Werror=cast-function-type` on ConPTY `GetProcAddress` loads and
-  musl `-Werror=format-truncation` in skill-pack path joins (release artifacts).
+  musl `-Werror=format-truncation` in skill-pack path joins and Anthropic/Gemini
+  attachment error buffers (release artifacts).
 
 ## 1.4.2 — 2026-12-14
 
