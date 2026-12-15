@@ -793,12 +793,19 @@ body {
   opacity: 0.28 !important;
 }
 
-/* Kill leftover OpenUI chrome inside the chat column. */
+/* Kill leftover OpenUI chrome inside the chat column.
+   Double top bar was `.openui-agent-mobile-header` (sidebar + Hermit). */
 .chat-host [class*="new-chat"],
 .chat-host button[aria-label*="New"],
+.chat-host button[aria-label="Open sidebar"],
+.chat-host button[aria-label*="Open sidebar"],
+.chat-host button[aria-label*="Close sidebar"],
 .chat-host [class*="ThreadHeader"],
 .chat-host [class*="thread-header"],
-.chat-host [class*="shell-thread-header"] {
+.chat-host [class*="shell-thread-header"],
+.chat-host .openui-agent-mobile-header,
+.chat-host [class*="mobile-header"],
+.chat-host [class*="MobileHeader"] {
   display: none !important;
 }
 
@@ -1595,9 +1602,49 @@ body {
 /* Hermit chrome already owns title/mode — hide OpenUI duplicate headers. */
 .hermit-shell .openui-agent-thread-header,
 .hermit-shell .openui-shell-thread-header,
+.hermit-shell .openui-agent-mobile-header,
 .hermit-shell [class*="thread-header"],
-.hermit-shell [class*="ThreadHeader"] {
+.hermit-shell [class*="ThreadHeader"],
+.hermit-shell [class*="mobile-header"],
+.hermit-shell [class*="MobileHeader"] {
   display: none !important;
+}
+
+/*
+ * Flatten OpenUI thread "card" shell — it drew radius-16 + sunk fill inside
+ * a square chat-host (直角套圆角). Composer keeps its own floating card.
+ */
+.hermit-shell .openui-agent-thread-container,
+.hermit-shell .openui-agent-thread-wrapper,
+.hermit-shell .openui-agent-thread-chat-panel,
+.hermit-shell .openui-agent-thread-scroll-container,
+.hermit-shell .openui-agent-thread-scroll-area {
+  border-radius: 0 !important;
+  background: transparent !important;
+  outline: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+
+.hermit-shell .openui-agent-container {
+  border-radius: 0 !important;
+  background: var(--h-bg) !important;
+  box-shadow: none !important;
+}
+
+.hermit-shell .openui-agent-composer-slot,
+.hermit-shell .openui-agent-thread-composer {
+  background: transparent !important;
+  border-radius: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* Single rounded surface: the input card itself */
+.hermit-shell .openui-agent-thread-composer__input-wrapper,
+.hermit-shell [class*="welcome-composer"] [class*="input-wrapper"],
+.hermit-shell [class*="composer__input-wrapper"] {
+  border-radius: var(--h-radius) !important;
 }
 
 .hermit-shell .openui-agent-mascot,
