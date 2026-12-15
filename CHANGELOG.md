@@ -3,6 +3,24 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.4 — 2026-12-15
+
+Web `/ui-next` shell and shared kernel 旁问 (side-ask).
+
+### Web UI
+
+- New **`/ui-next`** chat shell on OpenUI AgentInterface: session rail,
+  Plan/Build chrome, centered empty welcome (Hermit + greeting + composer),
+  grayscale density; classic WebUI unchanged. ([#21](https://github.com/WHC2006/hermit/pull/21))
+- Docs: `docs/ui-next.md`.
+
+### Side-ask (旁问)
+
+- Shared kernel `cst_side_ask_*`: read-only fork of the main session, discard
+  on main turn, explicit inject into the main transcript.
+- Web: `POST/GET /api/side_ask/*` + SSE; multiturn thread in the right rail.
+- TUI: `/side-ask`, Tab focus, mid-screen split when wide enough.
+
 ## 1.4.3 — 2026-12-15
 
 Capability-roadmap slice: providers, remote MCP, Android FGS, real PTY,
