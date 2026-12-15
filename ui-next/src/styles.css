@@ -453,20 +453,13 @@ body {
   border: 1px solid var(--h-line);
 }
 
-.tone-folder .hermit-start__ico {
-  background: color-mix(in srgb, #eab308 22%, var(--h-bg-soft));
-}
-.tone-term .hermit-start__ico {
-  background: color-mix(in srgb, #3b82f6 22%, var(--h-bg-soft));
-}
-.tone-web .hermit-start__ico {
-  background: color-mix(in srgb, #60a5fa 18%, var(--h-bg-soft));
-}
-.tone-ask .hermit-start__ico {
-  background: var(--h-accent-soft);
-}
+.tone-folder .hermit-start__ico,
+.tone-term .hermit-start__ico,
+.tone-web .hermit-start__ico,
+.tone-ask .hermit-start__ico,
 .tone-more .hermit-start__ico {
-  background: var(--h-bg-soft);
+  background: var(--h-bg);
+  border-color: var(--h-line);
 }
 
 .hermit-start__text {
