@@ -41,6 +41,11 @@ static void test_builtin(void) {
   EXPECT(strcmp(cst_provider_proto_name(cst_provider_find("gemini")),
                 "openai-compat") == 0,
          "gemini preset stays openai-compat endpoint");
+  const cst_provider_t *anth = cst_provider_find("anthropic");
+  EXPECT(anth &&
+             cst_provider_proto_style(anth) == CST_PROTO_ANTHROPIC_MESSAGES &&
+             cst_provider_proto_supported(anth),
+         "builtin anthropic is anthropic-messages");
 
   cst_model_info_t mi;
   /* most specific rule per field: price from deepseek-v4-pro, context from
@@ -184,10 +189,9 @@ static void test_user_toml(void) {
   const cst_provider_t *cl = cst_provider_find("claude");
   EXPECT(cl && strcmp(cl->model, "claude-sonnet-4") == 0, "TOML adds provider");
   EXPECT(cst_provider_proto_style(cl) == CST_PROTO_ANTHROPIC_MESSAGES, "style");
-  EXPECT(!cst_provider_proto_supported(cl), "anthropic not implemented yet");
-  EXPECT(cst_provider_proto_check("claude", err, sizeof(err)) != 0 &&
-             strstr(err, "anthropic-messages"),
-         "proto check explains refusal");
+  EXPECT(cst_provider_proto_supported(cl), "anthropic-messages implemented");
+  EXPECT(cst_provider_proto_check("claude", err, sizeof(err)) == 0,
+         "proto check allows anthropic");
   EXPECT(cst_provider_proto_check("deepseek", err, sizeof(err)) == 0,
          "openai-compat ok");
 

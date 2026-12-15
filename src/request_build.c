@@ -12,6 +12,7 @@
 #include "cJSON.h"
 #include "cst_agent.h"
 #include "cst_mcp.h"
+#include "cst_models.h"
 #include "cst_tools.h"
 #include "cst_util.h"
 #include "mm_tool.h"
@@ -445,6 +446,12 @@ void agent_fill_request(cst_agent_t *a, cst_llm_request_t *req,
   req->api_base = a->cfg.api_base;
   req->api_key = a->cfg.api_key;
   req->model = a->cfg.model;
+  {
+    const cst_provider_t *prov =
+        a->cfg.provider[0] ? cst_provider_find(a->cfg.provider) : NULL;
+    req->proto_style =
+        prov ? (int)cst_provider_proto_style(prov) : CST_PROTO_OPENAI_COMPAT;
+  }
   req->request_gate = a->cfg.request_gate;
   req->request_gate_ud = a->cfg.request_gate_ud;
   req->reasoning_effort =

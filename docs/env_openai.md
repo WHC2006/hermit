@@ -89,12 +89,24 @@ key_env = "LOCAL_KEY"
 default_model = "qwen3-32b"
 models = ["qwen3-32b"]
 api_style = "openai-compat"   # openai-compat | anthropic-messages | gemini-native
-                              # 目前仅 openai-compat 可对话；其它值可解析/列出，请求时拒绝
+                              # openai-compat 与 anthropic-messages 可对话；
+                              # gemini-native 可解析/列出，请求时拒绝（下一切片）
 
 [[models]]
 match = "gpt-6"
 api = "responses"             # OpenAI 线协议（chat|responses），与上面的 api_style 不同
 ```
+
+内置 Anthropic Messages 预设（`api_style = anthropic-messages`）：
+
+```bash
+export ANTHROPIC_API_KEY=...
+hermit --provider anthropic --model claude-sonnet-4
+```
+
+请求发往 `POST {api_base}/v1/messages`（`x-api-key` + `anthropic-version`），
+历史里的 OpenAI 形 `tool_calls_json` 在出口转成 `tool_use` / `tool_result`，
+流式事件转回同一套 `on_delta` / `on_native_tool` 回调；agent_loop 不用改。
 
 路径：Linux/macOS/Termux 为 `$XDG_CONFIG_HOME/hermit/providers.toml`（默认
 `~/.config/hermit/providers.toml`），Windows 为 `%APPDATA%\hermit\providers.toml`。
@@ -102,7 +114,7 @@ api = "responses"             # OpenAI 线协议（chat|responses），与上面
 `providers.toml`。JSON 里同样可写 provider 级 `"api": "responses"`，或模型规则
 `{"match": "gpt-6", "api": "responses"}`。
 
-两条线的差异由运行时自动转换，提示词/工具定义不需要改：
+OpenAI chat 与 Responses 两条线的差异由运行时自动转换，提示词/工具定义不需要改：
 
 - 消息 → `input[]` 条目（`message` / `function_call` / `function_call_output`），
   系统提示放入 `instructions`；工具结果用 `call_id` 回应。

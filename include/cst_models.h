@@ -15,9 +15,9 @@
  * sets a field wins, so table order does not matter.
  *
  * Provider transport backend is providers.toml `api_style`
- * (openai-compat | anthropic-messages | gemini-native). Only openai-compat
- * is implemented; other values parse and list but refuse at request time.
- * That field is distinct from OpenAI wire dialect chat|responses (`api`).
+ * (openai-compat | anthropic-messages | gemini-native). openai-compat and
+ * anthropic-messages are implemented; gemini-native parses/lists but refuses
+ * at request time. Distinct from OpenAI wire dialect chat|responses (`api`).
  *
  * CST_CTX_TOKENS, CST_PRICE, CST_MODELS and CST_NO_CACHE_HINTS still
  * override everything. */
@@ -89,7 +89,8 @@ const char *cst_provider_source(const cst_provider_t *p);
 cst_proto_style_t cst_provider_proto_style(const cst_provider_t *p);
 /* Canonical name: "openai-compat", "anthropic-messages", ... */
 const char *cst_provider_proto_name(const cst_provider_t *p);
-/* 1 when this build can talk to the provider (openai-compat only today). */
+/* 1 when this build can talk to the provider (openai-compat or
+ * anthropic-messages today; gemini-native next). */
 int cst_provider_proto_supported(const cst_provider_t *p);
 /* Fill err when the named provider's api_style is not implemented. 0 / -1. */
 int cst_provider_proto_check(const char *provider, char *err, size_t err_sz);
