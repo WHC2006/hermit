@@ -754,6 +754,8 @@ export function App() {
               title="Hermit"
               description="需要我帮你做什么？"
               starterVariant="short"
+              glowAnimation={false}
+              starters={[]}
             />
           </AgentInterface>
           {/* Empty-only: 对话 / 任务 under the centered composer. */}
