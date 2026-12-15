@@ -122,6 +122,16 @@ export function commands() {
       run: (ctx) => ctx.openTask(),
     },
     {
+      name: "term",
+      help: "打开交互终端（真 PTY）",
+      run: (ctx) => ctx.openTerm(),
+    },
+    {
+      name: "terminal",
+      help: "打开交互终端（真 PTY）",
+      run: (ctx) => ctx.openTerm(),
+    },
+    {
       name: "skills",
       args: [],
       help: "列出技能",

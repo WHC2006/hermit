@@ -124,6 +124,8 @@ GET /api/events?since=<seq>      →  text/event-stream (chunked)
 | `turn_begin` | `text` | 一轮开始（用户提示原文）；对应 `on_turn_begin` |
 | `turn_end` | `rc`,`error` | 本轮结束（`rc=0` 正常，非 0 见 `error`）；对应 `on_turn_end` |
 | `error` | `kind`,`message` | 结构化错误（`turn` / `cancel` / …）；对应 `on_error`，常在 `turn_end` 之前 |
+| `pty_out` | `id`,`data` | 交互终端输出：`data` 是 **base64**（VT 字节，含 ANSI） |
+| `pty_exit` | `id`,`exit_code` | PTY 子进程已退出；客户端应停写该 `id` |
 
 `state` 字段：`protocol` `capabilities[]` `workspace` `session` `provider` `model` `effort` `approval`
 (`ask|auto|yolo`) `plan_mode` `protocol_tools` `status_busy` `todo`
@@ -171,6 +173,11 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 | GET | `/api/task` | 运行快照（与 `task_state` 工具同一份 JSON）：`{revision,sequence,goal,status,cancel_source,summary,read_only,delegation,paused,evidence_count,failed_tools,jobs:[{job_id,kind,status,resource,output,summary,duration_ms}],completions[],events[]}` |
 | POST | `/api/task` | 运行控制：`{read_only?,paused?,delegation?}` 立即生效并作废过期动作；带 `message` 时忙 = 插话（`cst_agent_steer`）、闲 = 开一轮；全无 → 400 |
 | POST | `/api/jobs/cancel` | `{"job_id":"…","force"?}` → 202；`force` 缺省为 0，受保护的外部作业只会被标成 `running_protected`；没有这个作业 → 404 |
+| GET | `/api/pty` | `{count}`：当前打开的交互 PTY 数（jobs 面板不是终端） |
+| POST | `/api/pty/open` | `{"cols"?, "rows"?, "cwd"?}` → `{id,shell,cols,rows}`。Hermit 管 PTY master（Linux/`posix_openpt`、Android `/dev/ptmx`、Windows **ConPTY**）；slave 上 **spawn** `lazybox sh`（或 `CST_PTY_SHELL` / 回退到 `os_resolve_shell`），**不**嵌入 `lb_shell_run_fds`。默认 `cwd` = 当前工作区 |
+| POST | `/api/pty/input` | `{"id":"…","data":"…"}` 或 `{"id":"…","b64":"…"}` → 写入 master |
+| POST | `/api/pty/resize` | `{"id":"…","cols":N,"rows":M}` |
+| POST | `/api/pty/close` | `{"id":"…"}` → 结束会话（HUP/杀子进程） |
 | POST | `/api/worktree` | `{"worktree":"…","integrate"?:true}`：隔离编辑 worker 的增量——不带 `integrate` 是预览（diff 文本），带上是三方合并进工作区（不动用户的 git index）；只读模式 / 有作业在跑 / 不属于本工作区 → 409 |
 | GET | `/api/workers/config` | `<workspace>/.agent/workers.json` 的内容（没有则给默认值）：`{orchestrate,max_steps,max_tasks,max_requests,profiles,roles}` |
 | POST | `/api/workers/config` | 整份 JSON 写回；校验失败 → 400 带原因（预算必须是 1..10000 的整数、profile 必须指向已注册的 provider 等），成功后立刻对下次委派生效 |

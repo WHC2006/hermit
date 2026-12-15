@@ -168,5 +168,14 @@ launcher:
 
 `POST_NOTIFICATIONS` is requested on API 33+ so the shade entry is visible;
 without the grant the FGS still starts (OEM may hide the notification). There
-is no second process, no Compose rewrite, and no PTY in this layer — PTY
-sessions will reuse the same FGS keep-alive when that work lands.
+is no second process and no Compose rewrite.
+
+## Interactive PTY (WebView)
+
+The shared `web/` UI opens a real terminal via `POST /api/pty/*` (see
+[webui.md](webui.md)). Hermit owns the PTY master (`/dev/ptmx` on Android);
+the slave runs a **spawned** shell (`lazybox sh` when present beside the
+binary / on `PATH`, else the usual `os_resolve_shell` fallback). Session rows
+in the rail are enterable on phone (drawer + 「进入」 affordance); `/term`
+and the top-bar terminal button open the VT overlay. Long-lived PTY sessions
+reuse the same FGS keep-alive as agent turns.

@@ -33,6 +33,7 @@
 #include "cst_version.h"
 #include "cst_web_md.h"
 #include "cst_webui.h"
+#include "cst_pty.h"
 #include "cJSON.h"
 #include "mm_tool.h"
 #include "os_compat.h"
@@ -334,11 +335,12 @@ static cJSON *wui_state_new(wui_t *w) {
         "assistant_delta", "think_delta", "assistant_html", "status", "tool",
         "tool_result",     "todo",        "permission",     "ask_user",
         "state",           "turn_begin",  "turn_end",       "error",
-        "session",         "resync"};
+        "session",         "resync",      "pty_out",        "pty_exit"};
     cJSON *cap = cJSON_AddArrayToObject(o, "capabilities");
     for (size_t i = 0; cap && i < sizeof(caps) / sizeof(caps[0]); i++)
       cJSON_AddItemToArray(cap, cJSON_CreateString(caps[i]));
   }
+  cJSON_AddNumberToObject(o, "pty_sessions", cst_pty_count());
   cJSON_AddStringToObject(o, "workspace", cfg->workspace_root);
   cJSON_AddStringToObject(o, "session", sid);
   cJSON_AddStringToObject(o, "provider", cfg->provider);
@@ -2948,6 +2950,169 @@ static int h_quit(cst_http_conn_t *c, void *ud) {
                            "{\"ok\":true}");
 }
 
+/* --- interactive PTY (WebView terminal) --------------------------------- */
+
+static void wui_pty_on_out(const char *id, const char *data, size_t n,
+                           void *ud) {
+  wui_t *w = ud;
+  if (!w || !id || !data || !n)
+    return;
+  char *b64 = cst_base64_encode(data, n);
+  if (!b64)
+    return;
+  cJSON *o = cJSON_CreateObject();
+  if (!o) {
+    free(b64);
+    return;
+  }
+  cJSON_AddStringToObject(o, "id", id);
+  cJSON_AddStringToObject(o, "data", b64);
+  free(b64);
+  wui_emit(w, "pty_out", o);
+}
+
+static void wui_pty_on_exit(const char *id, int exit_code, void *ud) {
+  wui_t *w = ud;
+  if (!w || !id)
+    return;
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return;
+  cJSON_AddStringToObject(o, "id", id);
+  cJSON_AddNumberToObject(o, "exit_code", exit_code);
+  wui_emit(w, "pty_exit", o);
+  wui_emit_state(w);
+}
+
+static void wui_pty_hooks_install(wui_t *w) {
+  cst_pty_hooks_t h;
+  memset(&h, 0, sizeof(h));
+  h.on_out = wui_pty_on_out;
+  h.on_exit = wui_pty_on_exit;
+  h.userdata = w;
+  cst_pty_set_hooks(&h);
+}
+
+/* POST /api/pty/open {"cols"?, "rows"?, "cwd"?} */
+static int h_pty_open(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  cJSON *j = wui_body(c);
+  const cJSON *cols = j ? cJSON_GetObjectItem(j, "cols") : NULL;
+  const cJSON *rows = j ? cJSON_GetObjectItem(j, "rows") : NULL;
+  const cJSON *cwd = j ? cJSON_GetObjectItem(j, "cwd") : NULL;
+  cst_pty_open_opts_t opts;
+  memset(&opts, 0, sizeof(opts));
+  if (cJSON_IsNumber(cols))
+    opts.cols = cols->valueint;
+  if (cJSON_IsNumber(rows))
+    opts.rows = rows->valueint;
+  if (cJSON_IsString(cwd) && cwd->valuestring[0])
+    opts.cwd = cwd->valuestring;
+  else {
+    const cst_agent_config_t *cfg = cst_agent_config(w->agent);
+    if (cfg && cfg->workspace_root[0])
+      opts.cwd = cfg->workspace_root;
+  }
+  char id[32] = "", shell[OS_PATH_MAX] = "", err[192] = "";
+  int rc = cst_pty_open(&opts, id, sizeof(id), shell, sizeof(shell), err,
+                        sizeof(err));
+  cJSON_Delete(j);
+  if (rc != 0)
+    return cst_http_send_err(c, 500, err[0] ? err : "cannot open PTY");
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON_AddStringToObject(o, "id", id);
+  cJSON_AddStringToObject(o, "shell", shell);
+  cJSON_AddNumberToObject(o, "cols", opts.cols > 0 ? opts.cols : 80);
+  cJSON_AddNumberToObject(o, "rows", opts.rows > 0 ? opts.rows : 24);
+  wui_emit_state(w);
+  return wui_send_obj(c, 200, o);
+}
+
+/* POST /api/pty/input {"id":"…","data":"…"|"b64":"…"} */
+static int h_pty_input(cst_http_conn_t *c, void *ud) {
+  (void)ud;
+  cJSON *j = wui_body(c);
+  const cJSON *id = j ? cJSON_GetObjectItem(j, "id") : NULL;
+  const cJSON *data = j ? cJSON_GetObjectItem(j, "data") : NULL;
+  const cJSON *b64 = j ? cJSON_GetObjectItem(j, "b64") : NULL;
+  if (!cJSON_IsString(id) || !id->valuestring[0]) {
+    cJSON_Delete(j);
+    return cst_http_send_err(c, 400, "need {\"id\": \"…\"}");
+  }
+  int rc = -1;
+  if (cJSON_IsString(b64) && b64->valuestring[0]) {
+    size_t n = 0;
+    char *raw = cst_base64_decode(b64->valuestring, strlen(b64->valuestring),
+                                  &n);
+    if (!raw) {
+      cJSON_Delete(j);
+      return cst_http_send_err(c, 400, "bad b64");
+    }
+    rc = cst_pty_write(id->valuestring, raw, n);
+    free(raw);
+  } else if (cJSON_IsString(data)) {
+    const char *s = data->valuestring ? data->valuestring : "";
+    rc = cst_pty_write(id->valuestring, s, strlen(s));
+  } else {
+    cJSON_Delete(j);
+    return cst_http_send_err(c, 400, "need data or b64");
+  }
+  cJSON_Delete(j);
+  if (rc != 0)
+    return cst_http_send_err(c, 404, "no such PTY");
+  return cst_http_send_str(c, 200, "application/json; charset=utf-8",
+                           "{\"ok\":true}");
+}
+
+/* POST /api/pty/resize {"id":"…","cols":N,"rows":M} */
+static int h_pty_resize(cst_http_conn_t *c, void *ud) {
+  (void)ud;
+  cJSON *j = wui_body(c);
+  const cJSON *id = j ? cJSON_GetObjectItem(j, "id") : NULL;
+  const cJSON *cols = j ? cJSON_GetObjectItem(j, "cols") : NULL;
+  const cJSON *rows = j ? cJSON_GetObjectItem(j, "rows") : NULL;
+  if (!cJSON_IsString(id) || !cJSON_IsNumber(cols) || !cJSON_IsNumber(rows)) {
+    cJSON_Delete(j);
+    return cst_http_send_err(c, 400, "need {\"id\",\"cols\",\"rows\"}");
+  }
+  int rc = cst_pty_resize(id->valuestring, cols->valueint, rows->valueint);
+  cJSON_Delete(j);
+  if (rc != 0)
+    return cst_http_send_err(c, 404, "no such PTY");
+  return cst_http_send_str(c, 200, "application/json; charset=utf-8",
+                           "{\"ok\":true}");
+}
+
+/* POST /api/pty/close {"id":"…"} */
+static int h_pty_close(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  cJSON *j = wui_body(c);
+  const cJSON *id = j ? cJSON_GetObjectItem(j, "id") : NULL;
+  if (!cJSON_IsString(id) || !id->valuestring[0]) {
+    cJSON_Delete(j);
+    return cst_http_send_err(c, 400, "need {\"id\": \"…\"}");
+  }
+  int rc = cst_pty_close(id->valuestring);
+  cJSON_Delete(j);
+  if (rc != 0)
+    return cst_http_send_err(c, 404, "no such PTY");
+  wui_emit_state(w);
+  return cst_http_send_str(c, 200, "application/json; charset=utf-8",
+                           "{\"ok\":true}");
+}
+
+/* GET /api/pty → {count, alive hint} */
+static int h_pty_list(cst_http_conn_t *c, void *ud) {
+  (void)ud;
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON_AddNumberToObject(o, "count", cst_pty_count());
+  return wui_send_obj(c, 200, o);
+}
+
 /* --- auth ---------------------------------------------------------------- */
 
 static int token_matches(const wui_t *w, const char *given) {
@@ -3173,6 +3338,11 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
       {"GET", "/api/update", h_update, 0},
       {"POST", "/api/attach", h_attach_upload, 32u * 1024u * 1024u},
       {"DELETE", "/api/attach", h_attach_clear, 0},
+      {"GET", "/api/pty", h_pty_list, 0},
+      {"POST", "/api/pty/open", h_pty_open, 0},
+      {"POST", "/api/pty/input", h_pty_input, 0},
+      {"POST", "/api/pty/resize", h_pty_resize, 0},
+      {"POST", "/api/pty/close", h_pty_close, 0},
       {"POST", "/api/quit", h_quit, 0},
       {"GET", "*", h_asset, 0},
   };
@@ -3235,12 +3405,15 @@ static wui_t *wui_new(cst_agent_t *agent, const cst_webui_opts_t *opts) {
     wui_make_token(w->token, sizeof(w->token));
     w->need_auth = 1;
   }
+  wui_pty_hooks_install(w);
   return w;
 }
 
 static void wui_free(wui_t *w) {
   if (!w)
     return;
+  cst_pty_close_all();
+  cst_pty_set_hooks(NULL);
   for (int i = 0; i < WUI_RING; i++)
     free(w->ring[i].frame);
   cst_buf_free(&w->live_html);
