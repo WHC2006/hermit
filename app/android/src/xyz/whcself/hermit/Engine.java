@@ -121,6 +121,44 @@ final class Engine {
         return started;
     }
 
+    /** True while a turn / exclusive webui op is in flight. */
+    static boolean isBusy() {
+        if (!started) return false;
+        try {
+            return nativeBusy() != 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Bare id of the open session, or "" when the engine is down. Used by the
+     * FGS notification so a tap reopens the same transcript.
+     */
+    static String sessionId() {
+        if (!started) return "";
+        try {
+            String id = nativeSessionId();
+            return id != null ? id : "";
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /**
+     * Switch the open transcript to {@code id} (no-op when already current).
+     * Returns true when the store accepted the id.
+     */
+    static boolean switchSession(String id) {
+        if (!started || id == null || id.isEmpty()) return false;
+        try {
+            return nativeSwitchSession(id) != 0;
+        } catch (Throwable t) {
+            Log.w(TAG, "switchSession " + id, t);
+            return false;
+        }
+    }
+
     /** One cst-webui/1 request; JSON {status, ctype, body}. */
     static native String nativeRequest(String method, String path, String body);
 
@@ -137,6 +175,11 @@ final class Engine {
     static native int nativeBusy();
 
     static native void nativeCancel();
+
+    static native String nativeSessionId();
+
+    /** 1 when the session is open (or already was); 0 when missing. */
+    static native int nativeSwitchSession(String id);
 
     /**
      * The bridge the page talks to: {@code window.Engine.request(...)}.
@@ -192,7 +235,12 @@ final class Engine {
         @android.webkit.JavascriptInterface
         public void shutdown() {
             stopped = true;
-            ui.post(Engine::stop);
+            ui.post(() -> {
+                // Context is not on the bridge; MainActivity stops the FGS
+                // when it tears down. Stopping the engine here is enough for
+                // /quit from a still-attached WebView.
+                Engine.stop();
+            });
         }
     }
 }

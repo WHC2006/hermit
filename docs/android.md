@@ -152,3 +152,21 @@ memory (`cst_http_call`). Nothing listens on a port, no cleartext traffic is
 enabled, and the only socket the app opens is libcurl's TLS call to the
 provider. A page error is visible in the page: if the library will not load or
 the engine will not start, the reason is rendered instead of a blank screen.
+
+## Foreground service and session resume
+
+The APK stays **one process** with the same WebView UI. A long turn or job
+must not die just because the Activity was destroyed or the user left for the
+launcher:
+
+| piece | role |
+| --- | --- |
+| `HermitService` | `dataSync` foreground service; low-importance notification |
+| Notification tap | `PendingIntent` → `MainActivity` (`singleTop`) with the open session id |
+| `MainActivity.onDestroy` | Does **not** always call `Engine.stop()`: if the engine is busy, the FGS keeps the process; once idle after the Activity is destroyed, the service releases the engine. Pressing Home keeps the Activity (and engine) in the back stack |
+| Disk resume | `Engine.start` → `cst_agent_create` → `cst_agent_store_resolve_default`, same as the CLI: after a hard kill the store's current session is opened again |
+
+`POST_NOTIFICATIONS` is requested on API 33+ so the shade entry is visible;
+without the grant the FGS still starts (OEM may hide the notification). There
+is no second process, no Compose rewrite, and no PTY in this layer — PTY
+sessions will reuse the same FGS keep-alive when that work lands.

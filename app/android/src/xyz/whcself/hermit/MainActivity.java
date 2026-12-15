@@ -1,7 +1,9 @@
 package xyz.whcself.hermit;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.net.Uri;
@@ -42,6 +44,11 @@ import java.util.Map;
  * could be taken, and cleartext loopback HTTP had to be enabled for the
  * whole app. In-process, the only failure left is the library not loading,
  * which is reported in the page.
+ *
+ * <p>The engine outlives this Activity when a turn is still running: a
+ * {@link HermitService} foreground notification keeps the process, and a
+ * tap on it returns here with the open session. Destroying the Activity
+ * therefore does <em>not</em> always call {@link Engine#stop()}.
  */
 public class MainActivity extends Activity {
 
@@ -49,6 +56,8 @@ public class MainActivity extends Activity {
     /** A name for the page's origin; no socket resolves it. */
     private static final String ORIGIN = "http://hermit.local/";
     private static final String ASSET_ROOT = "web";
+    private static final int FILE_CHOOSER_REQUEST = 1001;
+    private static final int NOTIF_PERM_REQUEST = 1002;
 
     private WebView web;
     private final Map<String, byte[]> assets = new HashMap<>();
@@ -58,12 +67,14 @@ public class MainActivity extends Activity {
      *  file picker on its own: without onShowFileChooser the attach button
      *  is dead on Android. SAF needs no storage permission. */
     private ValueCallback<Uri[]> filePathCallback;
-    private static final int FILE_CHOOSER_REQUEST = 1001;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        HermitService.setActivityAlive(true);
+        HermitService.setUiVisible(true);
         goFullscreen();
+        maybeRequestNotificationPermission();
 
         web = new WebView(this);
         web.setLayoutParams(new FrameLayout.LayoutParams(
@@ -179,7 +190,70 @@ public class MainActivity extends Activity {
                     "text/html", "UTF-8", null);
             return;
         }
+        // FGS starts with the engine so a mid-turn leave keeps the process.
+        HermitService.ensureRunning(this);
+        applySessionIntent(getIntent());
         web.loadUrl(ORIGIN);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        applySessionIntent(intent);
+        // Page already up: nudge it to refetch the open session after a
+        // notification tap that switched transcripts under it.
+        if (web != null && Engine.isStarted()) {
+            web.evaluateJavascript(
+                    "(function(){try{if(window.__hermitResume)window.__hermitResume();"
+                            + "else if(window.location)window.location.reload();}catch(e){}})()",
+                    null);
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        HermitService.setUiVisible(true);
+        if (Engine.isStarted()) HermitService.ensureRunning(this);
+    }
+
+    @Override
+    protected void onStop() {
+        // Home / overview: Activity stays alive, so the engine stays too.
+        // Only a finished Activity lets HermitService release the engine.
+        HermitService.setUiVisible(false);
+        if (Engine.isBusy()) HermitService.refresh(this);
+        super.onStop();
+    }
+
+    /**
+     * Open the session named by a notification tap (or a cold-start extra).
+     * No-op when the id is empty or already current; disk resume still
+     * covers a hard process kill via the store's current pointer.
+     */
+    private void applySessionIntent(Intent intent) {
+        if (intent == null || !Engine.isStarted()) return;
+        String id = intent.getStringExtra(HermitService.EXTRA_SESSION_ID);
+        if (id == null || id.isEmpty()) return;
+        if (id.equals(Engine.sessionId())) return;
+        if (Engine.switchSession(id)) {
+            Log.i(TAG, "opened session from notification: " + id);
+            HermitService.refresh(this);
+        } else {
+            Log.w(TAG, "notification session missing: " + id);
+        }
+    }
+
+    private void maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        requestPermissions(
+                new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                NOTIF_PERM_REQUEST);
     }
 
     /**
@@ -353,10 +427,18 @@ public class MainActivity extends Activity {
             web.destroy();
             web = null;
         }
-        // The engine outlives the Activity on purpose only while the process
-        // lives; on a real teardown let it release its threads and session.
+        HermitService.setActivityAlive(false);
+        HermitService.setUiVisible(false);
         if (isFinishing()) {
-            Engine.stop();
+            if (Engine.isBusy()) {
+                // Long turn / job: keep the process via FGS. A notification
+                // tap recreates this Activity against the same Engine.
+                HermitService.refresh(this);
+                Log.i(TAG, "Activity finishing while busy; engine kept by FGS");
+            } else {
+                HermitService.stop(this);
+                Engine.stop();
+            }
         }
         super.onDestroy();
     }

@@ -375,6 +375,46 @@ static void test_info_scan(void) {
   free(huge);
 }
 
+/* Android FGS / process death: Engine.start resolves the store's current
+ * session the same way the CLI does, so a hard kill mid-turn still lands on
+ * the transcript the notification named. */
+static void test_resume_default(void) {
+  char id[64] = "";
+  EXPECT(cst_agent_store_new_id(id, sizeof(id)) == 0, "id for resume");
+  char path[1200];
+  EXPECT(cst_agent_store_path_for_id(g_ws, id, path, sizeof(path)) == 0,
+         "transcript path for resume");
+  cst_session_t *s = cst_session_open(path);
+  EXPECT(s != NULL, "transcript opens for resume");
+  if (!s)
+    return;
+  cst_message_t m;
+  memset(&m, 0, sizeof(m));
+  m.role = CST_ROLE_USER;
+  m.content = (char *)"remember this after a kill";
+  EXPECT(cst_session_append(s, &m) == 0, "message persisted before kill");
+  cst_session_close(s);
+  EXPECT(cst_agent_store_set_current(g_ws, id) == 0, "current session pinned");
+
+  char path2[1200], id2[128];
+  EXPECT(cst_agent_store_resolve_default(g_ws, path2, sizeof(path2), id2,
+                                         sizeof(id2)) == 0,
+         "resolve_default after a simulated process death");
+  EXPECT(strcmp(id2, id) == 0, "resumes the same session id");
+  EXPECT(strcmp(path2, path) == 0, "and the same transcript path");
+
+  cst_session_t *again = cst_session_open(path2);
+  EXPECT(again != NULL && cst_session_count(again) >= 1,
+         "disk transcript still readable");
+  if (again) {
+    const cst_message_t *back = cst_session_get(again, 0);
+    EXPECT(back && back->content &&
+               strcmp(back->content, "remember this after a kill") == 0,
+           "message survived the kill");
+    cst_session_close(again);
+  }
+}
+
 int main(void) {
   if (test_tmpdir(g_ws, sizeof(g_ws), "cst-store") != 0) {
     perror("tmpdir");
@@ -389,6 +429,7 @@ int main(void) {
   test_new_session();
   test_old_store();
   test_info_scan();
+  test_resume_default();
 
   test_rmrf(g_ws);
   if (nfail) {

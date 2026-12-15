@@ -5,6 +5,7 @@ cst-agent.exe
 libcstcore.a
 tests/test_*
 !tests/test_*.c
+!tests/test_*.sh
 tools/calc_cli
 tools/calc_smoke
 session.jsonl
