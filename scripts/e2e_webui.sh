@@ -300,11 +300,15 @@ code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
         -H 'Authorization: Bearer tok-e2' "$T_BASE/api/state")"
 [ "$code" = "401" ] || fail "a wrong token was accepted ($code)"
 
-# --web-dev serves the health page from disk
+# --web-dev: / is UI Next; /classic is the legacy shell from disk
 curl -fsS --max-time 5 -H 'Authorization: Bearer tok-e2e' "$T_BASE/" \
-  > "$WORK/index.html" || fail "GET / from --web-dev"
-cmp -s "$WORK/index.html" "$ROOT/web/index.html" ||
-  fail "--web-dev did not serve web/index.html from disk"
+  > "$WORK/root.html" || fail "GET / from --web-dev"
+cmp -s "$WORK/root.html" "$ROOT/web/ui-next.html" ||
+  fail "--web-dev did not serve web/ui-next.html as /"
+curl -fsS --max-time 5 -H 'Authorization: Bearer tok-e2e' "$T_BASE/classic" \
+  > "$WORK/classic.html" || fail "GET /classic from --web-dev"
+cmp -s "$WORK/classic.html" "$ROOT/web/index.html" ||
+  fail "--web-dev did not serve web/index.html as /classic"
 curl -fsS --max-time 5 -H 'Authorization: Bearer tok-e2e' "$T_BASE/api/state" \
   > "$WORK/state.json" || fail "GET /api/state with token"
 grep -q '"capabilities"' "$WORK/state.json" ||
