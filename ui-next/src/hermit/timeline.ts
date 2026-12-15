@@ -55,15 +55,46 @@ function ensure(messageId: string): TurnTimeline {
   return t;
 }
 
+/** Writes always hit the active (possibly re-keyed) turn. */
+function active(messageId: string): TurnTimeline {
+  if (latestMessageId && turns.has(latestMessageId))
+    return turns.get(latestMessageId)!;
+  return ensure(messageId);
+}
+
 export function beginTurn(messageId: string): void {
   turns.set(messageId, { messageId, steps: [], hadTools: false });
   latestMessageId = messageId;
   emit();
 }
 
+/**
+ * OpenUI's processStreamedMessage assigns its own assistant message id, which
+ * differs from the AG-UI messageId we emit. Re-key the active turn onto the
+ * rendered message when HermitAssistantMessage mounts while streaming.
+ */
+export function adoptTurn(openUiMessageId: string): void {
+  if (!openUiMessageId) return;
+  if (latestMessageId === openUiMessageId) return;
+  const prev = latestMessageId ? turns.get(latestMessageId) : undefined;
+  if (prev) {
+    turns.delete(latestMessageId);
+    prev.messageId = openUiMessageId;
+    turns.set(openUiMessageId, prev);
+  } else if (!turns.has(openUiMessageId)) {
+    turns.set(openUiMessageId, {
+      messageId: openUiMessageId,
+      steps: [],
+      hadTools: false,
+    });
+  }
+  latestMessageId = openUiMessageId;
+  emit();
+}
+
 export function appendThink(messageId: string, delta: string): void {
   if (!delta) return;
-  const t = ensure(messageId);
+  const t = active(messageId);
   const last = t.steps[t.steps.length - 1];
   if (last && last.kind === "think" && !last.closed) {
     last.text += delta;
@@ -79,7 +110,7 @@ export function appendThink(messageId: string, delta: string): void {
 }
 
 export function endThink(messageId: string): void {
-  const t = turns.get(messageId);
+  const t = turns.get(latestMessageId) ?? turns.get(messageId);
   if (!t) return;
   const last = t.steps[t.steps.length - 1];
   if (last && last.kind === "think") last.closed = true;
@@ -102,7 +133,7 @@ export function upsertTool(
     detail?: unknown;
   },
 ): void {
-  const t = ensure(messageId);
+  const t = active(messageId);
   t.hadTools = true;
   const id = String(ev.id || "");
   let step = id
@@ -144,7 +175,7 @@ export function applyToolResult(
     bytes?: unknown;
   },
 ): void {
-  const t = ensure(messageId);
+  const t = active(messageId);
   t.hadTools = true;
   const id = String(ev.id || "");
   let step = id

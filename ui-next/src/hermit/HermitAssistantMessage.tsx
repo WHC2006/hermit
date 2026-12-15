@@ -5,6 +5,7 @@ import {
   type ToolCallTimelineComponent,
 } from "@openuidev/react-ui";
 import {
+  adoptTurn,
   argsSummary,
   getLatestTurn,
   getTurn,
@@ -18,7 +19,10 @@ const ZWSP = "\u200b";
 function useTurn(messageId: string, isStreaming: boolean): TurnTimeline | undefined {
   const [, bump] = useState(0);
   useEffect(() => subscribeTimeline(() => bump((n) => n + 1)), []);
-  return getTurn(messageId) ?? (isStreaming ? getLatestTurn() : undefined);
+  useEffect(() => {
+    if (isStreaming) adoptTurn(messageId);
+  }, [messageId, isStreaming]);
+  return getTurn(messageId) ?? getLatestTurn();
 }
 
 function ThinkBlock({
