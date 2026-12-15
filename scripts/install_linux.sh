@@ -8,6 +8,8 @@
 # release, verifies the checksum, and installs:
 #
 #   <prefix>/bin/hermit                       the static binary
+#   <prefix>/bin/web/ui-next.{html,js,css}    UI Next disk assets (--web)
+#   <prefix>/share/hermit/web/ui-next.*       same (FHS lookup)
 #   <prefix>/bin/hermit-update                reruns this installer
 #   <prefix>/share/hermit/hermit-icons.ttf    icon font
 #   <prefix>/share/doc/hermit/{LICENSE,README.md,VERSION}
@@ -131,6 +133,27 @@ font="$src/share/hermit/hermit-icons.ttf"
 [[ -f "$font" ]] || font="$src/hermit-icons.ttf"
 if [[ -f "$font" ]]; then
   install -m 0644 "$font" "$PREFIX/share/hermit/hermit-icons.ttf"
+fi
+
+# UI Next JS/CSS are not embedded in the binary; --web serves them from disk
+# next to hermit (…/bin/web) or under share/hermit/web. Skipping this left
+# 1.4.5 installs on a white screen after hermit-update via this script.
+web_src=""
+if [[ -f "$src/web/ui-next.js" && -f "$src/web/ui-next.css" ]]; then
+  web_src="$src/web"
+elif [[ -f "$src/share/hermit/web/ui-next.js" && -f "$src/share/hermit/web/ui-next.css" ]]; then
+  web_src="$src/share/hermit/web"
+fi
+if [[ -n "$web_src" ]]; then
+  mkdir -p "$PREFIX/bin/web" "$PREFIX/share/hermit/web"
+  for f in ui-next.html ui-next.js ui-next.css; do
+    [[ -f "$web_src/$f" ]] || continue
+    install -m 0644 "$web_src/$f" "$PREFIX/bin/web/$f"
+    install -m 0644 "$web_src/$f" "$PREFIX/share/hermit/web/$f"
+  done
+  echo "    UI Next assets -> $PREFIX/bin/web + share/hermit/web"
+else
+  echo "warning: tarball missing web/ui-next.{js,css}; hermit --web will white-screen" >&2
 fi
 
 if ((WRITE_UPDATE)); then

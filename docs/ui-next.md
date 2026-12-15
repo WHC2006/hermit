@@ -10,7 +10,7 @@ MIT 归因只写在仓库文档，不进界面大字：`ui-next/NOTICE`、`ui-ne
 
 自 1.4.5 起，`hermit --web` 的默认 `/` 就是 UI Next；经典中文壳在 `/classic`。`/ui-next` 仍可用（同页）。
 
-`ui-next.js` / `.css` **不编进二进制**（体积太大）；HTML 可嵌入，但 JS/CSS 必须从磁盘提供，否则白屏（DevTools 里 `/ui-next.js` 404）。
+`ui-next.js` / `.css` **不编进二进制**（体积太大）；HTML 可嵌入，但 JS/CSS 必须从磁盘提供，否则白屏（DevTools 里 `/ui-next.js` 404）。**1.4.6** 起 `scripts/install_linux.sh` / `hermit-update` 会把它们装到 `<prefix>/bin/web/`（1.4.5 包里已有文件，但快路径安装脚本漏装）。
 
 查找顺序：`--web-dev` / `WEB_ROOT` → 当前目录 `web/` → `<exe>/web/` → `<prefix>/share/hermit/web/`（`hermit` 在 `<prefix>/bin` 时）。
 

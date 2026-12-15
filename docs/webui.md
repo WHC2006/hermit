@@ -9,6 +9,7 @@
 
 默认前端是 **UI Next**（`/`，OpenUI 壳）；经典中文 SPA 在 `/classic`。
 经典壳的 `web/app.js` 等仍嵌进二进制；UI Next 的大体积 `ui-next.js`/`.css`
+（由 `install_linux.sh` / `hermit-update` / bootstrap 装到 `<prefix>/bin/web/`）
 从磁盘 `web/`（或安装后的 `<exe>/web`、`share/hermit/web`）提供。
 `--web-dev DIR` 用来在读磁盘的静态目录里调试前端。
 
