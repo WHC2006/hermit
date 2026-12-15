@@ -7,6 +7,12 @@ All notable changes to Hermit are documented here. Version numbers come from
 
 Web `/ui-next` shell and shared kernel 旁问 (side-ask).
 
+### Build
+
+- Quiet musl `-Werror=format-truncation` on `<exe>/web` path join in
+  `webui.c`, and replace mingw-unavailable `strndup` with `xstrndup` in
+  TUI side-ask submit (release artifacts).
+
 ### Web UI
 
 - New **`/ui-next`** chat shell on OpenUI AgentInterface: session rail,

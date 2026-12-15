@@ -2717,7 +2717,7 @@ int tui_side_ask_submit(tui_t *t) {
     set_status(t, err[0] ? err : "无法开始旁问");
     return -1;
   }
-  char *prompt = strndup(t->ask_inbuf, t->ask_in_len);
+  char *prompt = xstrndup(t->ask_inbuf, t->ask_in_len);
   if (!prompt) {
     cst_side_ask_end_turn(t->side_ask);
     cst_side_ask_set_live(t->side_ask, 0);
