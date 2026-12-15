@@ -30,6 +30,9 @@
 #include "cst_version.h"
 #include "os_compat.h"
 
+#include <curl/curl.h>
+#include <strings.h>
+
 #define MCP_PEND 16
 #define MCP_INIT_TIMEOUT_MS 30000
 #define MCP_REQ_TIMEOUT_MS 60000
@@ -51,16 +54,21 @@ struct mcp_srv {
   char source[48];
   char owner[96];
   char cwd[OS_PATH_MAX];
-  char command[256];
-  char **argv; /* NULL-terminated */
-  char **env;  /* "K=V", NULL-terminated */
+  char command[256]; /* argv join (stdio) or URL (HTTP) */
+  char **argv;       /* NULL-terminated; stdio only */
+  char **env;        /* "K=V", NULL-terminated; stdio only */
+  int is_http;       /* 1 = Streamable HTTP */
+  char url[1024];
+  char **headers; /* "Name: value", NULL-terminated; HTTP only */
+  char session_id[128];
+  int send_proto; /* after initialize: send MCP-Protocol-Version */
   int auto_all;
   char **auto_tools; /* NULL-terminated */
   int disabled;
   char err_log[OS_PATH_MAX];
 
   pthread_mutex_t mu;  /* state, pending */
-  pthread_mutex_t wmu; /* writes to the server's stdin */
+  pthread_mutex_t wmu; /* writes to the server's stdin (stdio) / HTTP */
   pthread_cond_t cv;
   int state;
   char error[200];
@@ -127,6 +135,7 @@ static void srv_free(mcp_srv_t *s) {
     return;
   strv_free(s->argv);
   strv_free(s->env);
+  strv_free(s->headers);
   strv_free(s->auto_tools);
   while (s->tools) {
     mtool_t *n = s->tools->next;
@@ -139,6 +148,17 @@ static void srv_free(mcp_srv_t *s) {
   pthread_mutex_destroy(&s->wmu);
   pthread_cond_destroy(&s->cv);
   free(s);
+}
+
+/* True when type/url say Streamable HTTP (not stdio). */
+static int cfg_is_http(const cJSON *url, const cJSON *type) {
+  if (cJSON_IsString(url) && url->valuestring[0])
+    return 1;
+  if (!cJSON_IsString(type) || !type->valuestring[0])
+    return 0;
+  return strcmp(type->valuestring, "http") == 0 ||
+         strcmp(type->valuestring, "streamable-http") == 0 ||
+         strcmp(type->valuestring, "sse") == 0;
 }
 
 int cst_mcp_add_config_json(const char *name, const char *server_json,
@@ -174,10 +194,47 @@ int cst_mcp_add_config_json(const char *name, const char *server_json,
     s->disabled = 1;
     snprintf(s->error, sizeof(s->error), "disabled in the config");
   }
-  if (url || (cJSON_IsString(type) && strcmp(type->valuestring, "stdio"))) {
+  if (cfg_is_http(url, type)) {
+    s->is_http = 1;
+    if (!cJSON_IsString(url) || !url->valuestring[0]) {
+      s->state = CST_MCP_FAILED;
+      snprintf(s->error, sizeof(s->error), "missing \"url\"");
+    } else {
+      char *u = expand(url->valuestring);
+      snprintf(s->url, sizeof(s->url), "%s", u ? u : "");
+      /* info/UI field is shorter than url[]; truncate for display */
+      if (strlen(s->url) < sizeof(s->command))
+        snprintf(s->command, sizeof(s->command), "%s", s->url);
+      else
+        snprintf(s->command, sizeof(s->command), "%.252s...", s->url);
+      free(u);
+      if (strncmp(s->url, "http://", 7) != 0 &&
+          strncmp(s->url, "https://", 8) != 0) {
+        s->state = CST_MCP_FAILED;
+        snprintf(s->error, sizeof(s->error), "url must be http:// or https://");
+      }
+    }
+    const cJSON *hdrs = cJSON_GetObjectItemCaseSensitive(j, "headers");
+    int nh = cJSON_IsObject(hdrs) ? cJSON_GetArraySize(hdrs) : 0;
+    s->headers = calloc((size_t)nh + 1, sizeof(char *));
+    if (s->headers && cJSON_IsObject(hdrs)) {
+      int k = 0;
+      const cJSON *h = NULL;
+      cJSON_ArrayForEach(h, hdrs) {
+        if (!cJSON_IsString(h) || !h->string || !h->string[0])
+          continue;
+        char *v = expand(h->valuestring);
+        cst_buf_t line = {0};
+        cst_buf_printf(&line, "%s: %s", h->string, v ? v : "");
+        free(v);
+        s->headers[k++] = cst_buf_steal(&line);
+      }
+    }
+  } else if (cJSON_IsString(type) && type->valuestring[0] &&
+             strcmp(type->valuestring, "stdio") != 0) {
     s->state = CST_MCP_FAILED;
-    snprintf(s->error, sizeof(s->error),
-             "only stdio servers (\"command\") are supported");
+    snprintf(s->error, sizeof(s->error), "unsupported type \"%s\"",
+             type->valuestring);
   } else if (!cJSON_IsString(cmd) || !cmd->valuestring[0]) {
     s->state = CST_MCP_FAILED;
     snprintf(s->error, sizeof(s->error), "missing \"command\"");
@@ -358,15 +415,277 @@ static void stderr_tail(const mcp_srv_t *s, char *out, size_t sz) {
   free(t);
 }
 
+static int srv_alive(const mcp_srv_t *s) {
+  return s->state == CST_MCP_STARTING || s->state == CST_MCP_READY;
+}
+
+/* Forward decls: HTTP path and stdio answer use each other. */
+static int send_json(mcp_srv_t *s, cJSON *msg);
+static void notify(mcp_srv_t *s, const char *method, cJSON *params);
+static void answer_server_request(mcp_srv_t *s, const cJSON *msg);
+static cJSON *request(mcp_srv_t *s, const char *method, cJSON *params,
+                      int timeout_ms, char *err, size_t esz);
+
+/* ---------- Streamable HTTP ---------- */
+
+typedef struct {
+  cst_buf_t body;
+  char ctype[160];
+  char session[128];
+  int saw_session;
+} http_accum_t;
+
+static size_t http_body_cb(char *p, size_t sz, size_t n, void *ud) {
+  http_accum_t *a = ud;
+  size_t m = sz * n;
+  if (a->body.len + m > MCP_LINE_MAX)
+    return 0;
+  cst_buf_append(&a->body, p, m);
+  return m;
+}
+
+static size_t http_hdr_cb(char *buf, size_t sz, size_t n, void *ud) {
+  http_accum_t *a = ud;
+  size_t m = sz * n;
+  if (m < 2 || m >= 512)
+    return m;
+  char line[512];
+  memcpy(line, buf, m);
+  line[m] = 0;
+  while (m && (line[m - 1] == '\n' || line[m - 1] == '\r'))
+    line[--m] = 0;
+  char *colon = strchr(line, ':');
+  if (!colon)
+    return sz * n;
+  *colon = 0;
+  const char *val = colon + 1;
+  while (*val == ' ' || *val == '\t')
+    val++;
+  if (strcasecmp(line, "Content-Type") == 0)
+    snprintf(a->ctype, sizeof(a->ctype), "%s", val);
+  else if (strcasecmp(line, "Mcp-Session-Id") == 0) {
+    snprintf(a->session, sizeof(a->session), "%s", val);
+    a->saw_session = 1;
+  }
+  return sz * n;
+}
+
+static int http_xfer_cb(void *ud, curl_off_t dlt, curl_off_t dln,
+                        curl_off_t ult, curl_off_t uln) {
+  (void)dlt;
+  (void)dln;
+  (void)ult;
+  (void)uln;
+  mcp_srv_t *s = ud;
+  if (atomic_load(&s->stopping) || os_cancel_requested())
+    return 1;
+  return 0;
+}
+
+static struct curl_slist *http_headers(mcp_srv_t *s) {
+  struct curl_slist *h = NULL;
+  h = curl_slist_append(h, "Content-Type: application/json");
+  h = curl_slist_append(h, "Accept: application/json, text/event-stream");
+  if (s->send_proto) {
+    char pv[64];
+    snprintf(pv, sizeof(pv), "MCP-Protocol-Version: %s", MCP_PROTOCOL);
+    h = curl_slist_append(h, pv);
+  }
+  if (s->session_id[0]) {
+    char sid[160];
+    snprintf(sid, sizeof(sid), "Mcp-Session-Id: %s", s->session_id);
+    h = curl_slist_append(h, sid);
+  }
+  for (int i = 0; s->headers && s->headers[i]; i++)
+    h = curl_slist_append(h, s->headers[i]);
+  return h;
+}
+
+/* Take a JSON-RPC object from an SSE data payload or a whole JSON body.
+ * Server requests are answered immediately. Matching want_id → *out. */
+static void http_take_msg(mcp_srv_t *s, const char *json, long want_id,
+                          char **out) {
+  cJSON *msg = cJSON_Parse(json);
+  if (!cJSON_IsObject(msg)) {
+    cJSON_Delete(msg);
+    return;
+  }
+  const cJSON *id = cJSON_GetObjectItemCaseSensitive(msg, "id");
+  const cJSON *method = cJSON_GetObjectItemCaseSensitive(msg, "method");
+  if (method) {
+    if (id)
+      answer_server_request(s, msg);
+  } else if (cJSON_IsNumber(id) && (long)id->valuedouble == want_id && out &&
+             !*out) {
+    *out = strdup(json);
+  }
+  cJSON_Delete(msg);
+}
+
+/* Parse an SSE body: events may carry one or more data: lines. */
+static char *http_parse_sse(mcp_srv_t *s, const char *body, long want_id) {
+  char *out = NULL;
+  cst_buf_t data = {0};
+  const char *p = body;
+  while (*p) {
+    const char *nl = strchr(p, '\n');
+    size_t len = nl ? (size_t)(nl - p) : strlen(p);
+    char line[8192];
+    if (len >= sizeof(line))
+      len = sizeof(line) - 1;
+    memcpy(line, p, len);
+    line[len] = 0;
+    if (len && line[len - 1] == '\r')
+      line[--len] = 0;
+    if (line[0] == 0) {
+      if (data.len) {
+        http_take_msg(s, data.buf, want_id, &out);
+        data.len = 0;
+        if (data.buf)
+          data.buf[0] = 0;
+      }
+    } else if (strncmp(line, "data:", 5) == 0) {
+      const char *v = line + 5;
+      if (*v == ' ')
+        v++;
+      if (data.len)
+        cst_buf_puts(&data, "\n");
+      cst_buf_puts(&data, v);
+    }
+    if (!nl)
+      break;
+    p = nl + 1;
+  }
+  if (data.len && !out)
+    http_take_msg(s, data.buf, want_id, &out);
+  cst_buf_free(&data);
+  return out;
+}
+
+/* POST one JSON-RPC message. For requests, returns malloc'd response JSON
+ * (caller frees). Notifications expect 202/2xx with no RPC body. */
+static char *http_post(mcp_srv_t *s, const char *payload, long want_id,
+                       int is_notif, int timeout_ms, char *err, size_t esz) {
+  http_accum_t a;
+  memset(&a, 0, sizeof(a));
+  CURL *curl = curl_easy_init();
+  if (!curl) {
+    snprintf(err, esz, "curl init failed");
+    return NULL;
+  }
+  struct curl_slist *hdrs = http_headers(s);
+  cst_curl_apply_ca(curl);
+  curl_easy_setopt(curl, CURLOPT_URL, s->url);
+  curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+  curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload);
+  curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)strlen(payload));
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, http_body_cb);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &a);
+  curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, http_hdr_cb);
+  curl_easy_setopt(curl, CURLOPT_HEADERDATA, &a);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, (long)timeout_ms);
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+  curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+  curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, http_xfer_cb);
+  curl_easy_setopt(curl, CURLOPT_XFERINFODATA, s);
+  pthread_mutex_lock(&s->wmu);
+  CURLcode rc = curl_easy_perform(curl);
+  long http = 0;
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
+  pthread_mutex_unlock(&s->wmu);
+  curl_slist_free_all(hdrs);
+  curl_easy_cleanup(curl);
+
+  if (a.saw_session && a.session[0]) {
+    pthread_mutex_lock(&s->mu);
+    snprintf(s->session_id, sizeof(s->session_id), "%s", a.session);
+    pthread_mutex_unlock(&s->mu);
+  }
+
+  if (rc == CURLE_ABORTED_BY_CALLBACK) {
+    snprintf(err, esz, "%s",
+             os_cancel_requested() ? "cancelled" : "stopped");
+    cst_buf_free(&a.body);
+    return NULL;
+  }
+  if (rc != CURLE_OK) {
+    snprintf(err, esz, "%s", curl_easy_strerror(rc));
+    cst_buf_free(&a.body);
+    return NULL;
+  }
+  if (http == 401 || http == 403) {
+    snprintf(err, esz, "HTTP %ld (auth rejected)", http);
+    cst_buf_free(&a.body);
+    return NULL;
+  }
+  if (is_notif) {
+    if (http >= 200 && http < 300) {
+      cst_buf_free(&a.body);
+      return (char *)1; /* non-NULL success token; caller must not free */
+    }
+    snprintf(err, esz, "HTTP %ld for notification", http);
+    cst_buf_free(&a.body);
+    return NULL;
+  }
+  if (http < 200 || http >= 300) {
+    snprintf(err, esz, "HTTP %ld", http);
+    cst_buf_free(&a.body);
+    return NULL;
+  }
+
+  char *out = NULL;
+  int sse = strstr(a.ctype, "text/event-stream") != NULL;
+  if (sse) {
+    out = http_parse_sse(s, a.body.buf ? a.body.buf : "", want_id);
+  } else if (a.body.buf && a.body.len) {
+    http_take_msg(s, a.body.buf, want_id, &out);
+    if (!out)
+      out = strdup(a.body.buf); /* bare JSON-RPC response object */
+  }
+  cst_buf_free(&a.body);
+  if (!out)
+    snprintf(err, esz, "empty or unmatched HTTP response");
+  return out;
+}
+
+static void http_delete_session(mcp_srv_t *s) {
+  if (!s->is_http || !s->url[0] || !s->session_id[0])
+    return;
+  CURL *curl = curl_easy_init();
+  if (!curl)
+    return;
+  struct curl_slist *hdrs = http_headers(s);
+  cst_curl_apply_ca(curl);
+  curl_easy_setopt(curl, CURLOPT_URL, s->url);
+  curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+  curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 5000L);
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_perform(curl);
+  curl_slist_free_all(hdrs);
+  curl_easy_cleanup(curl);
+}
+
 static int send_json(mcp_srv_t *s, cJSON *msg) {
   char *txt = cJSON_PrintUnformatted(msg);
   if (!txt)
     return -1;
-  pthread_mutex_lock(&s->wmu);
-  int rc = os_proc_write(&s->proc, txt, strlen(txt));
-  if (rc == 0)
-    rc = os_proc_write(&s->proc, "\n", 1);
-  pthread_mutex_unlock(&s->wmu);
+  int rc;
+  if (s->is_http) {
+    char err[200];
+    /* Responses and notifications: no JSON-RPC reply expected. */
+    char *tok = http_post(s, txt, 0, 1, MCP_REQ_TIMEOUT_MS, err, sizeof(err));
+    rc = tok ? 0 : -1;
+  } else {
+    pthread_mutex_lock(&s->wmu);
+    rc = os_proc_write(&s->proc, txt, strlen(txt));
+    if (rc == 0)
+      rc = os_proc_write(&s->proc, "\n", 1);
+    pthread_mutex_unlock(&s->wmu);
+  }
   free(txt);
   return rc;
 }
@@ -381,31 +700,18 @@ static void notify(mcp_srv_t *s, const char *method, cJSON *params) {
   cJSON_Delete(m);
 }
 
-static int srv_alive(const mcp_srv_t *s) {
-  return s->state == CST_MCP_STARTING || s->state == CST_MCP_READY;
-}
-
 /* Send a request and wait for its response object. params is consumed.
  * NULL with err set on timeout, cancel, a dead server or a write error. */
 static cJSON *request(mcp_srv_t *s, const char *method, cJSON *params,
                       int timeout_ms, char *err, size_t esz) {
   pthread_mutex_lock(&s->mu);
-  int slot = -1;
-  for (int i = 0; i < MCP_PEND && slot < 0; i++)
-    if (!s->pend[i].used)
-      slot = i;
-  if (!srv_alive(s) || slot < 0) {
-    snprintf(err, esz, "%s", slot < 0 ? "too many requests in flight"
-                                      : "server is not running");
+  if (!srv_alive(s)) {
+    snprintf(err, esz, "server is not running");
     pthread_mutex_unlock(&s->mu);
     cJSON_Delete(params);
     return NULL;
   }
   long id = ++s->next_id;
-  s->pend[slot].used = 1;
-  s->pend[slot].done = 0;
-  s->pend[slot].id = id;
-  s->pend[slot].json = NULL;
   pthread_mutex_unlock(&s->mu);
 
   cJSON *m = cJSON_CreateObject();
@@ -414,8 +720,49 @@ static cJSON *request(mcp_srv_t *s, const char *method, cJSON *params,
   cJSON_AddStringToObject(m, "method", method);
   if (params)
     cJSON_AddItemToObject(m, "params", params);
-  int wrc = send_json(s, m);
+  char *payload = cJSON_PrintUnformatted(m);
   cJSON_Delete(m);
+  if (!payload) {
+    snprintf(err, esz, "out of memory");
+    return NULL;
+  }
+
+  if (s->is_http) {
+    char *json =
+        http_post(s, payload, id, 0, timeout_ms, err, esz);
+    free(payload);
+    if (!json)
+      return NULL;
+    cJSON *resp = cJSON_Parse(json);
+    free(json);
+    if (!resp)
+      snprintf(err, esz, "invalid JSON response");
+    return resp;
+  }
+
+  pthread_mutex_lock(&s->mu);
+  int slot = -1;
+  for (int i = 0; i < MCP_PEND && slot < 0; i++)
+    if (!s->pend[i].used)
+      slot = i;
+  if (slot < 0) {
+    snprintf(err, esz, "too many requests in flight");
+    pthread_mutex_unlock(&s->mu);
+    free(payload);
+    return NULL;
+  }
+  s->pend[slot].used = 1;
+  s->pend[slot].done = 0;
+  s->pend[slot].id = id;
+  s->pend[slot].json = NULL;
+  pthread_mutex_unlock(&s->mu);
+
+  pthread_mutex_lock(&s->wmu);
+  int wrc = os_proc_write(&s->proc, payload, strlen(payload));
+  if (wrc == 0)
+    wrc = os_proc_write(&s->proc, "\n", 1);
+  pthread_mutex_unlock(&s->wmu);
+  free(payload);
 
   double deadline = os_now_ms() + timeout_ms;
   char *json = NULL;
@@ -829,24 +1176,26 @@ static void register_tool(mcp_srv_t *s, const cJSON *t) {
 static void *starter_main(void *arg) {
   mcp_srv_t *s = arg;
   char err[300];
-  int fd = os_mkstemp(s->err_log, sizeof(s->err_log), "cst-mcp-");
-  if (fd >= 0)
-    close(fd);
-  else
-    s->err_log[0] = 0;
-  const char *cwd = s->cwd[0] ? s->cwd : g_ws;
-  if (os_proc_spawn(cwd, (const char *const *)s->argv,
-                    (const char *const *)s->env,
-                    s->err_log[0] ? s->err_log : NULL, &s->proc) != 0) {
-    set_failed(s, CST_MCP_FAILED, "cannot start %s", s->argv[0]);
-    return NULL;
+  if (!s->is_http) {
+    int fd = os_mkstemp(s->err_log, sizeof(s->err_log), "cst-mcp-");
+    if (fd >= 0)
+      close(fd);
+    else
+      s->err_log[0] = 0;
+    const char *cwd = s->cwd[0] ? s->cwd : g_ws;
+    if (os_proc_spawn(cwd, (const char *const *)s->argv,
+                      (const char *const *)s->env,
+                      s->err_log[0] ? s->err_log : NULL, &s->proc) != 0) {
+      set_failed(s, CST_MCP_FAILED, "cannot start %s", s->argv[0]);
+      return NULL;
+    }
+    s->spawned = 1;
+    if (pthread_create(&s->reader, NULL, reader_main, s) != 0) {
+      set_failed(s, CST_MCP_FAILED, "cannot create the reader thread");
+      return NULL;
+    }
+    s->reader_on = 1;
   }
-  s->spawned = 1;
-  if (pthread_create(&s->reader, NULL, reader_main, s) != 0) {
-    set_failed(s, CST_MCP_FAILED, "cannot create the reader thread");
-    return NULL;
-  }
-  s->reader_on = 1;
 
   cJSON *p = cJSON_CreateObject();
   cJSON_AddStringToObject(p, "protocolVersion", MCP_PROTOCOL);
@@ -869,6 +1218,7 @@ static void *starter_main(void *arg) {
     return NULL;
   }
   cJSON_Delete(resp);
+  s->send_proto = 1; /* MCP-Protocol-Version on later HTTP requests */
   notify(s, "notifications/initialized", NULL);
 
   char cursor[512] = "";
@@ -913,8 +1263,14 @@ void cst_mcp_start_all(const char *ws) {
     snprintf(g_ws, sizeof(g_ws), "%s", ws);
   for (int i = 0; i < g_nsrv; i++) {
     mcp_srv_t *s = g_srv[i];
-    if (s->disabled || s->state != CST_MCP_OFF || !s->argv || !s->argv[0])
+    if (s->disabled || s->state != CST_MCP_OFF)
       continue;
+    if (s->is_http) {
+      if (!s->url[0])
+        continue;
+    } else if (!s->argv || !s->argv[0]) {
+      continue;
+    }
     s->state = CST_MCP_STARTING;
     if (pthread_create(&s->starter, NULL, starter_main, s) == 0)
       s->starter_on = 1;
@@ -952,6 +1308,8 @@ void cst_mcp_stop_all(void) {
     if (s->starter_on)
       pthread_join(s->starter, NULL);
     s->starter_on = 0;
+    if (s->is_http)
+      http_delete_session(s);
     cst_tool_unregister_owner(s->owner);
     if (s->err_log[0])
       remove(s->err_log);

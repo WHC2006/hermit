@@ -1,8 +1,12 @@
 /* MCP client: the test binary doubles as a stdio MCP server (--server).
  * Covers the handshake, paginated tools/list, registration, tools/call
  * content mapping, isError, server->client requests, stdout noise,
- * cancellation, a crashing server and bad configs. */
+ * cancellation, a crashing server and bad configs. Also spins a fake
+ * Streamable HTTP MCP on loopback (Bearer + headers + session id). */
 #define _POSIX_C_SOURCE 200809L
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 
 #include "cJSON.h"
 #include "cst_agent.h"
@@ -11,11 +15,15 @@
 #include "cst_tools.h"
 #include "os_compat.h"
 
+#include <curl/curl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <unistd.h>
 
+#define CST_TEST_SOCKETS
 #include "cst_test_util.h"
 
 static int nfail;
@@ -166,7 +174,223 @@ static int server(void) {
   return 0;
 }
 
-/* ---------- client ---------- */
+/* ---------- fake Streamable HTTP MCP ---------- */
+
+static test_sock_t g_http_listen = TEST_BAD_SOCK;
+static volatile int g_http_stop;
+static int g_http_port;
+static int g_http_got_session;
+static int g_http_got_proto;
+static int g_http_got_custom;
+static int g_http_calls;
+static char g_http_last_auth[128];
+
+static void http_send(test_sock_t c, int status, const char *extra_hdr,
+                      const char *ctype, const char *body) {
+  char hdr[1024];
+  int n = snprintf(hdr, sizeof(hdr),
+                   "HTTP/1.1 %d OK\r\nContent-Type: %s\r\n"
+                   "Content-Length: %zu\r\nConnection: close\r\n%s\r\n",
+                   status, ctype, body ? strlen(body) : 0,
+                   extra_hdr ? extra_hdr : "");
+  send(c, hdr, n, 0);
+  if (body && body[0])
+    send(c, body, (int)strlen(body), 0);
+}
+
+static void http_send_202(test_sock_t c) {
+  const char *hdr = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n"
+                    "Connection: close\r\n\r\n";
+  send(c, hdr, (int)strlen(hdr), 0);
+}
+
+static char *http_read_req(test_sock_t c, size_t *body_off, size_t *body_len) {
+  size_t cap = 8192, len = 0;
+  char *b = malloc(cap);
+  char tmp[4096];
+  *body_off = 0;
+  *body_len = 0;
+  if (!b)
+    return NULL;
+  for (;;) {
+    long n = recv(c, tmp, sizeof(tmp), 0);
+    if (n <= 0)
+      break;
+    if (len + (size_t)n + 1 > cap) {
+      cap *= 2;
+      char *nb = realloc(b, cap);
+      if (!nb) {
+        free(b);
+        return NULL;
+      }
+      b = nb;
+    }
+    memcpy(b + len, tmp, (size_t)n);
+    len += (size_t)n;
+    b[len] = 0;
+    char *sep = strstr(b, "\r\n\r\n");
+    if (!sep)
+      continue;
+    *body_off = (size_t)(sep - b) + 4;
+    const char *cl = strstr(b, "Content-Length:");
+    if (!cl)
+      cl = strstr(b, "content-length:");
+    size_t want = 0;
+    if (cl)
+      want = (size_t)atoi(cl + 15);
+    if (len >= *body_off + want) {
+      *body_len = want;
+      return b;
+    }
+  }
+  free(b);
+  return NULL;
+}
+
+static void *http_serve(void *arg) {
+  (void)arg;
+  while (!g_http_stop) {
+    struct timeval tv = {0, 200000};
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(g_http_listen, &rfds);
+    if (select((int)g_http_listen + 1, &rfds, NULL, NULL, &tv) <= 0)
+      continue;
+    test_sock_t c = accept(g_http_listen, NULL, NULL);
+    if (c == TEST_BAD_SOCK)
+      continue;
+    size_t off = 0, blen = 0;
+    char *req = http_read_req(c, &off, &blen);
+    if (!req) {
+      test_sock_close(c);
+      continue;
+    }
+    g_http_calls++;
+    if (strstr(req, "Authorization: Bearer test-token"))
+      snprintf(g_http_last_auth, sizeof(g_http_last_auth), "ok");
+    else
+      g_http_last_auth[0] = 0;
+    if (strstr(req, "X-Test-Header: yes"))
+      g_http_got_custom = 1;
+    if (strstr(req, "MCP-Protocol-Version:"))
+      g_http_got_proto = 1;
+    if (strstr(req, "Mcp-Session-Id: sess-http-1"))
+      g_http_got_session = 1;
+
+    int is_delete = strncmp(req, "DELETE ", 7) == 0;
+    const char *body = req + off;
+    cJSON *msg = blen ? cJSON_ParseWithLength(body, blen) : NULL;
+    const cJSON *method = cJSON_GetObjectItemCaseSensitive(msg, "method");
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(msg, "id");
+    const char *mt = cJSON_IsString(method) ? method->valuestring : "";
+
+    if (!g_http_last_auth[0] && !is_delete) {
+      http_send(c, 401, NULL, "application/json",
+                "{\"error\":\"unauthorized\"}");
+    } else if (is_delete) {
+      http_send_202(c);
+    } else if (strcmp(mt, "initialize") == 0) {
+      cJSON *r = cJSON_CreateObject();
+      cJSON_AddStringToObject(r, "jsonrpc", "2.0");
+      cJSON_AddItemToObject(r, "id", cJSON_Duplicate(id, 1));
+      cJSON *res = cJSON_AddObjectToObject(r, "result");
+      cJSON_AddStringToObject(res, "protocolVersion", "2025-06-18");
+      cJSON_AddObjectToObject(res, "capabilities");
+      cJSON *si = cJSON_AddObjectToObject(res, "serverInfo");
+      cJSON_AddStringToObject(si, "name", "fake-http");
+      char *s = cJSON_PrintUnformatted(r);
+      http_send(c, 200, "Mcp-Session-Id: sess-http-1\r\n",
+                "application/json", s);
+      free(s);
+      cJSON_Delete(r);
+    } else if (strcmp(mt, "notifications/initialized") == 0 ||
+               strcmp(mt, "notifications/cancelled") == 0 || !id) {
+      http_send_202(c);
+    } else if (strcmp(mt, "tools/list") == 0) {
+      /* SSE response with one tool */
+      const char *sse =
+          "event: message\r\n"
+          "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{"
+          "\"name\":\"echo\",\"description\":\"HTTP echo\","
+          "\"inputSchema\":{\"type\":\"object\",\"properties\":{"
+          "\"n\":{\"type\":\"integer\"}}}}]}}\r\n\r\n";
+      /* id in SSE must match the request id */
+      cJSON *wrap = cJSON_CreateObject();
+      cJSON_AddStringToObject(wrap, "jsonrpc", "2.0");
+      cJSON_AddItemToObject(wrap, "id", cJSON_Duplicate(id, 1));
+      cJSON *res = cJSON_AddObjectToObject(wrap, "result");
+      cJSON *tools = cJSON_AddArrayToObject(res, "tools");
+      cJSON *t = cJSON_CreateObject();
+      cJSON_AddStringToObject(t, "name", "echo");
+      cJSON_AddStringToObject(t, "description", "HTTP echo");
+      cJSON *sch = cJSON_AddObjectToObject(t, "inputSchema");
+      cJSON_AddStringToObject(sch, "type", "object");
+      cJSON *props = cJSON_AddObjectToObject(sch, "properties");
+      cJSON *np = cJSON_AddObjectToObject(props, "n");
+      cJSON_AddStringToObject(np, "type", "integer");
+      cJSON_AddItemToArray(tools, t);
+      char *js = cJSON_PrintUnformatted(wrap);
+      char ssebuf[4096];
+      snprintf(ssebuf, sizeof(ssebuf),
+               "event: message\ndata: %s\n\n", js);
+      free(js);
+      cJSON_Delete(wrap);
+      http_send(c, 200, NULL, "text/event-stream", ssebuf);
+      (void)sse;
+    } else if (strcmp(mt, "tools/call") == 0) {
+      const cJSON *params = cJSON_GetObjectItemCaseSensitive(msg, "params");
+      const cJSON *args = cJSON_GetObjectItemCaseSensitive(params, "arguments");
+      char *a = cJSON_PrintUnformatted(args);
+      char text[512];
+      snprintf(text, sizeof(text), "http-args=%s", a ? a : "{}");
+      free(a);
+      cJSON *r = cJSON_CreateObject();
+      cJSON_AddStringToObject(r, "jsonrpc", "2.0");
+      cJSON_AddItemToObject(r, "id", cJSON_Duplicate(id, 1));
+      cJSON *res = cJSON_AddObjectToObject(r, "result");
+      cJSON *content = cJSON_AddArrayToObject(res, "content");
+      cJSON *it = cJSON_CreateObject();
+      cJSON_AddStringToObject(it, "type", "text");
+      cJSON_AddStringToObject(it, "text", text);
+      cJSON_AddItemToArray(content, it);
+      char *s = cJSON_PrintUnformatted(r);
+      http_send(c, 200, NULL, "application/json", s);
+      free(s);
+      cJSON_Delete(r);
+    } else {
+      http_send(c, 400, NULL, "application/json", "{\"error\":\"bad\"}");
+    }
+    cJSON_Delete(msg);
+    free(req);
+    test_sock_close(c);
+  }
+  return NULL;
+}
+
+static int http_start(void) {
+  test_sock_init();
+  g_http_listen = socket(AF_INET, SOCK_STREAM, 0);
+  if (g_http_listen == TEST_BAD_SOCK)
+    return -1;
+#ifndef _WIN32
+  int one = 1;
+  setsockopt(g_http_listen, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#endif
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof(a));
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (bind(g_http_listen, (struct sockaddr *)&a, sizeof(a)) != 0)
+    return -1;
+  if (listen(g_http_listen, 8) != 0)
+    return -1;
+  socklen_t al = sizeof(a);
+  if (getsockname(g_http_listen, (struct sockaddr *)&a, &al) != 0)
+    return -1;
+  g_http_port = ntohs(a.sin_port);
+  g_http_stop = 0;
+  return 0;
+}
 
 static int call(const char *tool, const char *k, const char *v,
                 cst_tool_result_t *r) {
@@ -199,6 +423,8 @@ int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "--server") == 0)
     return server();
 
+  curl_global_init(CURL_GLOBAL_DEFAULT);
+
   char self[OS_PATH_MAX];
   if (os_realpath(argv[0], self, sizeof(self)) != 0) {
     fprintf(stderr, "cannot resolve %s\n", argv[0]);
@@ -207,6 +433,12 @@ int main(int argc, char **argv) {
   if (os_temp_dir(g_tmp, sizeof(g_tmp)) != 0)
     snprintf(g_tmp, sizeof(g_tmp), ".");
   setenv("CST_TEST_SECRET", "s3cret", 1);
+  setenv("MCP_HTTP_TOKEN", "test-token", 1);
+
+  CHECK(http_start() == 0, "http fake listen");
+  pthread_t http_th;
+  CHECK(pthread_create(&http_th, NULL, http_serve, NULL) == 0, "http thread");
+
   char cfg[OS_PATH_MAX + 128];
   snprintf(cfg, sizeof(cfg),
            "{\"command\": \"%s\", \"args\": [\"--server\"], "
@@ -216,9 +448,19 @@ int main(int argc, char **argv) {
   CHECK(cst_mcp_add_config_json("fake", cfg, NULL, "user") == 0, "add fake");
   CHECK(cst_mcp_add_config_json("fake", cfg, NULL, "user") != 0,
         "duplicate name rejected");
-  CHECK(cst_mcp_add_config_json("remote", "{\"url\": \"https://x\"}", NULL,
+  /* closed port: connection refused quickly (not a long DNS timeout) */
+  CHECK(cst_mcp_add_config_json("remote",
+                                "{\"url\": \"http://127.0.0.1:1/mcp\"}", NULL,
                                 "user") == 0,
         "url server recorded");
+  char http_cfg[512];
+  snprintf(http_cfg, sizeof(http_cfg),
+           "{\"url\": \"http://127.0.0.1:%d/mcp\", "
+           "\"headers\": {\"Authorization\": \"Bearer ${MCP_HTTP_TOKEN}\", "
+           "\"X-Test-Header\": \"yes\"}, \"autoApprove\": true}",
+           g_http_port);
+  CHECK(cst_mcp_add_config_json("httpfake", http_cfg, NULL, "user") == 0,
+        "add http fake");
   CHECK(cst_mcp_add_config_json("ghost",
                                 "{\"command\": \"/nonexistent/cst-mcp\"}",
                                 NULL, "user") == 0,
@@ -229,10 +471,10 @@ int main(int argc, char **argv) {
         "disabled server recorded");
   int ready = -1, total = -1;
   cst_mcp_counts(&ready, &total);
-  CHECK(ready == 0 && total == 3, "counts before start (disabled excluded)");
+  CHECK(ready == 0 && total == 4, "counts before start (disabled excluded)");
 
   cst_mcp_start_all(g_tmp);
-  cst_mcp_wait_ready(10000);
+  cst_mcp_wait_ready(15000);
 
   cst_mcp_info_t mi[CST_MCP_MAX];
   int n = cst_mcp_info(mi, CST_MCP_MAX);
@@ -240,15 +482,30 @@ int main(int argc, char **argv) {
   CHECK(f && f->state == CST_MCP_READY && f->ntools == 7,
         "fake ready with 7 tools over two pages");
   const cst_mcp_info_t *rm = info_of("remote", mi, n);
-  CHECK(rm && rm->state == CST_MCP_FAILED && strstr(rm->error, "stdio"),
-        "url servers unsupported");
+  CHECK(rm && rm->state == CST_MCP_FAILED && rm->error[0],
+        "unreachable url fails");
+  const cst_mcp_info_t *hf = info_of("httpfake", mi, n);
+  CHECK(hf && hf->state == CST_MCP_READY && hf->ntools == 1,
+        "http fake ready with 1 tool");
+  CHECK(hf && strstr(hf->command, "127.0.0.1"), "http info shows url");
+  CHECK(g_http_got_custom, "custom header sent");
+  CHECK(g_http_got_proto, "MCP-Protocol-Version after initialize");
+  CHECK(g_http_got_session, "Mcp-Session-Id echoed on later requests");
   const cst_mcp_info_t *gh = info_of("ghost", mi, n);
   CHECK(gh && gh->state != CST_MCP_READY && gh->error[0],
         "missing command fails");
   const cst_mcp_info_t *of = info_of("off", mi, n);
   CHECK(of && of->state == CST_MCP_OFF, "disabled stays off");
   cst_mcp_counts(&ready, &total);
-  CHECK(ready == 1 && total == 3, "counts after start");
+  CHECK(ready == 2 && total == 4, "counts after start");
+
+  const cst_tool_def_t *hd = cst_tool_find("mcp__httpfake__echo");
+  CHECK(hd && hd->perm == CST_TP_READ, "http tool autoApprove -> read");
+  cst_tool_result_t hr;
+  call("mcp__httpfake__echo", "n", "7", &hr);
+  CHECK(hr.exit_code == 0 && hr.out && strstr(hr.out, "http-args={\"n\":7}"),
+        "http tools/call");
+  cst_tool_result_free(&hr);
 
   const cst_tool_def_t *d = cst_tool_find("mcp__fake__echo");
   CHECK(d && d->perm == CST_TP_READ && d->schema_json &&
@@ -344,6 +601,11 @@ int main(int argc, char **argv) {
   t0 = os_now_ms();
   cst_mcp_stop_all();
   CHECK(os_now_ms() - t0 < 3000, "stop is prompt");
+
+  g_http_stop = 1;
+  pthread_join(http_th, NULL);
+  test_sock_close(g_http_listen);
+  curl_global_cleanup();
 
   if (nfail) {
     fprintf(stderr, "test_mcp: %d failure(s)\n", nfail);
