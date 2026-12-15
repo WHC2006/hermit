@@ -7,8 +7,8 @@
 #
 # api_style selects the LLM transport backend:
 #   openai-compat | anthropic-messages | gemini-native
-# Only openai-compat is implemented in this build; other values
-# parse and list, but refuse at request time.
+# Implemented: openai-compat, anthropic-messages.
+# gemini-native parses/lists but refuses at request time (next slice).
 # Wire dialect chat|responses stays the separate `api` field.
 
 [providers.minimax]
@@ -53,6 +53,13 @@ default_model = "gpt-4.1-mini"
 models = ["gpt-4.1-mini", "gpt-4o"]
 api_style = "openai-compat"
 effort = "openai"
+
+[providers.anthropic]
+api_base = "https://api.anthropic.com"
+key_env = "ANTHROPIC_API_KEY"
+default_model = "claude-sonnet-4"
+models = ["claude-sonnet-4", "claude-opus-4", "claude-haiku-4"]
+api_style = "anthropic-messages"
 
 [providers.teamorouter]
 api_base = "https://api.teamorouter.com/v1"

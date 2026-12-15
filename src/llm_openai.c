@@ -9,6 +9,7 @@
 #include "os_compat.h"
 #include "cst_hermit_glyph.h"
 #include "cst_llm_retry.h"
+#include "llm_internal.h"
 
 #include <ctype.h>
 #include <curl/curl.h>
@@ -569,7 +570,7 @@ static const char *role_api(cst_role_t r) {
   return "user";
 }
 
-char *cst_llm_build_body(const cst_llm_request_t *req) {
+char *cst_llm_openai_build_body(const cst_llm_request_t *req) {
   if (!req || !req->model)
     return NULL;
   if (req->api_style == CST_API_RESPONSES)
@@ -1905,10 +1906,6 @@ static void sse_reset(sse_t *s) {
 
 /* --- record / replay ----------------------------------------------------- */
 
-static atomic_int g_trace_seq;
-
-void cst_llm_trace_reset(void) { atomic_store(&g_trace_seq, 0); }
-
 static void trace_path(const char *dir, int seq, const char *ext, char *out,
                        size_t n) {
   snprintf(out, n, "%s/%04d.%s", dir, seq, ext);
@@ -2002,8 +1999,8 @@ static void format_http_error(sse_t *s, long http, char *err, size_t err_sz) {
   cJSON_Delete(j);
 }
 
-int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
-                        size_t err_sz) {
+int cst_llm_openai_chat_stream(const cst_llm_request_t *req, char *err,
+                               size_t err_sz) {
   char dummy[8];
   if (!err || !err_sz) {
     err = dummy;
@@ -2019,13 +2016,13 @@ int cst_llm_chat_stream(const cst_llm_request_t *req, char *err,
   memset(st, 0, sizeof(*st));
   st->t_first_byte_ms = -1;
 
-  char *body = cst_llm_build_body(req);
+  char *body = cst_llm_openai_build_body(req);
   if (!body) {
     snprintf(err, err_sz, "cannot build request body");
     return -1;
   }
 
-  int seq = atomic_fetch_add(&g_trace_seq, 1);
+  int seq = cst_llm_trace_next();
   const char *rec_dir = hermit_getenv("RECORD_SSE");
   const char *rep_dir = hermit_getenv("REPLAY_SSE");
   if (rec_dir && rec_dir[0]) {

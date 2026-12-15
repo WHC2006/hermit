@@ -330,6 +330,9 @@ typedef struct {
   const char *api_base;
   const char *api_key;
   const char *model;
+  /* Transport backend (providers.toml api_style). Distinct from api_style
+   * below (OpenAI chat|responses wire). Default 0 = openai-compat. */
+  int proto_style; /* cst_proto_style_t */
   int api_style; /* cst_api_style_t: chat/completions or responses */
   const char *reasoning_effort; /* NULL = not sent */
   int (*request_gate)(void *);
