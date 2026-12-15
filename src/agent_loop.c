@@ -5,6 +5,7 @@
 #include "cJSON.h"
 #include "cst_attach.h"
 #include "cst_agent.h"
+#include "cst_models.h"
 #include "cst_mcp.h"
 #include "cst_metrics.h"
 #include "cst_parliament.h"
@@ -2313,6 +2314,11 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
 
     if (step > 0)
       sync_notes(a);
+    /* Refuse backends this build cannot speak (providers.toml api_style). */
+    if (cst_provider_proto_check(a->cfg.provider, err, err_sz) != 0) {
+      turn_free(&t);
+      break;
+    }
     req_msgs_t rm;
     if (agent_build_request_msgs(a, proto, nudge, &rm) != 0) {
       turn_free(&t);

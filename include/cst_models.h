@@ -3,15 +3,21 @@
 
 /* Model registry: what cst-agent knows about providers and models.
  *
- * Three layers, highest first, merged field by field:
- *   1. <config>/models.json        user overrides and extra providers
- *   2. <config>/models-cache/<provider>.json   GET /models metadata, exact id
- *   3. built-in data (src/models_builtin.json, embedded at build time)
+ * Layers, highest first, merged field by field:
+ *   1. <config>/providers.toml     user overrides / extra providers (TOML)
+ *   2. <config>/models.json        legacy user overrides (JSON, still read)
+ *   3. <config>/models-cache/<provider>.json   GET /models metadata, exact id
+ *   4. built-in data (src/providers.toml, embedded at build time)
  * then defaults (128000 tokens, vision unknown). Model rules match the name
  * without its "vendor/" prefix, case-insensitively: a plain "match" is a
  * prefix, one with '*' is a glob, one with '/' is tested against the full
  * id. Within a layer the most specific rule (most literal characters) that
  * sets a field wins, so table order does not matter.
+ *
+ * Provider transport backend is providers.toml `api_style`
+ * (openai-compat | anthropic-messages | gemini-native). Only openai-compat
+ * is implemented; other values parse and list but refuse at request time.
+ * That field is distinct from OpenAI wire dialect chat|responses (`api`).
  *
  * CST_CTX_TOKENS, CST_PRICE, CST_MODELS and CST_NO_CACHE_HINTS still
  * override everything. */
@@ -21,6 +27,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* LLM transport backend (providers.toml api_style). Not cst_api_style_t. */
+typedef enum {
+  CST_PROTO_OPENAI_COMPAT = 0,
+  CST_PROTO_ANTHROPIC_MESSAGES = 1,
+  CST_PROTO_GEMINI_NATIVE = 2,
+  CST_PROTO_UNKNOWN = -1
+} cst_proto_style_t;
 
 typedef struct {
   long context;    /* tokens */
@@ -71,16 +85,28 @@ int cst_models_cache_load(const char *provider, cst_model_meta_t *out, int max,
 int cst_provider_models(const cst_provider_t *p, char out[][128], int max);
 /* Where a provider entry came from: "built-in" or "user". */
 const char *cst_provider_source(const cst_provider_t *p);
-/* The user file's path (it may not exist). */
-int cst_models_user_path(char *out, size_t out_sz);
+/* Transport backend for a provider entry (default openai-compat). */
+cst_proto_style_t cst_provider_proto_style(const cst_provider_t *p);
+/* Canonical name: "openai-compat", "anthropic-messages", ... */
+const char *cst_provider_proto_name(const cst_provider_t *p);
+/* 1 when this build can talk to the provider (openai-compat only today). */
+int cst_provider_proto_supported(const cst_provider_t *p);
+/* Fill err when the named provider's api_style is not implemented. 0 / -1. */
+int cst_provider_proto_check(const char *provider, char *err, size_t err_sz);
 
-/* Add or replace a provider in the user file (layer 1 above) and reload the
+/* Legacy JSON user file path (<config>/models.json; may not exist). */
+int cst_models_user_path(char *out, size_t out_sz);
+/* Preferred TOML user override path (<config>/providers.toml). */
+int cst_providers_user_path(char *out, size_t out_sz);
+
+/* Add or replace a provider in the legacy user JSON file and reload the
  * registry: this is how a provider the presets do not know becomes one.
  * name is 1-31 characters of letters, digits, '.', '_' or '-'; api_base is
  * required; key_env names the variable its key may come from; default_model
  * and models[] are what the model picker offers (a fetched /models list still
  * wins). An entry with a preset's name overrides that preset, everything else
- * in the file (model rules) is kept. 0, or -1 with err filled. */
+ * in the file (model rules) is kept. New entries get api_style=openai-compat.
+ * 0, or -1 with err filled. */
 int cst_models_user_set_provider(const char *name, const char *api_base,
                                  const char *key_env,
                                  const char *default_model,
@@ -93,11 +119,17 @@ int cst_models_user_drop_provider(const char *name, char *err, size_t err_sz);
 /* Drop everything and read the built-in data, the user file and the caches
  * again. Provider pointers stay valid but may name another provider. */
 void cst_models_reload(void);
-/* Tests: load these documents instead of the built-in data and the user
- * file (NULL = none). Caches still come from <config>. 0, or -1 with err. */
+/* Tests / tooling: load these documents instead of the built-in data and the
+ * user files (NULL = none). Each blob may be TOML or JSON (auto-detected).
+ * Caches still come from <config>. 0, or -1 with err. */
+int cst_models_load(const char *builtin_text, const char *user_text, char *err,
+                    size_t err_sz);
+/* Same as cst_models_load (kept for existing tests). */
 int cst_models_load_json(const char *builtin_json, const char *user_json,
                          char *err, size_t err_sz);
-/* The embedded built-in document. */
+/* The embedded built-in providers.toml text. */
+const char *cst_models_builtin(void);
+/* Alias of cst_models_builtin (historical name; value is TOML). */
 const char *cst_models_builtin_json(void);
 /* Problems found while loading (bad user file...), or "". */
 const char *cst_models_load_error(void);

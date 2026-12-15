@@ -1,6 +1,6 @@
 #!/bin/sh
 # Embed web/ into .gen/web_assets.inc as C byte arrays (the same trick the
-# Makefile uses for src/models_builtin.json). POSIX sh on purpose: the musl
+# Makefile uses for src/providers.toml). POSIX sh on purpose: the musl
 # and busybox build environments have no bash.  Usage:
 #   sh scripts/embed_web.sh [out.inc] [web-dir]
 set -eu

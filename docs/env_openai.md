@@ -79,7 +79,27 @@ hermit --provider openai --model gpt-6-luna          # 内置规则已标 api=re
 CST_API_STYLE=responses hermit --api-base https://your-gateway/v1
 ```
 
-`<config>/models.json` 里同样可写：provider 级 `"api": "responses"`，或模型规则
+覆盖/追加提供商与模型规则时，优先写 `<config>/providers.toml`（内置表见
+`src/providers.toml`，构建时嵌入二进制）：
+
+```toml
+[providers.local]
+api_base = "http://127.0.0.1:8000/v1"
+key_env = "LOCAL_KEY"
+default_model = "qwen3-32b"
+models = ["qwen3-32b"]
+api_style = "openai-compat"   # openai-compat | anthropic-messages | gemini-native
+                              # 目前仅 openai-compat 可对话；其它值可解析/列出，请求时拒绝
+
+[[models]]
+match = "gpt-6"
+api = "responses"             # OpenAI 线协议（chat|responses），与上面的 api_style 不同
+```
+
+路径：Linux/macOS/Termux 为 `$XDG_CONFIG_HOME/hermit/providers.toml`（默认
+`~/.config/hermit/providers.toml`），Windows 为 `%APPDATA%\hermit\providers.toml`。
+同名字段覆盖内置；新 name 追加。旧的 `<config>/models.json` 仍会读入，但优先级低于
+`providers.toml`。JSON 里同样可写 provider 级 `"api": "responses"`，或模型规则
 `{"match": "gpt-6", "api": "responses"}`。
 
 两条线的差异由运行时自动转换，提示词/工具定义不需要改：

@@ -61,7 +61,7 @@ static void usage(const char *argv0) {
           "      --migrate-store   move sessions written by an older version\n"
           "                        into one directory per session, and exit\n"
           "      --list-models [P] what is known about each provider's models\n"
-          "                        (built-in, <config>/models.json, GET /models)\n"
+          "                        (built-in, <config>/providers.toml, GET /models)\n"
           "  -A, --approval MODE   ask | auto (default: edits run, shell in\n"
           "                        the sandbox or by safe rules) | yolo\n"
           "  -y, --yolo            same as --approval yolo (this run only)\n"
@@ -161,15 +161,23 @@ static void list_one_model(const char *provider, const char *id,
   printf("  %-40s %-18s %-8s%s  [%s]\n", id, tag, where, price, mi.source);
 }
 
-/* --list-models [provider]: the merged registry, to check models.json. */
+/* --list-models [provider]: the merged registry, to check providers.toml. */
 static int list_models(const char *only) {
   char user[1100] = "";
-  cst_models_user_path(user, sizeof(user));
+  cst_providers_user_path(user, sizeof(user));
   FILE *uf = user[0] ? fopen(user, "rb") : NULL;
-  printf("user file: %s%s\n", user[0] ? user : "(no config dir)",
+  printf("providers.toml: %s%s\n", user[0] ? user : "(no config dir)",
          uf ? "" : " (none)");
   if (uf)
     fclose(uf);
+  char legacy[1100] = "";
+  if (cst_models_user_path(legacy, sizeof(legacy)) == 0) {
+    FILE *lf = fopen(legacy, "rb");
+    if (lf) {
+      printf("models.json (legacy): %s\n", legacy);
+      fclose(lf);
+    }
+  }
   if (cst_models_load_error()[0])
     printf("warning: %s\n", cst_models_load_error());
   int shown = 0;

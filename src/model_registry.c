@@ -1,6 +1,7 @@
 #include "cst_models.h"
 #include "cst_util.h"
 #include "cst_hermit_glyph.h"
+#include "cst_toml.h"
 
 #include "cJSON.h"
 #include "os_compat.h"
@@ -17,6 +18,7 @@ static const char BUILTIN[] = {
 #include "models_builtin.inc"
     0};
 
+const char *cst_models_builtin(void) { return BUILTIN; }
 const char *cst_models_builtin_json(void) { return BUILTIN; }
 
 #define MAX_PROV 32
@@ -31,7 +33,8 @@ typedef struct {
   char key_env[64];
   int passback, prefix;
   char effort[16]; /* "", "passthrough", "openai" */
-  char api[12];    /* "", "chat", "responses" */
+  char api[12];    /* "", "chat", "responses" (OpenAI wire dialect) */
+  char proto[24];  /* api_style: openai-compat | anthropic-messages | ... */
   char models[MAX_PMODELS][128];
   int nmodels;
   const char *source;
@@ -131,6 +134,11 @@ static void parse_providers(const cJSON *obj, const char *source) {
       snprintf(p->effort, sizeof(p->effort), "%s", s);
     if ((s = jstr(it, "api")))
       snprintf(p->api, sizeof(p->api), "%s", s);
+    /* Transport backend. Missing → openai-compat (existing presets). */
+    if ((s = jstr(it, "api_style")))
+      snprintf(p->proto, sizeof(p->proto), "%s", s);
+    else if (!p->proto[0])
+      snprintf(p->proto, sizeof(p->proto), "openai-compat");
     const cJSON *b = cJSON_GetObjectItemCaseSensitive(it, "reasoning_passback");
     if (cJSON_IsBool(b))
       p->passback = cJSON_IsTrue(b);
@@ -213,12 +221,19 @@ static int parse_rule(const cJSON *o, rule_t *r) {
   return 0;
 }
 
-static int parse_doc(const char *json, int user, char *err, size_t err_sz) {
-  cJSON *doc = cJSON_Parse(json);
-  if (!cJSON_IsObject(doc)) {
-    cJSON_Delete(doc);
-    snprintf(err, err_sz, "not a JSON object");
-    return -1;
+static int parse_doc(const char *text, int user, char *err, size_t err_sz) {
+  cJSON *doc = NULL;
+  if (cst_text_looks_json(text)) {
+    doc = cJSON_Parse(text);
+    if (!cJSON_IsObject(doc)) {
+      cJSON_Delete(doc);
+      snprintf(err, err_sz, "not a JSON object");
+      return -1;
+    }
+  } else {
+    doc = cst_toml_parse(text, err, err_sz);
+    if (!doc)
+      return -1;
   }
   parse_providers(cJSON_GetObjectItemCaseSensitive(doc, "providers"),
                   user ? "user" : "built-in");
@@ -345,6 +360,14 @@ int cst_models_user_path(char *out, size_t out_sz) {
   return w > 0 && (size_t)w < out_sz ? 0 : -1;
 }
 
+int cst_providers_user_path(char *out, size_t out_sz) {
+  char dir[1024];
+  if (os_config_dir(dir, sizeof(dir)) != 0)
+    return -1;
+  int w = snprintf(out, out_sz, "%s/providers.toml", dir);
+  return w > 0 && (size_t)w < out_sz ? 0 : -1;
+}
+
 /* --- the user file: providers the presets do not know -------------------- */
 
 static int valid_provider_name(const char *name) {
@@ -441,6 +464,7 @@ int cst_models_user_set_provider(const char *name, const char *api_base,
     providers = cJSON_AddObjectToObject(doc, "providers");
   cJSON *entry = cJSON_CreateObject();
   cJSON_AddStringToObject(entry, "api_base", api_base);
+  cJSON_AddStringToObject(entry, "api_style", "openai-compat");
   if (key_env && key_env[0])
     cJSON_AddStringToObject(entry, "key_env", key_env);
   if (default_model && default_model[0])
@@ -501,18 +525,26 @@ int cst_models_user_drop_provider(const char *name, char *err, size_t err_sz) {
   return rc == 0 ? found : -1;
 }
 
+static void load_user_file_locked(const char *path, char *e, size_t e_sz) {
+  char *text = read_file(path);
+  if (!text)
+    return;
+  if (parse_doc(text, 1, e, e_sz) != 0)
+    snprintf(R.err, sizeof(R.err), "%s: %s", path, e);
+  free(text);
+}
+
 static void load_default_locked(void) {
   reset_locked();
   char e[128];
   if (parse_doc(BUILTIN, 0, e, sizeof(e)) != 0)
-    snprintf(R.err, sizeof(R.err), "built-in model data: %s", e);
+    snprintf(R.err, sizeof(R.err), "built-in providers.toml: %s", e);
   char path[1100];
-  char *user = cst_models_user_path(path, sizeof(path)) == 0
-                   ? read_file(path)
-                   : NULL;
-  if (user && parse_doc(user, 1, e, sizeof(e)) != 0)
-    snprintf(R.err, sizeof(R.err), "%s: %s", path, e);
-  free(user);
+  /* Legacy JSON first, then providers.toml so the TOML file wins on overlap. */
+  if (cst_models_user_path(path, sizeof(path)) == 0)
+    load_user_file_locked(path, e, sizeof(e));
+  if (cst_providers_user_path(path, sizeof(path)) == 0)
+    load_user_file_locked(path, e, sizeof(e));
   load_caches_locked();
   R.loaded = 1;
 }
@@ -528,8 +560,8 @@ void cst_models_reload(void) {
   pthread_mutex_unlock(&g_mu);
 }
 
-int cst_models_load_json(const char *builtin_json, const char *user_json,
-                         char *err, size_t err_sz) {
+int cst_models_load(const char *builtin_text, const char *user_text, char *err,
+                    size_t err_sz) {
   char dummy[8];
   if (!err || !err_sz) {
     err = dummy;
@@ -539,14 +571,19 @@ int cst_models_load_json(const char *builtin_json, const char *user_json,
   pthread_mutex_lock(&g_mu);
   reset_locked();
   int rc = 0;
-  if (builtin_json && parse_doc(builtin_json, 0, err, err_sz) != 0)
+  if (builtin_text && parse_doc(builtin_text, 0, err, err_sz) != 0)
     rc = -1;
-  if (rc == 0 && user_json && parse_doc(user_json, 1, err, err_sz) != 0)
+  if (rc == 0 && user_text && parse_doc(user_text, 1, err, err_sz) != 0)
     rc = -1;
   load_caches_locked();
   R.loaded = 1;
   pthread_mutex_unlock(&g_mu);
   return rc;
+}
+
+int cst_models_load_json(const char *builtin_json, const char *user_json,
+                         char *err, size_t err_sz) {
+  return cst_models_load(builtin_json, user_json, err, err_sz);
 }
 
 const char *cst_models_load_error(void) {
@@ -605,6 +642,59 @@ const char *cst_provider_source(const cst_provider_t *p) {
     if (p == &R.prov[i].pub)
       return R.prov[i].source ? R.prov[i].source : "built-in";
   return "";
+}
+
+static const prov_t *prov_of(const cst_provider_t *p) {
+  for (int i = 0; p && i < MAX_PROV; i++)
+    if (p == &R.prov[i].pub)
+      return &R.prov[i];
+  return NULL;
+}
+
+static cst_proto_style_t proto_from_name(const char *s) {
+  if (!s || !s[0] || strcmp(s, "openai-compat") == 0)
+    return CST_PROTO_OPENAI_COMPAT;
+  if (strcmp(s, "anthropic-messages") == 0)
+    return CST_PROTO_ANTHROPIC_MESSAGES;
+  if (strcmp(s, "gemini-native") == 0)
+    return CST_PROTO_GEMINI_NATIVE;
+  return CST_PROTO_UNKNOWN;
+}
+
+cst_proto_style_t cst_provider_proto_style(const cst_provider_t *p) {
+  const prov_t *pr = prov_of(p);
+  return proto_from_name(pr ? pr->proto : NULL);
+}
+
+const char *cst_provider_proto_name(const cst_provider_t *p) {
+  const prov_t *pr = prov_of(p);
+  if (pr && pr->proto[0])
+    return pr->proto;
+  return "openai-compat";
+}
+
+int cst_provider_proto_supported(const cst_provider_t *p) {
+  return cst_provider_proto_style(p) == CST_PROTO_OPENAI_COMPAT;
+}
+
+int cst_provider_proto_check(const char *provider, char *err, size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  const cst_provider_t *p = provider && provider[0] ? cst_provider_find(provider)
+                                                    : NULL;
+  if (!p)
+    return 0; /* unknown name: other code paths report that */
+  if (cst_provider_proto_supported(p))
+    return 0;
+  snprintf(err, err_sz,
+           "provider '%s' uses api_style=%s, which this build does not "
+           "implement yet (only openai-compat)",
+           p->name, cst_provider_proto_name(p));
+  return -1;
 }
 
 int cst_provider_models(const cst_provider_t *p, char out[][128], int max) {

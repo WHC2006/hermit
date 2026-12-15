@@ -2,7 +2,6 @@
  * the fetched cache and the env overrides. */
 #define _POSIX_C_SOURCE 200809L
 
-#include "cJSON.h"
 #include "cst_agent.h"
 #include "cst_models.h"
 #include "cst_test_util.h"
@@ -24,9 +23,9 @@ static int nfail;
   } while (0)
 
 static void test_builtin(void) {
-  cJSON *doc = cJSON_Parse(cst_models_builtin_json());
-  EXPECT(cJSON_IsObject(doc), "embedded built-in JSON parses");
-  cJSON_Delete(doc);
+  EXPECT(cst_models_builtin()[0] == '#', "embedded built-in is TOML");
+  EXPECT(strstr(cst_models_builtin(), "[providers.minimax]") != NULL,
+         "builtin has providers.minimax");
   EXPECT(cst_models_load_error()[0] == 0, "no load error");
   EXPECT(cst_provider_count() >= 4, "built-in providers");
   const cst_provider_t *p = cst_provider_at(0);
@@ -36,6 +35,12 @@ static void test_builtin(void) {
              strcmp(p->key_env, "DEEPSEEK_API_KEY") == 0 &&
              strcmp(cst_provider_source(p), "built-in") == 0,
          "deepseek preset");
+  EXPECT(cst_provider_proto_style(p) == CST_PROTO_OPENAI_COMPAT &&
+             cst_provider_proto_supported(p),
+         "deepseek is openai-compat");
+  EXPECT(strcmp(cst_provider_proto_name(cst_provider_find("gemini")),
+                "openai-compat") == 0,
+         "gemini preset stays openai-compat endpoint");
 
   cst_model_info_t mi;
   /* most specific rule per field: price from deepseek-v4-pro, context from
@@ -110,9 +115,9 @@ static const char *USER_JSON =
 
 static void test_user(void) {
   char err[256];
-  EXPECT(cst_models_load_json(cst_models_builtin_json(), USER_JSON, err,
-                              sizeof(err)) == 0,
-         "load with user file");
+  EXPECT(cst_models_load(cst_models_builtin(), USER_JSON, err, sizeof(err)) ==
+             0,
+         "load with legacy JSON user file");
   const cst_provider_t *ds = cst_provider_find("deepseek");
   EXPECT(ds && strcmp(ds->api_base, "https://proxy.example/v1") == 0 &&
              strcmp(ds->model, "deepseek-flash") == 0 &&
@@ -146,14 +151,76 @@ static void test_user(void) {
     seen += strcmp(names[i], "my-vl") == 0;
   EXPECT(seen == 1, "picker list includes user models");
 
-  EXPECT(cst_models_load_json(cst_models_builtin_json(), "{not json", err,
-                              sizeof(err)) != 0 &&
+  EXPECT(cst_models_load(cst_models_builtin(), "{not json", err, sizeof(err)) !=
+             0 &&
              err[0],
          "bad user file reported");
 }
 
+static const char *USER_TOML =
+    "[providers.deepseek]\n"
+    "api_base = \"https://toml-proxy.example/v1\"\n"
+    "\n"
+    "[providers.claude]\n"
+    "api_base = \"https://api.anthropic.com\"\n"
+    "key_env = \"ANTHROPIC_API_KEY\"\n"
+    "default_model = \"claude-sonnet-4\"\n"
+    "models = [\"claude-sonnet-4\"]\n"
+    "api_style = \"anthropic-messages\"\n"
+    "\n"
+    "[[models]]\n"
+    "match = \"claude-sonnet\"\n"
+    "context = 200000\n";
+
+static void test_user_toml(void) {
+  char err[256];
+  EXPECT(cst_models_load(cst_models_builtin(), USER_TOML, err, sizeof(err)) ==
+             0,
+         "load providers.toml override");
+  const cst_provider_t *ds = cst_provider_find("deepseek");
+  EXPECT(ds && strcmp(ds->api_base, "https://toml-proxy.example/v1") == 0 &&
+             strcmp(ds->model, "deepseek-flash") == 0,
+         "TOML overrides one field");
+  const cst_provider_t *cl = cst_provider_find("claude");
+  EXPECT(cl && strcmp(cl->model, "claude-sonnet-4") == 0, "TOML adds provider");
+  EXPECT(cst_provider_proto_style(cl) == CST_PROTO_ANTHROPIC_MESSAGES, "style");
+  EXPECT(!cst_provider_proto_supported(cl), "anthropic not implemented yet");
+  EXPECT(cst_provider_proto_check("claude", err, sizeof(err)) != 0 &&
+             strstr(err, "anthropic-messages"),
+         "proto check explains refusal");
+  EXPECT(cst_provider_proto_check("deepseek", err, sizeof(err)) == 0,
+         "openai-compat ok");
+
+  /* File on disk: providers.toml wins over models.json */
+  char path[1100], jpath[1100], dir[1100];
+  EXPECT(cst_providers_user_path(path, sizeof(path)) == 0, "user toml path");
+  EXPECT(cst_models_user_path(jpath, sizeof(jpath)) == 0, "legacy path");
+  snprintf(dir, sizeof(dir), "%s", path);
+  char *slash = strrchr(dir, '/');
+  if (slash)
+    *slash = 0;
+  EXPECT(os_mkdir_p(dir, 0700) == 0, "config dir");
+  FILE *f = fopen(path, "wb");
+  EXPECT(f != NULL, "write providers.toml");
+  if (f) {
+    fputs("[providers.minimax]\napi_base = \"https://from-toml/v1\"\n", f);
+    fclose(f);
+  }
+  f = fopen(jpath, "wb");
+  EXPECT(f != NULL, "write models.json");
+  if (f) {
+    fputs("{\"providers\":{\"minimax\":{\"api_base\":\"https://from-json/v1\"}}}",
+          f);
+    fclose(f);
+  }
+  cst_models_reload();
+  const cst_provider_t *mm = cst_provider_find("minimax");
+  EXPECT(mm && strcmp(mm->api_base, "https://from-toml/v1") == 0,
+         "providers.toml beats models.json");
+}
+
 static void test_cache(void) {
-  cst_models_load_json(cst_models_builtin_json(), NULL, NULL, 0);
+  cst_models_load(cst_models_builtin(), NULL, NULL, 0);
   cst_model_meta_t m[3];
   memset(m, 0, sizeof(m));
   snprintf(m[0].id, sizeof(m[0].id), "anthropic/claude-sonnet-4");
@@ -204,7 +271,7 @@ static void test_cache(void) {
 }
 
 static void test_env(void) {
-  cst_models_load_json(cst_models_builtin_json(), NULL, NULL, 0);
+  cst_models_load(cst_models_builtin(), NULL, NULL, 0);
   setenv("CST_CTX_TOKENS", "4242", 1);
   setenv("CST_PRICE", "1,0.5,3", 1);
   cst_model_info_t mi;
@@ -254,6 +321,7 @@ int main(void) {
   unsetenv("CST_NO_CACHE_HINTS");
   test_builtin();
   test_user();
+  test_user_toml();
   test_cache();
   test_env();
   test_rmrf(root);

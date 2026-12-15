@@ -158,7 +158,7 @@ CORE_SRC = \
 	src/creds.c src/provider_switch.c \
 	src/update.c \
 	src/mm_tool.c \
-	src/models.c src/model_registry.c \
+	src/models.c src/model_registry.c src/toml_mini.c \
 	src/metrics.c \
 	src/math_kernel.c \
 	src/cst_i128.c \
@@ -196,6 +196,8 @@ CORE_OBJ = $(CORE_SRC:.c=.o)
 CST_CORE_LIB = libcstcore.a
 # Generated embeds; per-file .d files (from -MMD) track the rest.
 GEN_INCS = .gen/models_builtin.inc .gen/web_assets.inc
+# models_builtin.inc is generated from src/providers.toml (name kept for
+# include path stability in model_registry.c).
 DEPFILES = $(OBJ:.o=.d)
 
 TESTS = \
@@ -232,6 +234,7 @@ TESTS = \
 	tests/test_ctx_budget \
 	tests/test_models \
 	tests/test_model_registry \
+	tests/test_toml_mini \
 	tests/test_provider_switch \
 	tests/test_sandbox \
 	tests/test_keymap \
@@ -338,8 +341,8 @@ hermit-font:
 	@python3 scripts/build_hermit_font.py || \
 	  echo "hermit-font: skipped (need Pillow+fonttools; try: nix-shell -p python3Packages.pillow python3Packages.fonttools)"
 
-# Built-in model data as a C byte list (included by model_registry.c).
-.gen/models_builtin.inc: src/models_builtin.json
+# Built-in providers.toml as a C byte list (included by model_registry.c).
+.gen/models_builtin.inc: src/providers.toml
 	@mkdir -p .gen
 	od -An -v -tx1 $< | sed 's/\([0-9a-f][0-9a-f]\)/0x\1,/g' > $@.tmp && mv $@.tmp $@
 

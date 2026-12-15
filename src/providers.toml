@@ -1,0 +1,318 @@
+# Built-in provider presets and model capability rules.
+# Embedded at build time. User overrides (field merge / append):
+#   Linux/macOS/Termux: $XDG_CONFIG_HOME/hermit/providers.toml
+#                       (default ~/.config/hermit/providers.toml)
+#   Windows:            %APPDATA%\hermit\providers.toml
+# Legacy <config>/models.json is still read (lower precedence).
+#
+# api_style selects the LLM transport backend:
+#   openai-compat | anthropic-messages | gemini-native
+# Only openai-compat is implemented in this build; other values
+# parse and list, but refuse at request time.
+# Wire dialect chat|responses stays the separate `api` field.
+
+[providers.minimax]
+api_base = "https://api.minimax.cn/v1"
+key_env = "MINIMAX_API_KEY"
+default_model = "MiniMax-M2.7"
+models = ["MiniMax-M2.7", "MiniMax-M2.5"]
+api_style = "openai-compat"
+
+[providers.deepseek]
+api_base = "https://api.deepseek.com/v1"
+key_env = "DEEPSEEK_API_KEY"
+default_model = "deepseek-flash"
+models = ["deepseek-flash", "deepseek-v4-pro"]
+api_style = "openai-compat"
+reasoning_passback = true
+prefix_completion = true
+effort = "passthrough"
+
+[providers.kimi]
+api_base = "https://api.moonshot.ai/v1"
+key_env = "MOONSHOT_API_KEY"
+default_model = "kimi-k3"
+models = ["kimi-k3", "kimi-k2.6", "kimi-k2.7-code"]
+api_style = "openai-compat"
+reasoning_passback = true
+effort = "kimi"
+
+[providers.kimi-code]
+api_base = "https://api.kimi.ai/coding/v1"
+key_env = "KIMI_API_KEY"
+default_model = "k3"
+models = ["k3", "k3-256k", "kimi-for-coding", "kimi-for-coding-highspeed"]
+api_style = "openai-compat"
+reasoning_passback = true
+effort = "kimi"
+
+[providers.openai]
+api_base = "https://api.openai.com/v1"
+key_env = "OPENAI_API_KEY"
+default_model = "gpt-4.1-mini"
+models = ["gpt-4.1-mini", "gpt-4o"]
+api_style = "openai-compat"
+effort = "openai"
+
+[providers.teamorouter]
+api_base = "https://api.teamorouter.com/v1"
+key_env = "TEAMOROUTER_API_KEY"
+default_model = ""
+api_style = "openai-compat"
+
+[providers.gemini]
+api_base = "https://generativelanguage.googleapis.com/v1beta/openai"
+key_env = "GEMINI_API_KEY"
+default_model = "gemini-3.6-flash"
+models = ["gemini-3.6-flash", "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.1-pro-preview", "gemini-3.5-flash"]
+api_style = "openai-compat"
+effort = "gemini"
+
+[providers.tokenhub]
+api_base = "https://tokenhub.tencentmaas.com/v1"
+key_env = "TOKENHUB_API_KEY"
+default_model = "hy3"
+models = ["hy4-preview", "hy3", "deepseek-v4-flash", "deepseek-v4-pro", "deepseek-v3", "glm-5.3-flash", "kimi-k3", "minimax-m2.7"]
+api_style = "openai-compat"
+effort = "passthrough"
+
+[[models]]
+match = "deepseek"
+context = 1000000
+vision = false
+price = { currency = "¥", miss = 2, hit = 0.04, out = 8, offpeak_half = true }
+
+[[models]]
+match = "deepseek-flash"
+vision = true
+
+[[models]]
+match = "deepseek-chat"
+vision = true
+
+[[models]]
+match = "deepseek-reasoner"
+vision = true
+
+[[models]]
+match = "deepseek-v4-pro"
+price = { currency = "¥", miss = 9, hit = 0.3, out = 27, offpeak_half = true }
+
+[[models]]
+match = "deepseek-vl"
+vision = true
+
+[[models]]
+match = "minimax"
+context = 196608
+vision = false
+
+[[models]]
+match = "gpt-"
+cache = "openai"
+
+[[models]]
+match = "gpt-4.1"
+context = 1047576
+vision = true
+price = { currency = "$", miss = 2, hit = 0.5, out = 8 }
+
+[[models]]
+match = "gpt-4.1-mini"
+price = { currency = "$", miss = 0.4, hit = 0.1, out = 1.6 }
+
+[[models]]
+match = "gpt-4o"
+context = 128000
+vision = true
+price = { currency = "$", miss = 2.5, hit = 1.25, out = 10 }
+
+[[models]]
+match = "gpt-4o-mini"
+price = { currency = "$", miss = 0.15, hit = 0.075, out = 0.6 }
+
+[[models]]
+match = "gpt-5"
+context = 400000
+vision = true
+reasoning = true
+
+[[models]]
+match = "gpt-6"
+context = 400000
+vision = true
+reasoning = true
+api = "responses"
+
+[[models]]
+match = "o1"
+vision = true
+cache = "openai"
+reasoning = true
+
+[[models]]
+match = "o3"
+context = 200000
+vision = true
+cache = "openai"
+reasoning = true
+
+[[models]]
+match = "o4"
+context = 200000
+vision = true
+cache = "openai"
+reasoning = true
+
+[[models]]
+match = "anthropic/"
+cache = "anthropic"
+
+[[models]]
+match = "claude"
+context = 200000
+vision = true
+cache = "anthropic"
+
+[[models]]
+match = "claude-sonnet"
+price = { currency = "$", miss = 3, hit = 0.3, write = 3.75, out = 15 }
+
+[[models]]
+match = "gemini"
+context = 1048576
+vision = true
+reasoning = true
+
+[[models]]
+match = "gemini-*image*"
+context = 65536
+reasoning = false
+
+[[models]]
+match = "grok"
+context = 256000
+
+[[models]]
+match = "grok-4"
+vision = true
+
+[[models]]
+match = "qwen"
+context = 131072
+
+[[models]]
+match = "glm"
+context = 128000
+
+[[models]]
+match = "glm-*v*"
+vision = true
+
+[[models]]
+match = "kimi"
+context = 131072
+
+[[models]]
+match = "kimi-k3"
+context = 1048576
+vision = true
+reasoning = true
+
+[[models]]
+match = "kimi-k2.6"
+context = 262144
+vision = true
+reasoning = true
+
+[[models]]
+match = "kimi-k2.7-code"
+context = 262144
+reasoning = true
+
+[[models]]
+match = "k3"
+context = 1048576
+vision = true
+reasoning = true
+
+[[models]]
+match = "k3-256k"
+context = 262144
+reasoning = true
+
+[[models]]
+match = "kimi-for-coding"
+context = 1048576
+reasoning = true
+
+[[models]]
+match = "kimi-for-coding-highspeed"
+context = 262144
+reasoning = true
+
+[[models]]
+match = "pixtral"
+vision = true
+
+[[models]]
+match = "llava"
+vision = true
+
+[[models]]
+match = "*-vl*"
+vision = true
+
+[[models]]
+match = "*vision*"
+vision = true
+
+[[models]]
+match = "hunyuan"
+context = 256000
+
+[[models]]
+match = "hy3"
+context = 262144
+reasoning = true
+
+[[models]]
+match = "hy4"
+context = 1048576
+reasoning = true
+
+[[models]]
+match = "hy-role"
+context = 32768
+
+[[models]]
+match = "hy-mt2"
+context = 8192
+
+[[models]]
+match = "deepseek-v4-flash"
+context = 1048576
+vision = true
+reasoning = true
+
+[[models]]
+match = "glm-5"
+context = 1048576
+reasoning = true
+
+[[models]]
+match = "glm-5*flash*"
+vision = true
+
+[[models]]
+match = "minimax-m"
+context = 1048576
+reasoning = true
+
+[[models]]
+match = "minimax-m2.7"
+context = 204800
+
+[[models]]
+match = "kinfra-text-embedding"
+context = 32000

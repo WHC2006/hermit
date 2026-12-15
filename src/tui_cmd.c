@@ -560,8 +560,9 @@ void cmd_provider(tui_t *t, char *arg, int *quit) {
       const cst_provider_t *q = cst_provider_at(i);
       snprintf(items[i], 128, "%-11.24s %.48s  (%.24s%s)", q->name,
                q->api_base, q->model[0] ? q->model : "models from API",
-               strcmp(cst_provider_source(q), "user") == 0 ? " · models.json"
-                                                           : "");
+               strcmp(cst_provider_source(q), "user") == 0
+                   ? " · user override"
+                   : "");
       if (strcmp(q->name, cfg->provider) == 0)
         cur_idx = i;
     }

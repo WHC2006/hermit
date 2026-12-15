@@ -127,8 +127,10 @@ Cross builds: `scripts/package_linux.sh x86_64|x86|aarch64`,
   with password-derived keys and revision ordering.
 
 Provider presets cover the OpenAI-compatible endpoints of MiniMax, DeepSeek,
-Kimi, OpenAI, Gemini, TeamoRouter and Tencent TokenHub; extra providers and
-model metadata go in `<config>/models.json`.
+Kimi, OpenAI, Gemini, TeamoRouter and Tencent TokenHub. Built-in data lives in
+`src/providers.toml` (embedded); override or add providers in
+`<config>/providers.toml`. Legacy `<config>/models.json` is still read at
+lower precedence.
 
 ## Layout
 
