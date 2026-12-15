@@ -118,8 +118,8 @@ body {
 }
 
 .plan-build button[aria-pressed="true"] {
-  background: var(--h-accent-soft);
-  color: var(--h-fg);
+  background: var(--h-accent);
+  color: #04140a;
   font-weight: 600;
 }
 
@@ -369,15 +369,24 @@ body {
   display: none;
   position: absolute;
   left: 50%;
-  top: 42%;
-  transform: translate(-50%, -50%);
+  top: min(28%, 160px);
+  transform: translateX(-50%);
   width: min(28rem, calc(100% - 2rem));
+  max-height: calc(100% - 260px);
+  overflow: auto;
   z-index: 2;
   pointer-events: none;
 }
 
-.chat-host:has([class*="welcome"]) .hermit-welcome-tools {
+/* OpenUI keeps *welcome* classes on the composer — only show when empty thread. */
+.chat-host:not(:has(.hermit-user)):not(:has(.hermit-assistant)):has(
+    [class*="welcome"]
+  )
+  .hermit-welcome-tools {
   display: block;
+}
+
+.hermit-welcome-tools .hermit-start__card {
   pointer-events: auto;
 }
 
@@ -1032,10 +1041,12 @@ body {
   border-radius: 10px !important;
 }
 
-/* Hide OpenUI short starters when our tool cards are visible */
-.chat-host:has(.hermit-welcome-tools) .openui-agent-conversation-starter,
-.chat-host:has([class*="welcome"]) .openui-agent-conversation-starter {
-  opacity: 0.35;
+/* Prefer Hermit start cards over OpenUI short starters on empty welcome */
+.chat-host:not(:has(.hermit-user)):not(:has(.hermit-assistant))
+  .openui-agent-conversation-starter,
+.chat-host:not(:has(.hermit-user)):not(:has(.hermit-assistant))
+  .openui-agent-conversation-starter-item-short {
+  display: none !important;
 }
 
 .hermit-shell .openui-agent-welcome,
