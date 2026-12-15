@@ -2,16 +2,20 @@
 #define CST_MCP_H
 
 /*
- * MCP (Model Context Protocol) client over stdio: newline-delimited
- * JSON-RPC 2.0. Each server is spawned with its command/args/env, gets
- * initialize + notifications/initialized + tools/list, and every tool is
- * registered as mcp__<server>__<tool> (approved like network tools).
+ * MCP (Model Context Protocol) client. Two transports:
+ *   - stdio: spawn command/args/env, newline-delimited JSON-RPC 2.0
+ *   - Streamable HTTP: POST JSON-RPC to "url" (Bearer / static headers;
+ *     no OAuth). Supports application/json and text/event-stream replies;
+ *     keeps Mcp-Session-Id when the server sends one.
+ * Handshake is initialize + notifications/initialized + tools/list; each
+ * tool is registered as mcp__<server>__<tool> (approved like network tools).
  *
  * Config, merged in this order (first name wins):
  *   <ws>/.agent/mcp.json (trusted workspaces only), <config>/mcp.json,
  *   plugin "mcpServers". Format: {"mcpServers": {"name": {"command": "npx",
  *   "args": ["-y", "pkg"], "env": {"K": "V"}, "cwd": "...",
- *   "disabled": false}}}
+ *   "disabled": false}}} or {"url": "https://…/mcp", "headers":
+ *   {"Authorization": "Bearer ${TOKEN}"}}.
  */
 
 #include <stddef.h>

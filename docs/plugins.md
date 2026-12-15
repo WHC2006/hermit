@@ -194,7 +194,10 @@ print(f"hello {args['name']}")
 
 ## MCP 服务器（mcp.json）
 
-格式与 Claude Desktop / Cursor 相同：
+格式与 Claude Desktop / Cursor 相同。支持两种传输：
+
+1. **stdio**：`command` / `args` / `env`（本机子进程，换行分隔 JSON-RPC）
+2. **Streamable HTTP**：`url` + 可选 `headers`（进程内 HTTP 客户端；首片鉴权仅 Bearer / 静态头，**无 OAuth**）
 
 ```json
 {
@@ -209,6 +212,14 @@ print(f"hello {args['name']}")
       "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}"},
       "autoApprove": ["get_issue", "search_code"]
     },
+    "remote-tools": {
+      "url": "https://example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MCP_TOKEN}",
+        "X-Custom": "value"
+      },
+      "autoApprove": true
+    },
     "old": {"command": "foo", "disabled": true}
   }
 }
@@ -216,18 +227,21 @@ print(f"hello {args['name']}")
 
 | 字段 | 说明 |
 |---|---|
-| `command`、`args` | 启动命令（按 `PATH` 查找）；只支持 stdio 传输，带 `url` 的服务器会显示为 failed |
-| `env` | 追加的环境变量；`${NAME}` 取当前环境里的值，密钥不必写进文件 |
-| `cwd` | 工作目录（相对路径相对于工作区；插件里的服务器默认在插件目录） |
+| `command`、`args` | stdio：启动命令（按 `PATH` 查找） |
+| `url` | Streamable HTTP：MCP 端点（`http://` 或 `https://`）。也可写 `type` 为 `http` / `streamable-http` / `sse` |
+| `headers` | HTTP：静态请求头；`${NAME}` 展开环境变量。用 `Authorization: Bearer …` 做鉴权（无 OAuth / 浏览器登录） |
+| `env` | stdio：追加的环境变量；`${NAME}` 取当前环境里的值，密钥不必写进文件 |
+| `cwd` | stdio：工作目录（相对路径相对于工作区；插件里的服务器默认在插件目录） |
 | `disabled` | `true` 时不启动 |
 | `autoApprove` | `true` 或工具名数组：这些工具按只读处理（不询问、可并行） |
 
-- 服务器在后台启动（握手、分页 `tools/list`），TUI 不等待；工具在握手完成后出现。headless 运行会先等最多 30 s。
+- 服务器在后台启动（`initialize`、`notifications/initialized`、分页 `tools/list`），TUI 不等待；工具在握手完成后出现。headless 运行会先等最多 30 s。
+- HTTP：接受 `application/json` 或 `text/event-stream` 响应；若响应带 `Mcp-Session-Id`，后续请求会带回，停止时尝试 `DELETE` 结束会话；initialize 之后发送 `MCP-Protocol-Version`。
 - 工具注册为 `mcp__<server>__<tool>`，参数 schema 原样交给模型；默认按网络工具审批（`auto` 模式下会询问，`a` 可记住）。
 - 结果里的 text 内容拼接返回；图片/音频只给出类型和大小；`isError` 视为失败。单次调用 60 s 超时，Esc 会发送
   `notifications/cancelled`。
-- 服务器退出后状态变为 exited（`/mcp` 显示 stderr 最后一行），之后的调用直接报错；`/mcp reload` 重启。
-- 侧栏显示 `MCP 就绪数/总数` 和每个服务器的工具数。
+- stdio 服务器退出后状态变为 exited（`/mcp` 显示 stderr 最后一行），之后的调用直接报错；`/mcp reload` 重启。
+- 侧栏与 WebUI「扩展」页显示 `MCP 就绪数/总数`、每个服务器的命令行或 URL、工具数与错误信息。
 
 ## 工作区信任
 
