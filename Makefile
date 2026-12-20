@@ -418,7 +418,7 @@ tests/test_textsel: tests/test_textsel.c src/textsel.c $(TEST_OS_SRC) include/cs
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_textsel.c src/textsel.c $(TEST_OS_SRC) $(TEST_SYS_LIBS)
 
 tests/test_tui_hist_race: tests/test_tui_hist_race.c
-	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_tui_hist_race.c $(PTHREAD_LIBS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_tui_hist_race.c $(TEST_SYS_LIBS)
 
 tests/test_pdf_text: tests/test_pdf_text.c src/pdf_text.c include/cst_pdf.h $(TEST_OS_SRC)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_pdf_text.c src/pdf_text.c $(TEST_OS_SRC) $(TEST_SYS_LIBS)

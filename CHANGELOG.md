@@ -36,6 +36,8 @@ link lazybox (`hermit --lazybox-sh`); classic `/classic` assets are gone.
 - `scripts/build_apk.sh` prints the CMake configure/build log so a JNI
   link failure is visible in CI. `hermit_jni` also links the mbedTLS
   archives beside `libcurl.a` when building `libhermit.so`.
+- Static musl `make check` links `test_tui_hist_race` with `-static` so
+  the CI runner can execute it.
 
 ## 1.4.7 — 2026-12-15
 
