@@ -293,8 +293,16 @@ typedef struct {
   size_t cur; /* cursor byte offset into inbuf */
   int in_paste;
   int paste_cr; /* last pasted byte was CR (fold CRLF) */
+  int paste_side;      /* bracketed paste targets the 旁问 composer */
+  int paste_truncated; /* paste hit INPUT_CAP and was cut short */
   size_t paste_at, paste_len0; /* cursor and length when the paste began */
   char status_msg[512];
+  /* Deferred attachment preparation progress (worker → main, under t->mu). */
+  volatile int attach_prog_active;
+  volatile int attach_cancelling;
+  int attach_prog_index, attach_prog_count;
+  long long attach_prog_done, attach_prog_total;
+  char attach_prog_name[160];
   char title[128]; /* session title or first prompt, for the header */
   struct timespec ctrlc_at;
   struct timespec turn_t0;
@@ -535,6 +543,10 @@ struct slash_cmd {
 };
 const slash_cmd_t *slash_table(int *n);
 int handle_slash(tui_t *t, const char *line, int *should_quit);
+/* A line that really names a slash command (not an absolute file path). */
+int tui_is_slash_command(const char *line);
+/* The bytes before `cur` are a slash-command prefix worth completing. */
+int tui_slash_prefix_ok(const char *line, size_t cur);
 void update_completion(tui_t *t);
 const slash_cmd_t *accept_completion(tui_t *t);
 void refresh_title(tui_t *t);
@@ -542,7 +554,7 @@ void refresh_todo(tui_t *t);
 void set_approval(tui_t *t, int a);
 void cmd_provider(tui_t *t, char *arg, int *quit);
 size_t osc52_copy(const char *text, size_t n);
-void paste_image_paths(tui_t *t);
+void paste_file_paths(tui_t *t);
 void toggle_think(tui_t *t);
 void toggle_last_tool(tui_t *t);
 

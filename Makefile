@@ -142,6 +142,7 @@ CORE_SRC = \
 	src/skills_pack.c \
 	src/skill_builtin.c \
 	src/extensions.c src/plugins.c src/mcp.c src/subagent.c src/side_ask.c src/attach.c src/clipboard.c \
+	src/slash_rule.c \
 	src/pdf_text.c \
 	src/session.c src/runtime.c src/worktree.c src/realm.c src/discover.c \
 	src/peer_auth.c src/parliament.c src/parliament_daemon.c src/parliament_cli.c \
@@ -247,6 +248,7 @@ TESTS = \
 	tests/test_session_roundtrip \
 	tests/test_store \
 	tests/test_attach \
+	tests/test_slash_rule \
 	tests/test_artifacts \
 	tests/test_pdf_text \
 	tests/test_shell \

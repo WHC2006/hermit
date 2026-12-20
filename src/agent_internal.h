@@ -12,6 +12,7 @@
 #include "mm_tool.h"
 #include "ctl.h"
 #include "cst_util.h"
+#include "os_compat.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -39,6 +40,18 @@ typedef struct {
   unsigned epoch;
 } read_fp_t;
 
+/* One staged attachment for the next user message. deferred=1 means the
+ * source file has only been probed: its bytes are still on disk and are
+ * copied at send time, after re-checking existence and magic. */
+typedef struct {
+  int deferred; /* 0 stored, 1 source path, 2 in-memory bytes */
+  char source_path[OS_PATH_MAX];
+  cst_attach_source_t source;
+  char *data; /* deferred==2: bytes owned until send */
+  size_t data_len;
+  cst_attachment_t att;
+} pending_attach_t;
+
 struct cst_agent {
   cst_agent_config_t cfg;
   cst_session_t *session;
@@ -61,8 +74,9 @@ struct cst_agent {
   char undo_tag[64];
   long last_prompt_tokens;
   cst_perms_t *perms;
-  /* Images the user picked for the next turn (owned; consumed on send). */
-  cst_attachment_t *pending;
+  /* Images/files the user picked for the next turn (owned; consumed on send).
+   * Path-picked files stay deferred until the turn begins. */
+  pending_attach_t *pending;
   int npending, cappending;
   /* Prefix cache: the request is the frozen system prompt + tools snapshot
    * followed by the session, which only grows until a rebase. */

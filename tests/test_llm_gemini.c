@@ -3,6 +3,7 @@
 
 #include "cJSON.h"
 #include "cst_agent.h"
+#include "cst_attach.h"
 #include "cst_models.h"
 #include "cst_test_util.h"
 
@@ -299,6 +300,55 @@ static void test_stream_text_and_tool(void) {
   unsetenv("CST_REPLAY_SSE");
 }
 
+static void test_attachment_paths_and_for_user(void) {
+  char sess[512], err[256], lpath[1024];
+  snprintf(sess, sizeof(sess), "%s/paths.jsonl", g_dir);
+  static const unsigned char png[32] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A,
+                                        '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R',
+                                        0, 0, 0, 2, 0, 0, 0, 2};
+  cst_attachment_t *img = cst_attach_import_bytes(
+      sess, "shot.png", (const char *)png, sizeof(png), err, sizeof(err));
+  EXPECT(img != NULL, "image stored");
+  if (!img)
+    return;
+  EXPECT(cst_attach_local_path(sess, img, lpath, sizeof(lpath)) == 0,
+         "local path resolved");
+  cst_attachment_t delivered;
+  memset(&delivered, 0, sizeof(delivered));
+  snprintf(delivered.id, sizeof(delivered.id), "art-1");
+  snprintf(delivered.rel, sizeof(delivered.rel), "art-delivered.txt");
+  snprintf(delivered.name, sizeof(delivered.name), "secret-delivered.txt");
+  snprintf(delivered.mime, sizeof(delivered.mime), "text/plain");
+  delivered.for_user = 1;
+  cst_attachment_t both[2] = {*img, delivered};
+  cst_message_t m[1];
+  m[0] = msg(CST_ROLE_USER, "look");
+  m[0].attach = both;
+  m[0].nattach = 2;
+  cst_llm_request_t r;
+  memset(&r, 0, sizeof(r));
+  r.model = "gemini-3.6-flash";
+  r.proto_style = CST_PROTO_GEMINI_NATIVE;
+  r.msgs = m;
+  r.nmsgs = 1;
+  r.max_tokens = 1024;
+  r.session_path = sess;
+  char *body = cst_llm_build_body(&r);
+  EXPECT(body && strstr(body, lpath) != NULL,
+         "gemini body names the attachment's local path");
+  EXPECT(body && strstr(body, "secret-delivered") == NULL,
+         "for_user artifact never enters the gemini request");
+  free(body);
+  r.images_off = 1;
+  body = cst_llm_build_body(&r);
+  EXPECT(body && strstr(body, "local path: ") && strstr(body, lpath) != NULL,
+         "omitted image still names its local path");
+  EXPECT(body && strstr(body, "secret-delivered") == NULL,
+         "for_user artifact adds no note");
+  free(body);
+  cst_attach_free(img);
+}
+
 static void test_builtin_provider(void) {
   const cst_provider_t *p = cst_provider_find("gemini");
   EXPECT(p != NULL, "builtin gemini preset");
@@ -321,6 +371,7 @@ int main(void) {
   test_body_thinking_effort();
   test_openai_compat_untouched();
   test_stream_text_and_tool();
+  test_attachment_paths_and_for_user();
   test_builtin_provider();
   if (test_rmrf(g_dir) != 0)
     fprintf(stderr, "warning: cleanup failed\n");

@@ -35,6 +35,12 @@ char *cst_dib_to_image(const void *dib, size_t sz, size_t *n);
  * Win32/AppKit API), -1 with a reason otherwise. Cheap: no forks. */
 int cst_clipboard_available(char *why, size_t why_sz);
 
+/* Best supported raster image MIME type from a newline-separated list of
+ * clipboard targets (PNG > JPEG > WebP > GIF > BMP; SVG/TIFF ignored).
+ * Returns 0 with out filled, or -1 when no supported type is offered. */
+int cst_clipboard_pick_image_type(const char *list, size_t len, char *out,
+                                  size_t out_sz);
+
 #define CST_PASTE_MAX_PATHS 8
 #define CST_PASTE_PATH_MAX 1024
 

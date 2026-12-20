@@ -3,6 +3,54 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.9 — 2026-12-20
+
+Attachment staging, pasting and clipboards got a release-quality pass: paths
+are no longer mistaken for commands or images, images paste straight from the
+clipboard on Linux, and large files only touch disk when the turn is sent.
+
+### Attachments
+
+- `/`-prefixed absolute paths are no longer treated as slash commands or
+  image attachments; slash completion and command dispatch share one
+  path-vs-command rule (`cst_slash_rule`).
+- Pasting a path or clipboard image defers the import: only a cheap stat and
+  magic-byte probe runs at paste time, and the streamed copy starts when the
+  turn is sent (`cst_agent_prepare_pending` in `run_turn_once`). Clipboard
+  image bytes stay in memory until then.
+- Imports write to a `.part` temp file and atomically `rename` into place.
+  Cancelling or hitting an error removes the temp file, leaving no half-written
+  attachments behind.
+- Before sending, the source file is re-verified (still a regular file, same
+  size/mtime and header/magic hash). A deleted, renamed or overwritten source
+  fails with a clear error and keeps the queued path text intact.
+- File imports report progress; the TUI shows a progress bar in the status
+  line (`attaching <name> [████░░░░] 52%  esc cancel`) and Esc / Ctrl+C cancels
+  the copy, cleaning up partial files.
+- Every attachment now carries its resolved local path in model requests
+  (OpenAI, Anthropic and Gemini) so the agent can read the original file, and
+  `for_user` attachments are kept out of model payloads.
+
+### Clipboard
+
+- Linux reads images and text natively: Wayland data offers and X11 selection
+  requests are spoken directly over the Unix socket (Wayland and X11 wire
+  protocols, no libwayland/libX11), so static musl builds no longer need
+  `xclip`, `xsel` or `wl-clipboard`; external helpers remain a fallback.
+- Clipboard image paste (Ctrl+V and `/attach paste`) sniffs the payload and
+  stages it directly as an attachment instead of forcing a save-to-disk step
+  first.
+
+### TUI
+
+- Side-ask and composer paste share text cleaning: CR/control bytes are
+  stripped, Unicode zero-width characters are filtered, and truncation at the
+  composer cap is reported instead of silently dropping input.
+- Side-ask paste no longer lands in the wrong input target.
+- TUI session view no longer leaves the transcript blank after startup.
+  Row fingerprints skipped the middle pane after `redraw_all` cleared the
+  root window, and idle refresh never restacked those rows.
+
 ## 1.4.8 — 2026-12-20
 
 UI Next is the only GUI shell. Linux/Windows/AppImage packages statically

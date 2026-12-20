@@ -122,6 +122,43 @@ static void test_wide(void) {
   CHECK(cst_wcwidth(L'\uFE0F') == 0);
 }
 
+static void test_clean_paste(void) {
+  /* controls are not editable; print, combining and zero-width marks are */
+  CHECK(!cst_editable_cp(0x1b));
+  CHECK(!cst_editable_cp(0x01));
+  CHECK(!cst_editable_cp(0x7f));
+  CHECK(!cst_editable_cp(0x85));
+  CHECK(!cst_editable_cp(0));
+  CHECK(cst_editable_cp('A'));
+  CHECK(cst_editable_cp(0x4e2d)); /* 中 */
+  CHECK(cst_editable_cp(0x200d)); /* ZWJ */
+  CHECK(cst_editable_cp(0xfe0f)); /* VS16 */
+  CHECK(cst_editable_cp(0x1f3fb)); /* skin-tone modifier */
+  CHECK(cst_editable_cp(0x1f600)); /* emoji */
+
+  char out[256];
+  int tr = 9;
+  const char *src = "a\r\nb\tc\x1b[31m";
+  size_t n = cst_clean_paste_text(src, strlen(src), 0, out, sizeof(out), &tr);
+  CHECK(n == strlen("a\nb    c[31m") && strcmp(out, "a\nb    c[31m") == 0);
+  CHECK(tr == 0);
+  n = cst_clean_paste_text(src, strlen(src), 1, out, sizeof(out), &tr);
+  CHECK(n == strlen("a b c[31m") && strcmp(out, "a b c[31m") == 0);
+
+  /* an emoji ZWJ sequence and a VS16 heart survive intact */
+  const char *emoji = "ok \xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D"
+                      "\xF0\x9F\x91\xA7\xE2\x9D\xA4\xEF\xB8\x8F!";
+  n = cst_clean_paste_text(emoji, strlen(emoji), 0, out, sizeof(out), &tr);
+  CHECK(n == strlen(emoji) && strcmp(out, emoji) == 0);
+  /* invalid UTF-8 and C1 control bytes are dropped */
+  const char bad[] = "x\xff\xc2\x85y\x01z";
+  n = cst_clean_paste_text(bad, sizeof(bad) - 1, 0, out, sizeof(out), &tr);
+  CHECK(n == 3 && strcmp(out, "xyz") == 0);
+  /* truncation is reported, not silent */
+  n = cst_clean_paste_text("abcdef", 6, 0, out, 4, &tr);
+  CHECK(n == 3 && strcmp(out, "abc") == 0 && tr == 1);
+}
+
 static void test_join(void) {
   cst_selbuf_t b = {0};
   CHECK(cst_textsel_append(&b, "first line  ", 0, 6, -1, 1) == 0);
@@ -163,6 +200,7 @@ int main(void) {
     test_wide();
   else
     printf("test_textsel: no UTF-8 locale, wide-character checks skipped\n");
+  test_clean_paste();
   test_join();
   test_c_locale_width();
   printf("test_textsel: ok\n");

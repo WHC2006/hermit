@@ -25,6 +25,7 @@
 #include "cst_realm.h"
 #include "cst_discover.h"
 #include "cst_textsel.h"
+#include "cst_slash_rule.h"
 #include "sashidown.h"
 
 #ifdef _WIN32
@@ -1264,27 +1265,40 @@ static void report_attached(tui_t *t, int added) {
 }
 
 /* /attach paste: the clipboard image if there is one, else its text goes
- * into the composer (CR dropped, control bytes kept out, INPUT_CAP respected). */
-static int paste_text_into_input(tui_t *t, const char *text, size_t n) {
-  char *buf = malloc(n + 1);
+ * into the composer. Cleaning and INPUT_CAP handling are shared with the
+ * TUI's own paste paths; *truncated reports a cut at the composer limit. */
+static int paste_text_into_input(tui_t *t, const char *text, size_t n,
+                                 int *truncated) {
+  if (truncated)
+    *truncated = 0;
+  size_t avail = t->in_len < INPUT_CAP ? INPUT_CAP - 1 - t->in_len : 0;
+  if (avail == 0) {
+    if (truncated)
+      *truncated = 1;
+    return 0;
+  }
+  size_t out_cap = avail + 1;
+  if (n <= ((size_t)-1 - 2) / 4) {
+    size_t want = n * 4 + 2;
+    if (want < out_cap)
+      out_cap = want;
+  }
+  char *buf = malloc(out_cap);
   if (!buf)
     return 0;
-  size_t k = 0;
-  for (size_t i = 0; i < n && t->in_len + k + 1 < INPUT_CAP; i++) {
-    unsigned char c = (unsigned char)text[i];
-    if (c == '\r' || (c < 0x20 && c != '\n' && c != '\t'))
-      continue;
-    buf[k++] = (char)c;
-  }
+  int tr = 0;
+  size_t k = cst_clean_paste_text(text, n, 0, buf, out_cap, &tr);
   if (k)
     input_insert(t, buf, k);
   free(buf);
+  if (truncated)
+    *truncated = tr;
   return (int)k;
 }
 
 /* /attach: stage files for the next user message -- images, PDFs (reduced to
- * their text) and text. The payload is copied into the session's attachment
- * directory now, so a file picked from /tmp keeps working after it is gone. */
+ * their text) and text. A path is only probed now; the copy starts when the
+ * message is sent, where the source is re-checked and a progress bar shown. */
 static void cmd_attach(tui_t *t, char *arg, int *quit) {
   (void)quit;
   int n = cst_agent_pending_count(t->agent);
@@ -1313,93 +1327,161 @@ static void cmd_attach(tui_t *t, char *arg, int *quit) {
   if (strcmp(arg, "paste") == 0) {
     char *img = NULL;
     size_t len = 0;
-    if (cst_clipboard_image(&img, &len, err, sizeof(err)) != 0) {
-      /* no image: put the clipboard text in the composer instead */
-      char *text = NULL;
-      size_t tn = 0;
-      char terr[192];
-      if (cst_clipboard_text(&text, &tn, terr, sizeof(terr)) != 0) {
-        push_system_line(t, "Error: %s", terr);
+    char ierr[256] = "";
+    if (cst_clipboard_image(&img, &len, ierr, sizeof(ierr)) == 0) {
+      char mime[32] = "", sig[32] = "";
+      if (len == 0 ||
+          cst_attach_sniff(img, len, sig, sizeof(sig)) != 0) {
+        free(img);
+        push_system_line(t, "Error: clipboard data is not a supported image "
+                            "format");
         return;
       }
-      int added = paste_text_into_input(t, text, tn);
-      free(text);
-      if (added <= 0) {
-        push_system_line(t, "(no room in the composer for the clipboard "
-                            "text)");
+      snprintf(mime, sizeof(mime), "%s", sig);
+      const char *ext = "png";
+      if (strcmp(mime, "image/jpeg") == 0)
+        ext = "jpg";
+      else if (strcmp(mime, "image/webp") == 0)
+        ext = "webp";
+      else if (strcmp(mime, "image/gif") == 0)
+        ext = "gif";
+      else if (strcmp(mime, "image/bmp") == 0)
+        ext = "bmp";
+      char name[32];
+      snprintf(name, sizeof(name), "clipboard.%s", ext);
+      int rc =
+          cst_agent_defer_bytes(t->agent, name, img, len, err, sizeof(err));
+      free(img);
+      if (rc != 0) {
+        push_system_line(t, "Error: %s", err);
         return;
       }
+      report_attached(t, 1);
+      return;
+    }
+    /* Only a genuinely image-less clipboard falls back to pasting text;
+     * protocol or format errors must surface instead of being swallowed. */
+    if (strstr(ierr, "no image on the clipboard") == NULL) {
+      push_system_line(t, "Error: %s",
+                       ierr[0] ? ierr : "could not read clipboard image");
+      return;
+    }
+    char *text = NULL;
+    size_t tn = 0;
+    char terr[256] = "";
+    if (cst_clipboard_text(&text, &tn, terr, sizeof(terr)) != 0) {
+      if (strstr(terr, "no text on the clipboard"))
+        push_system_line(t, "Error: no image or text on the clipboard");
+      else
+        push_system_line(t, "Error: %s",
+                         terr[0] ? terr : "could not read clipboard text");
+      return;
+    }
+    int truncated = 0;
+    int added = paste_text_into_input(t, text, tn, &truncated);
+    free(text);
+    if (added <= 0) {
+      push_system_line(t, "(no room in the composer for the clipboard "
+                          "text)");
+      return;
+    }
+    if (truncated)
+      push_system_line(t, "(pasted %d bytes of clipboard text; truncated "
+                          "to fit the composer)", added);
+    else
       push_system_line(t, "(pasted %d bytes of clipboard text into the "
                           "composer)", added);
-      layout_maybe_grow_input(t);
-      return;
-    }
-    char mime[32], name[32];
-    const char *ext = cst_attach_sniff(img, len, mime, sizeof(mime)) == 0 &&
-                              strchr(mime, '/')
-                          ? strchr(mime, '/') + 1
-                          : "png";
-    snprintf(name, sizeof(name), "clipboard.%s", ext);
-    int rc = cst_agent_attach_bytes(t->agent, name, img, len, err, sizeof(err));
-    free(img);
-    if (rc != 0) {
-      push_system_line(t, "Error: %s", err);
-      return;
-    }
-    report_attached(t, 1);
+    layout_maybe_grow_input(t);
     return;
   }
-  if (cst_agent_attach_file(t->agent, arg, err, sizeof(err)) != 0) {
+  if (cst_agent_defer_file(t->agent, arg, err, sizeof(err)) != 0) {
     push_system_line(t, "Error: %s", err);
     return;
   }
   report_attached(t, 1);
 }
 
-/* A file worth attaching: an image, a PDF, or something that reads as text.
- * Deciding here in the TUI only avoids turning a random dropped binary into
- * a pasted path; the store checks the content for real. */
-static int file_is_attachable(const char *path) {
-  FILE *f = fopen(path, "rb");
-  if (!f)
+/* Classify a picked file by its content only (never by its extension):
+ * 1 image, 2 PDF, 3 UTF-8 text, 0 unsupported (reason in why). Only probes
+ * stat + header so a large file is not read at paste time. */
+static int classify_pasted_file(const char *path, char *why, size_t why_sz) {
+  cst_attach_source_t src;
+  if (cst_attach_probe_source(path, &src, why, why_sz) != 0)
     return 0;
-  unsigned char head[64];
-  size_t got = fread(head, 1, sizeof(head), f);
-  fclose(f);
-  char mime[32];
-  if (cst_attach_sniff(head, got, mime, sizeof(mime)) == 0)
-    return 1;
-  if (got >= 4 && memcmp(head, "%PDF", 4) == 0)
-    return 1;
-  for (size_t i = 0; i < got; i++)
-    if (head[i] == 0 || head[i] < 0x09)
-      return 0;
-  return got > 0;
+  return src.kind;
 }
 
-/* A paste that is nothing but file paths (a file dropped on the terminal)
- * attaches those files instead of typing the paths. */
-void paste_image_paths(tui_t *t) {
+/* A paste that is nothing but existing local file paths (a file dropped on
+ * the terminal, or copied as a path) attaches copies of those files instead
+ * of typing the paths. The file content decides the kind: a fake .png text
+ * file is still text, a real PNG with a wrong suffix is still an image. */
+void paste_file_paths(tui_t *t) {
   size_t from = t->paste_at, to = t->cur;
   if (to <= from || to - from != t->in_len - t->paste_len0 ||
       to - from > CST_PASTE_MAX_PATHS * CST_PASTE_PATH_MAX)
     return;
+  const char *text = t->inbuf + from;
+  size_t len = to - from;
   static char paths[CST_PASTE_MAX_PATHS][CST_PASTE_PATH_MAX];
-  int n = cst_paste_paths(t->inbuf + from, to - from, paths,
-                          CST_PASTE_MAX_PATHS);
+  int n = -1;
+  /* An unquoted path may contain spaces: try the whole trimmed paste first. */
+  size_t a = 0, b = len;
+  while (a < b && (text[a] == ' ' || text[a] == '\t' || text[a] == '\r' ||
+                   text[a] == '\n'))
+    a++;
+  while (b > a && (text[b - 1] == ' ' || text[b - 1] == '\t' ||
+                   text[b - 1] == '\r' || text[b - 1] == '\n'))
+    b--;
+  if (a < b && b - a < CST_PASTE_PATH_MAX) {
+    const char *s = text + a;
+    size_t sl = b - a;
+    if (sl >= 2 && (s[0] == '\'' || s[0] == '"') && s[sl - 1] == s[0]) {
+      s++;
+      sl -= 2;
+    }
+    if (sl && sl < CST_PASTE_PATH_MAX) {
+      char cand[CST_PASTE_PATH_MAX];
+      memcpy(cand, s, sl);
+      cand[sl] = 0;
+      os_stat_t st;
+      if (os_stat(cand, &st) == 0 && st.is_reg) {
+        snprintf(paths[0], sizeof(paths[0]), "%s", cand);
+        n = 1;
+      }
+    }
+  }
+  if (n < 0)
+    n = cst_paste_paths(text, len, paths, CST_PASTE_MAX_PATHS);
   if (n <= 0)
     return;
-  for (int i = 0; i < n; i++)
-    if (!file_is_attachable(paths[i]))
+  /* Every token must be an existing regular file; otherwise this is prose or
+   * mixed text and must stay untouched in the composer. */
+  int kinds[CST_PASTE_MAX_PATHS];
+  char why[CST_PASTE_MAX_PATHS][160];
+  for (int i = 0; i < n; i++) {
+    os_stat_t st;
+    if (os_stat(paths[i], &st) != 0 || !st.is_reg)
       return;
+    kinds[i] = classify_pasted_file(paths[i], why[i], sizeof(why[i]));
+  }
+  int bad = 0;
+  for (int i = 0; i < n; i++)
+    if (!kinds[i])
+      bad++;
+  if (bad) {
+    for (int i = 0; i < n; i++)
+      if (!kinds[i])
+        push_system_line(t, "Not attached %s: %s", paths[i], why[i]);
+    return;
+  }
   input_erase(t, from, to);
   int added = 0;
   for (int i = 0; i < n; i++) {
     char err[256];
-    if (cst_agent_attach_file(t->agent, paths[i], err, sizeof(err)) == 0)
+    if (cst_agent_defer_file(t->agent, paths[i], err, sizeof(err)) == 0)
       added++;
     else
-      push_system_line(t, "Error: %s", err);
+      push_system_line(t, "Error attaching %s: %s", paths[i], err);
   }
   report_attached(t, added);
 }
@@ -2312,6 +2394,18 @@ static int has_alias(const char *list, const char *name) {
   return 0;
 }
 
+/* A token that starts with "/" is a slash command only when it looks like a
+ * command name (never a path with another "/" or non-command punctuation) and
+ * does not name an existing file on disk. Unknown words like "/foo" still go
+ * to the command handler so the "Unknown command" hint keeps working. */
+int tui_is_slash_command(const char *line) {
+  return cst_line_is_slash_command(line);
+}
+
+int tui_slash_prefix_ok(const char *line, size_t cur) {
+  return cst_slash_prefix_ok(line, cur);
+}
+
 /* Exact name, alias, or unique prefix. */
 static const slash_cmd_t *slash_find(const char *name, int *ambiguous) {
   int n;
@@ -2388,7 +2482,7 @@ void update_completion(tui_t *t) {
   t->comp_n = 0;
   if (t->comp_off || t->in_paste)
     return;
-  if (t->inbuf[0] == '/' && memchr(t->inbuf, ' ', t->cur) == NULL &&
+  if (tui_slash_prefix_ok(t->inbuf, t->cur) &&
       memchr(t->inbuf, '\n', t->in_len) == NULL) {
     int n;
     const slash_cmd_t *tab = slash_table(&n);

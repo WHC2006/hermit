@@ -392,10 +392,13 @@ static char *document_text(const cst_llm_request_t *req,
     cut = 1;
   }
   *budget -= n;
-  char desc[128];
+  char desc[128], lpath[OS_PATH_MAX];
   cst_attach_describe(a, desc, sizeof(desc));
+  int has_lp = cst_attach_local_path(req->session_path, a, lpath,
+                                     sizeof(lpath)) == 0;
   cst_buf_t b = {0};
-  cst_buf_printf(&b, "[document \"%.120s\" (%s)%s]\n", a->name, desc,
+  cst_buf_printf(&b, "[document \"%.120s\" (%s) local path: %s%s]\n", a->name,
+                 desc, has_lp ? lpath : "(unavailable)",
                  cut ? " -- only the start is included" : "");
   cst_buf_append(&b, text, n);
   cst_buf_puts(&b, cut ? "\n[-- document truncated --]"
@@ -453,11 +456,23 @@ static int parts_add_attachments(const cst_llm_request_t *req, cJSON *parts,
     if (p) {
       cJSON_AddItemToArray(parts, p);
       added++;
+      if (is_img) {
+        char path_note[OS_PATH_MAX + 256];
+        cst_attach_path_note(req->session_path, a, path_note,
+                             sizeof(path_note));
+        parts_add_text(parts, cJSON_CreateString(path_note));
+        added++;
+      }
       continue;
     }
-    char note[512];
-    snprintf(note, sizeof(note), "[%s \"%.120s\" not sent: %.200s]",
-             is_img ? "image" : "document", a->name, why);
+    char desc[128], lpath[OS_PATH_MAX], note[OS_PATH_MAX + 640];
+    cst_attach_describe(a, desc, sizeof(desc));
+    int has_lp = cst_attach_local_path(req->session_path, a, lpath,
+                                       sizeof(lpath)) == 0;
+    snprintf(note, sizeof(note),
+             "[%s \"%.120s\" (%s) local path: %s not sent: %.200s]",
+             is_img ? "image" : "document", a->name, desc,
+             has_lp ? lpath : "(unavailable)", why);
     parts_add_text(parts, cJSON_CreateString(note));
     added++;
   }
@@ -490,16 +505,21 @@ static void defer_attachments(const cst_llm_request_t *req,
 
 /* m's text plus one line per image it would have carried (malloc'd); a
  * document is not affected (it is text and is sent as such). */
-static char *image_notes(const cst_message_t *m, const char *why) {
+static char *image_notes(const cst_llm_request_t *req, const cst_message_t *m,
+                         const char *why) {
   cst_buf_t b = {0};
   cst_buf_puts(&b, m->content ? m->content : "");
   for (int i = 0; i < m->nattach; i++) {
-    if (!cst_attach_is_image(&m->attach[i]))
+    const cst_attachment_t *a = &m->attach[i];
+    if (a->for_user || !cst_attach_is_image(a))
       continue;
-    char d[128];
-    cst_attach_describe(&m->attach[i], d, sizeof(d));
-    cst_buf_printf(&b, "%s[image \"%.120s\" (%s) not sent: %s]",
-                   b.len ? "\n" : "", m->attach[i].name, d, why);
+    char d[128], lpath[OS_PATH_MAX];
+    cst_attach_describe(a, d, sizeof(d));
+    int has_lp = cst_attach_local_path(req->session_path, a, lpath,
+                                       sizeof(lpath)) == 0;
+    cst_buf_printf(&b, "%s[image \"%.120s\" (%s)%s%s not sent: %s]",
+                   b.len ? "\n" : "", a->name, d,
+                   has_lp ? " local path: " : "", has_lp ? lpath : "", why);
   }
   return cst_buf_steal(&b);
 }
@@ -642,6 +662,8 @@ char *cst_llm_openai_build_body(const cst_llm_request_t *req) {
     int n_att = m->attach ? m->nattach : 0;
     int has_img = 0, has_doc = 0;
     for (int k = 0; k < n_att; k++) {
+      if (m->attach[k].for_user)
+        continue;
       if (cst_attach_is_image(&m->attach[k]))
         has_img = 1;
       else
@@ -652,7 +674,7 @@ char *cst_llm_openai_build_body(const cst_llm_request_t *req) {
       has_img = 0;
       if (!has_doc) {
         /* plain text: text-only APIs may refuse content arrays */
-        noted = image_notes(m, img_off);
+        noted = image_notes(req, m, img_off);
         if (noted)
           mm.content = noted;
       }
@@ -881,6 +903,13 @@ static void responses_content(cJSON *item, const cst_llm_request_t *req,
           cJSON_AddStringToObject(p, "detail", a->detail);
         cJSON_AddItemToArray(parts, p);
         free(url);
+        char path_note[OS_PATH_MAX + 256];
+        cst_attach_path_note(req->session_path, a, path_note,
+                             sizeof(path_note));
+        cJSON *pn = cJSON_CreateObject();
+        cJSON_AddStringToObject(pn, "type", text_type);
+        cJSON_AddStringToObject(pn, "text", path_note);
+        cJSON_AddItemToArray(parts, pn);
         continue;
       }
     } else if (cst_attach_is_image(a)) {
@@ -899,9 +928,14 @@ static void responses_content(cJSON *item, const cst_llm_request_t *req,
     /* It could not go out: say so in text, never silently. */
     cJSON *p = cJSON_CreateObject();
     cJSON_AddStringToObject(p, "type", text_type);
-    char note[512];
-    snprintf(note, sizeof(note), "[%s \"%.120s\" not sent: %.200s]",
-             cst_attach_is_image(a) ? "image" : "document", a->name, why);
+    char desc[128], lpath[OS_PATH_MAX], note[OS_PATH_MAX + 640];
+    cst_attach_describe(a, desc, sizeof(desc));
+    int has_lp = cst_attach_local_path(req->session_path, a, lpath,
+                                       sizeof(lpath)) == 0;
+    snprintf(note, sizeof(note),
+             "[%s \"%.120s\" (%s) local path: %s not sent: %.200s]",
+             cst_attach_is_image(a) ? "image" : "document", a->name, desc,
+             has_lp ? lpath : "(unavailable)", why);
     cJSON_AddStringToObject(p, "text", note);
     cJSON_AddItemToArray(parts, p);
   }

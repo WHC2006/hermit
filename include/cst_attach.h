@@ -46,19 +46,65 @@ int cst_attach_dir(const char *session_path, char *out, size_t out_sz);
 /* Absolute path of a stored image (0 / -1). */
 int cst_attach_full_path(const char *session_path, const cst_attachment_t *a,
                          char *out, size_t out_sz);
+/* Resolved absolute path of the stored attachment (symlinks followed when the
+ * file exists), or -1 when the store/name is invalid. */
+int cst_attach_local_path(const char *session_path, const cst_attachment_t *a,
+                          char *out, size_t out_sz);
+/* "[attachment "name" (desc) local path: /abs/...]" for model requests. */
+void cst_attach_path_note(const char *session_path, const cst_attachment_t *a,
+                          char *out, size_t out_sz);
+
+/* A cheap probe of a source file (stat + header only, no copy): what kind of
+ * attachment it would become and a fingerprint used to detect a rename,
+ * delete or overwrite before the deferred import runs. kind: 1 image, 2 PDF,
+ * 3 UTF-8 text candidate. */
+typedef struct {
+  int kind;
+  char mime[32];
+  long long size;
+  double mtime;
+  unsigned long long head_hash;
+  int width, height;
+} cst_attach_source_t;
+int cst_attach_probe_source(const char *path, cst_attach_source_t *out,
+                            char *err, size_t err_sz);
+/* Re-check the source before sending: still a regular file, same
+ * size/mtime/header fingerprint, and the same magic-derived kind. 0 / -1. */
+int cst_attach_verify_source(const char *path, const cst_attach_source_t *want,
+                             char *err, size_t err_sz);
+
+/* Optional progress and cooperative cancel for a file import. cancelled is
+ * polled while reading/writing; progress receives bytes done / total. */
+typedef struct {
+  void *ud;
+  int (*cancelled)(void *ud);
+  void (*progress)(long long done, long long total, void *ud);
+} cst_attach_io_t;
 
 /* Read src_path and copy it into the session's attachment directory: an image
  * as it is, a PDF as its extracted text, anything else only when it is text.
- * Returns a malloc'd entry the caller owns (cst_attach_free), or NULL with
- * err filled. */
+ * The payload is written to a .part temp file and atomically renamed into
+ * place; on failure or cancel the temp file is removed. Returns a malloc'd
+ * entry the caller owns (cst_attach_free), or NULL with err filled. */
 cst_attachment_t *cst_attach_import_file(const char *session_path,
                                          const char *src_path, char *err,
                                          size_t err_sz);
+/* Same, with cooperative cancel and progress callbacks (either may be NULL). */
+cst_attachment_t *cst_attach_import_file_io(const char *session_path,
+                                            const char *src_path,
+                                            const cst_attach_io_t *io,
+                                            char *err, size_t err_sz);
 /* Store already-read image bytes (clipboard, downloads); name is
  * display-only. */
 cst_attachment_t *cst_attach_import_bytes(const char *session_path,
                                           const char *name, const char *data,
                                           size_t n, char *err, size_t err_sz);
+/* Same for in-memory bytes with cooperative cancel/progress. */
+cst_attachment_t *cst_attach_import_bytes_io(const char *session_path,
+                                             const char *name,
+                                             const char *data, size_t n,
+                                             const cst_attach_io_t *io,
+                                             char *err, size_t err_sz);
 /* Copy src_path into the session's store as a finished file for the user:
  * any bytes up to CST_ARTIFACT_MAX_BYTES, mime from the name's extension, and
  * `for_user` set so it stays out of every request. title (optional) is the

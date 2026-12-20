@@ -14,6 +14,16 @@ int cst_utf8_width(wchar_t wc);
 /* Length of the escape sequence at s (CSI or two-byte ESC), 0 if none. */
 size_t cst_ansi_skip(const char *s, size_t n);
 
+/* One editable code point: printable, combining or zero-width (ZWJ, VS16,
+ * skin-tone modifiers), never a control byte. */
+int cst_editable_cp(unsigned long cp);
+/* Normalise pasted text for a composer: CRLF -> LF, tabs -> spaces, drop
+ * control and invalid bytes; single_line folds line breaks to spaces for the
+ * 旁问 input. Returns bytes written to out and sets *truncated when out_cap
+ * cut the result short. */
+size_t cst_clean_paste_text(const char *in, size_t n, int single_line,
+                            char *out, size_t out_cap, int *truncated);
+
 /* Rewrites '\t' as spaces up to the next 8-column stop, starting at column
  * `col` (an appending stream continues the last line), and drops '\r'. Tabs
  * are one column wide to wcwidth() but the terminal jumps to a tab stop, so

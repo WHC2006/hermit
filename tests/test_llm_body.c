@@ -610,12 +610,18 @@ static void test_document_parts(void) {
   r.session_path = sess;
   cJSON *j = build_req(&r);
   char *txt = text_of(j, 0);
+  char dpath[1024], ipath[1024];
+  EXPECT(cst_attach_local_path(sess, doc, dpath, sizeof(dpath)) == 0 &&
+             cst_attach_local_path(sess, img, ipath, sizeof(ipath)) == 0,
+         "attachment local paths resolve");
   EXPECT(txt && strstr(txt, "[document \"paper.pdf\"") &&
              strstr(txt, "Inlined paper text") &&
-             strstr(txt, "[-- end of document --]"),
-         "the PDF text is inlined even when images are off");
-  EXPECT(txt && strstr(txt, "[image \"shot.png\"") && strstr(txt, "not sent"),
-         "the image beside it is still only a note");
+             strstr(txt, "[-- end of document --]") && strstr(txt, dpath),
+         "the PDF text is inlined with its local path even when images are off");
+  EXPECT(txt && strstr(txt, "[image \"shot.png\"") &&
+             strstr(txt, "local path: ") && strstr(txt, ipath) &&
+             strstr(txt, "not sent"),
+         "the image beside it is a note naming its real local path");
   free(txt);
   char *s = cJSON_PrintUnformatted(j);
   EXPECT(s && !strstr(s, "image_url"), "no image part with images off");
@@ -734,7 +740,80 @@ static void test_responses_body(void) {
   cJSON_Delete(j);
 }
 
+static void test_paths_and_for_user(void) {
+  char dir[1024], sess[1100], err[256];
+  if (test_tmpdir(dir, sizeof(dir), "cst-body-paths") != 0) {
+    EXPECT(0, "scratch dir");
+    return;
+  }
+  snprintf(sess, sizeof(sess), "%s/s.jsonl", dir);
+  static const unsigned char png[32] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A,
+                                        '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R',
+                                        0, 0, 0, 2, 0, 0, 0, 2};
+  cst_attachment_t *img = cst_attach_import_bytes(
+      sess, "shot.png", (const char *)png, sizeof(png), err, sizeof(err));
+  EXPECT(img != NULL, "image stored");
+  if (!img)
+    return;
+  char lpath[1024];
+  EXPECT(cst_attach_local_path(sess, img, lpath, sizeof(lpath)) == 0 &&
+             strstr(lpath, "attachments/"),
+         "local path resolved");
+  cst_attachment_t delivered;
+  memset(&delivered, 0, sizeof(delivered));
+  snprintf(delivered.id, sizeof(delivered.id), "art-1");
+  snprintf(delivered.rel, sizeof(delivered.rel), "art-delivered.txt");
+  snprintf(delivered.name, sizeof(delivered.name), "secret-delivered.txt");
+  snprintf(delivered.mime, sizeof(delivered.mime), "text/plain");
+  delivered.for_user = 1;
+  cst_attachment_t both[2] = {*img, delivered};
+  cst_message_t m[1];
+  m[0] = msg(CST_ROLE_USER, "look");
+  m[0].attach = both;
+  m[0].nattach = 2;
+  cst_llm_request_t r;
+  memset(&r, 0, sizeof(r));
+  r.model = "deepseek-flash";
+  r.msgs = m;
+  r.nmsgs = 1;
+  r.session_path = sess;
+  cJSON *j = build_req(&r);
+  char *s = cJSON_PrintUnformatted(j);
+  EXPECT(s && strstr(s, lpath) != NULL,
+         "chat body names the attachment's real local path");
+  EXPECT(s && strstr(s, "secret-delivered") == NULL,
+         "for_user artifact never enters the request");
+  free(s);
+  cJSON_Delete(j);
+
+  /* images off: the note still points at the stored local path */
+  r.images_off = 1;
+  j = build_req(&r);
+  char *txt = text_of(j, 0);
+  EXPECT(txt && strstr(txt, "local path: ") && strstr(txt, lpath),
+         "omitted image still names its local path");
+  EXPECT(txt && strstr(txt, "secret-delivered") == NULL,
+         "for_user artifact adds no text note");
+  free(txt);
+  cJSON_Delete(j);
+
+  /* Responses wire carries the same path and still skips for_user */
+  r.images_off = 0;
+  r.api_style = CST_API_RESPONSES;
+  j = build_req(&r);
+  s = cJSON_PrintUnformatted(j);
+  EXPECT(s && strstr(s, lpath) != NULL,
+         "responses wire names the attachment's real local path");
+  EXPECT(s && strstr(s, "secret-delivered") == NULL,
+         "responses wire never carries a for_user artifact");
+  free(s);
+  cJSON_Delete(j);
+  cst_attach_free(img);
+  test_rmrf(dir);
+}
+
 int main(void) {
+  test_paths_and_for_user();
   test_images_off();
   test_images_on();
   test_document_parts();

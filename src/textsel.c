@@ -98,6 +98,76 @@ int cst_utf8_width(wchar_t wc) {
   return w;
 }
 
+int cst_editable_cp(unsigned long cp) {
+  if (cp == 0 || cp > 0x10ffffUL)
+    return 0;
+  /* cst_wcwidth() returns -1 only for C0/C1 controls; printable chars,
+   * combining marks, ZWJ, variation selectors and skin-tone modifiers are
+   * >= 0 (zero for the zero-width ones) and must all survive. */
+  return cst_wcwidth((wchar_t)cp) >= 0;
+}
+
+size_t cst_clean_paste_text(const char *in, size_t n, int single_line,
+                            char *out, size_t out_cap, int *truncated) {
+  if (truncated)
+    *truncated = 0;
+  if (!out || out_cap == 0)
+    return 0;
+  size_t o = 0;
+  int tr = 0;
+  for (size_t i = 0; i < n && in;) {
+    unsigned char c = (unsigned char)in[i];
+    if (c == '\r' || c == '\n') {
+      if (c == '\r' && i + 1 < n && in[i + 1] == '\n')
+        i++; /* CRLF folds into one line break */
+      i++;
+      if (o + 1 >= out_cap) {
+        tr = 1;
+        break;
+      }
+      out[o++] = single_line ? ' ' : '\n';
+      continue;
+    }
+    if (c == '\t') {
+      const char *rep = single_line ? " " : "    ";
+      size_t rl = strlen(rep);
+      if (o + rl >= out_cap) {
+        tr = 1;
+        break;
+      }
+      memcpy(out + o, rep, rl);
+      o += rl;
+      i++;
+      continue;
+    }
+    if (c < 0x20 || c == 0x7f) {
+      i++;
+      continue;
+    }
+    unsigned long cp = 0;
+    int dn = os_utf8_decode(in + i, n - i, &cp);
+    if (dn <= 0) {
+      i++; /* invalid UTF-8 byte */
+      continue;
+    }
+    if (!cst_editable_cp(cp)) {
+      i += (size_t)dn;
+      continue;
+    }
+    if (o + (size_t)dn >= out_cap) {
+      tr = 1;
+      break;
+    }
+    memcpy(out + o, in + i, (size_t)dn);
+    o += (size_t)dn;
+    i += (size_t)dn;
+  }
+  out[o] = 0;
+  if (truncated)
+    *truncated = tr;
+  return o;
+}
+
 /* Appends to a buffer, doubling capacity. */
 static int tb_grow(char **b, size_t *cap, size_t need) {
   if (need + 1 <= *cap)

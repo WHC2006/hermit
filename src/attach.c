@@ -334,23 +334,225 @@ int cst_attach_full_path(const char *session_path, const cst_attachment_t *a,
   return os_path_join(out, out_sz, dir, a->rel);
 }
 
-static char *read_whole(const char *path, size_t *out_len, size_t max) {
+int cst_attach_local_path(const char *session_path, const cst_attachment_t *a,
+                          char *out, size_t out_sz) {
+  if (!session_path || !session_path[0] || !out || !out_sz)
+    return -1;
+  char full[OS_PATH_MAX];
+  if (cst_attach_full_path(session_path, a, full, sizeof(full)) != 0)
+    return -1;
+  char real[OS_PATH_MAX];
+  if (os_realpath(full, real, sizeof(real)) == 0)
+    snprintf(out, out_sz, "%s", real);
+  else
+    snprintf(out, out_sz, "%s", full);
+  return 0;
+}
+
+enum { READ_IO_OK = 0, READ_IO_CANCEL = 1, READ_IO_FAIL = 2 };
+
+static int read_whole_io(const char *path, char **out, size_t *out_len,
+                         size_t max, const cst_attach_io_t *io, long long pbase,
+                         long long ptotal) {
+  *out = NULL;
+  *out_len = 0;
   FILE *f = fopen(path, "rb");
   if (!f)
-    return NULL;
+    return READ_IO_FAIL;
   cst_buf_t b = {0};
   char chunk[16384];
   size_t n;
-  while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) {
-    if (b.len + n > max || cst_buf_append(&b, chunk, n) != 0) {
-      cst_buf_free(&b);
-      fclose(f);
-      return NULL;
+  int rc = READ_IO_OK;
+  for (;;) {
+    if (io && io->cancelled && io->cancelled(io->ud)) {
+      rc = READ_IO_CANCEL;
+      break;
     }
+    n = fread(chunk, 1, sizeof(chunk), f);
+    if (n == 0)
+      break;
+    if (b.len + n > max || cst_buf_append(&b, chunk, n) != 0) {
+      rc = READ_IO_FAIL;
+      break;
+    }
+    if (io && io->progress)
+      io->progress(pbase + (long long)b.len, ptotal, io->ud);
   }
   fclose(f);
+  if (rc != READ_IO_OK) {
+    cst_buf_free(&b);
+    return rc;
+  }
   *out_len = b.len;
-  return cst_buf_steal(&b);
+  *out = cst_buf_steal(&b);
+  return READ_IO_OK;
+}
+
+static char *read_whole(const char *path, size_t *out_len, size_t max) {
+  char *out = NULL;
+  size_t n = 0;
+  if (read_whole_io(path, &out, &n, max, NULL, 0, 0) != READ_IO_OK)
+    return NULL;
+  *out_len = n;
+  return out;
+}
+
+static unsigned long long head_hash(const unsigned char *p, size_t n) {
+  unsigned long long h = 1469598103934665603ULL;
+  for (size_t i = 0; i < n; i++) {
+    h ^= p[i];
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+/* Cheap source fingerprint (stat + first 4 KiB): enough to notice a rename,
+ * delete or overwrite before the deferred copy starts, without reading the
+ * whole file at paste time. */
+int cst_attach_probe_source(const char *path, cst_attach_source_t *out,
+                            char *err, size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!out || !path || !path[0]) {
+    snprintf(err, err_sz, "no file to attach");
+    return -1;
+  }
+  memset(out, 0, sizeof(*out));
+  os_stat_t st;
+  if (os_stat(path, &st) != 0 || !st.is_reg) {
+    snprintf(err, err_sz, "not an existing regular file");
+    return -1;
+  }
+  if (st.size <= 0) {
+    snprintf(err, err_sz, "the file is empty");
+    return -1;
+  }
+  FILE *f = fopen(path, "rb");
+  if (!f) {
+    snprintf(err, err_sz, "cannot read the file");
+    return -1;
+  }
+  unsigned char head[4096];
+  size_t got = fread(head, 1, sizeof(head), f);
+  fclose(f);
+  if (!got) {
+    snprintf(err, err_sz, "cannot read the file");
+    return -1;
+  }
+  out->size = st.size;
+  out->mtime = st.mtime;
+  out->head_hash = head_hash(head, got);
+  char mime[32];
+  if (cst_attach_sniff(head, got, mime, sizeof(mime)) == 0) {
+    if ((unsigned long long)st.size > CST_ATTACH_MAX_BYTES) {
+      snprintf(err, err_sz, "image is larger than %d MB",
+               (int)(CST_ATTACH_MAX_BYTES >> 20));
+      return -1;
+    }
+    out->kind = 1;
+    snprintf(out->mime, sizeof(out->mime), "%s", mime);
+    cst_attach_dimensions(head, got, &out->width, &out->height);
+    return 0;
+  }
+  if (got >= 4 && memcmp(head, "%PDF", 4) == 0) {
+    if ((unsigned long long)st.size > CST_ATTACH_MAX_BYTES) {
+      snprintf(err, err_sz, "PDF is larger than %d MB",
+               (int)(CST_ATTACH_MAX_BYTES >> 20));
+      return -1;
+    }
+    out->kind = 2;
+    snprintf(out->mime, sizeof(out->mime), "application/pdf");
+    return 0;
+  }
+  if ((unsigned long long)st.size > CST_ATTACH_TEXT_MAX) {
+    snprintf(err, err_sz,
+             "not an image, a PDF or UTF-8 text (or larger than %d MB)",
+             (int)(CST_ATTACH_TEXT_MAX >> 20));
+    return -1;
+  }
+  if (memchr(head, 0, got) ||
+      ((unsigned long long)st.size <= got &&
+       !cst_utf8_valid((const char *)head, got))) {
+    snprintf(err, err_sz,
+             "not an image (by content), a PDF or UTF-8 text");
+    return -1;
+  }
+  out->kind = 3;
+  snprintf(out->mime, sizeof(out->mime), "text/plain");
+  return 0;
+}
+
+int cst_attach_verify_source(const char *path, const cst_attach_source_t *want,
+                             char *err, size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!path || !want) {
+    snprintf(err, err_sz, "missing source file");
+    return -1;
+  }
+  os_stat_t st;
+  if (os_stat(path, &st) != 0) {
+    snprintf(err, err_sz, "source file was renamed or deleted");
+    return -1;
+  }
+  if (!st.is_reg) {
+    snprintf(err, err_sz, "source path is no longer a regular file");
+    return -1;
+  }
+  double dm = st.mtime - want->mtime;
+  if (dm < 0)
+    dm = -dm;
+  if (st.size != want->size || dm > 1e-6) {
+    snprintf(err, err_sz, "source file changed since it was attached");
+    return -1;
+  }
+  FILE *f = fopen(path, "rb");
+  if (!f) {
+    snprintf(err, err_sz, "source file is no longer readable");
+    return -1;
+  }
+  unsigned char head[4096];
+  size_t got = fread(head, 1, sizeof(head), f);
+  fclose(f);
+  if (!got) {
+    snprintf(err, err_sz, "source file is no longer readable");
+    return -1;
+  }
+  if (head_hash(head, got) != want->head_hash) {
+    snprintf(err, err_sz,
+             "source file content changed since it was attached "
+             "(magic check failed)");
+    return -1;
+  }
+  char mime[32] = "";
+  int kind = 3;
+  if (cst_attach_sniff(head, got, mime, sizeof(mime)) == 0) {
+    kind = 1;
+  } else if (got >= 4 && memcmp(head, "%PDF", 4) == 0) {
+    kind = 2;
+    snprintf(mime, sizeof(mime), "application/pdf");
+  } else if (memchr(head, 0, got)) {
+    snprintf(err, err_sz,
+             "source file is no longer a supported image, PDF or UTF-8 text");
+    return -1;
+  } else {
+    snprintf(mime, sizeof(mime), "text/plain");
+  }
+  if (kind != want->kind || strcmp(mime, want->mime) != 0) {
+    snprintf(err, err_sz,
+             "source file format changed since it was attached "
+             "(magic mismatch)");
+    return -1;
+  }
+  return 0;
 }
 
 /* FNV over the bytes, the name and the clock: short, stable, unique enough
@@ -432,11 +634,11 @@ static char *prepare(const char *data, size_t n, char *mime, size_t mime_sz,
  * "art"), for_user marks it as the person's rather than the model's, and
  * ext_override is the stored file's extension when the caller knows better
  * than the mime does. */
-static cst_attachment_t *store(const char *session_path, const char *name,
-                               const char *data, size_t n, const char *mime,
-                               int pages, const char *origin, int for_user,
-                               const char *id_prefix, const char *ext_override,
-                               char *err, size_t err_sz) {
+static cst_attachment_t *store_io(
+    const char *session_path, const char *name, const char *data, size_t n,
+    const char *mime, int pages, const char *origin, int for_user,
+    const char *id_prefix, const char *ext_override, const cst_attach_io_t *io,
+    long long pbase, long long ptotal, char *err, size_t err_sz) {
   if (!name || !name[0])
     name = "image";
   char dir[OS_PATH_MAX];
@@ -462,20 +664,50 @@ static cst_attachment_t *store(const char *session_path, const char *name,
   if (cst_attach_is_image(a))
     cst_attach_dimensions(data, n, &a->width, &a->height);
 
-  char full[OS_PATH_MAX];
-  if (cst_attach_full_path(session_path, a, full, sizeof(full)) != 0) {
+  char full[OS_PATH_MAX], tmp[OS_PATH_MAX + 8];
+  if (cst_attach_full_path(session_path, a, full, sizeof(full)) != 0 ||
+      snprintf(tmp, sizeof(tmp), "%s.part", full) >= (int)sizeof(tmp)) {
     snprintf(err, err_sz, "attachment path is too long");
     free(a);
     return NULL;
   }
-  FILE *f = fopen(full, "wb");
+  FILE *f = fopen(tmp, "wb");
   if (!f) {
     snprintf(err, err_sz, "cannot write %.200s", full);
     free(a);
     return NULL;
   }
-  size_t w = fwrite(data, 1, n, f);
-  if (fclose(f) != 0 || w != n) {
+  size_t off = 0;
+  int cancelled = 0, werr = 0;
+  while (off < n) {
+    if (io && io->cancelled && io->cancelled(io->ud)) {
+      cancelled = 1;
+      break;
+    }
+    size_t chunk = n - off > 65536 ? 65536 : n - off;
+    if (fwrite(data + off, 1, chunk, f) != chunk) {
+      werr = 1;
+      break;
+    }
+    off += chunk;
+    if (io && io->progress)
+      io->progress(pbase + (long long)off, ptotal, io->ud);
+  }
+  if (!cancelled && !werr && io && io->cancelled && io->cancelled(io->ud))
+    cancelled = 1;
+  if (fclose(f) != 0 && !cancelled && !werr)
+    werr = 1;
+  if (cancelled || werr) {
+    remove(tmp);
+    if (cancelled)
+      snprintf(err, err_sz, "cancelled");
+    else
+      snprintf(err, err_sz, "cannot write %.200s", full);
+    free(a);
+    return NULL;
+  }
+  if (os_rename_replace(tmp, full) != 0) {
+    remove(tmp);
     snprintf(err, err_sz, "cannot write %.200s", full);
     free(a);
     return NULL;
@@ -483,9 +715,18 @@ static cst_attachment_t *store(const char *session_path, const char *name,
   return a;
 }
 
-cst_attachment_t *cst_attach_import_bytes(const char *session_path,
-                                          const char *name, const char *data,
-                                          size_t n, char *err, size_t err_sz) {
+static cst_attachment_t *store(const char *session_path, const char *name,
+                               const char *data, size_t n, const char *mime,
+                               int pages, const char *origin, int for_user,
+                               const char *id_prefix, const char *ext_override,
+                               char *err, size_t err_sz) {
+  return store_io(session_path, name, data, n, mime, pages, origin, for_user,
+                  id_prefix, ext_override, NULL, 0, 0, err, err_sz);
+}
+
+cst_attachment_t *cst_attach_import_bytes_io(
+    const char *session_path, const char *name, const char *data, size_t n,
+    const cst_attach_io_t *io, char *err, size_t err_sz) {
   char dummy[8];
   if (!err || !err_sz) {
     err = dummy;
@@ -512,24 +753,71 @@ cst_attachment_t *cst_attach_import_bytes(const char *session_path,
              (double)n / (1024 * 1024), (int)(CST_ATTACH_MAX_BYTES >> 20));
     return NULL;
   }
-  return store(session_path, name, data, n, mime, 0, "user", 0, "img", NULL,
-               err, err_sz);
+  if (io && io->cancelled && io->cancelled(io->ud)) {
+    snprintf(err, err_sz, "cancelled");
+    return NULL;
+  }
+  return store_io(session_path, name, data, n, mime, 0, "user", 0, "img",
+                  NULL, io, 0, (long long)n, err, err_sz);
 }
 
-cst_attachment_t *cst_attach_import_file(const char *session_path,
-                                         const char *src_path, char *err,
-                                         size_t err_sz) {
+cst_attachment_t *cst_attach_import_bytes(const char *session_path,
+                                          const char *name, const char *data,
+                                          size_t n, char *err, size_t err_sz) {
+  return cst_attach_import_bytes_io(session_path, name, data, n, NULL, err,
+                                    err_sz);
+}
+
+cst_attachment_t *cst_attach_import_file_io(const char *session_path,
+                                            const char *src_path,
+                                            const cst_attach_io_t *io,
+                                            char *err, size_t err_sz) {
   char dummy[8];
   if (!err || !err_sz) {
     err = dummy;
     err_sz = sizeof(dummy);
   }
   err[0] = 0;
+  if (!session_path || !session_path[0]) {
+    snprintf(err, err_sz, "no session to store the file in");
+    return NULL;
+  }
+  if (!src_path || !src_path[0]) {
+    snprintf(err, err_sz, "no file to attach");
+    return NULL;
+  }
+  os_stat_t st;
+  if (os_stat(src_path, &st) != 0 || !st.is_reg) {
+    snprintf(err, err_sz, "cannot read %.300s (missing or not a file)",
+             src_path);
+    return NULL;
+  }
+  if (st.size <= 0) {
+    snprintf(err, err_sz, "the file is empty");
+    return NULL;
+  }
+  if ((unsigned long long)st.size > CST_ATTACH_MAX_BYTES) {
+    snprintf(err, err_sz, "%.300s is larger than %d MB", src_path,
+             (int)(CST_ATTACH_MAX_BYTES >> 20));
+    return NULL;
+  }
+  long long est_total = (long long)st.size * 2;
   size_t n = 0;
-  char *data = read_whole(src_path, &n, CST_ATTACH_MAX_BYTES);
-  if (!data) {
+  char *data = NULL;
+  int rr = read_whole_io(src_path, &data, &n, CST_ATTACH_MAX_BYTES, io, 0,
+                         est_total);
+  if (rr == READ_IO_CANCEL) {
+    snprintf(err, err_sz, "cancelled");
+    return NULL;
+  }
+  if (rr != READ_IO_OK) {
     snprintf(err, err_sz, "cannot read %.300s (or it is larger than %d MB)",
              src_path, (int)(CST_ATTACH_MAX_BYTES >> 20));
+    return NULL;
+  }
+  if (io && io->cancelled && io->cancelled(io->ud)) {
+    free(data);
+    snprintf(err, err_sz, "cancelled");
     return NULL;
   }
   const char *leaf = src_path;
@@ -541,14 +829,31 @@ cst_attachment_t *cst_attach_import_file(const char *session_path,
   size_t pn = 0;
   char *payload =
       prepare(data, n, mime, sizeof(mime), &pages, &pn, err, err_sz);
-  free(data);
-  if (!payload)
+  if (!payload) {
+    free(data);
     return NULL;
+  }
+  if (io && io->cancelled && io->cancelled(io->ud)) {
+    free(data);
+    free(payload);
+    snprintf(err, err_sz, "cancelled");
+    return NULL;
+  }
+  long long total = (long long)n + (long long)pn;
+  if (io && io->progress)
+    io->progress((long long)n, total, io->ud);
   cst_attachment_t *a =
-      store(session_path, leaf, payload, pn, mime, pages, "user", 0, "img",
-            NULL, err, err_sz);
+      store_io(session_path, leaf, payload, pn, mime, pages, "user", 0, "img",
+               NULL, io, (long long)n, total, err, err_sz);
+  free(data);
   free(payload);
   return a;
+}
+
+cst_attachment_t *cst_attach_import_file(const char *session_path,
+                                         const char *src_path, char *err,
+                                         size_t err_sz) {
+  return cst_attach_import_file_io(session_path, src_path, NULL, err, err_sz);
 }
 
 /* The mime of a delivered file: its extension decides (the content is not
@@ -766,6 +1071,24 @@ void cst_attach_describe(const cst_attachment_t *a, char *out, size_t out_sz) {
     snprintf(out, out_sz, "%s%s %.1f KB", dim, kind, (double)a->bytes / 1024);
   else
     snprintf(out, out_sz, "%s%s %lld B", dim, kind, a->bytes);
+}
+
+void cst_attach_path_note(const char *session_path, const cst_attachment_t *a,
+                          char *out, size_t out_sz) {
+  if (!out || !out_sz)
+    return;
+  if (!a) {
+    snprintf(out, out_sz, "%s", "[attachment]");
+    return;
+  }
+  char desc[128], path[OS_PATH_MAX];
+  cst_attach_describe(a, desc, sizeof(desc));
+  if (cst_attach_local_path(session_path, a, path, sizeof(path)) == 0)
+    snprintf(out, out_sz, "[attachment \"%.120s\" (%s) local path: %s]",
+             a->name, desc, path);
+  else
+    snprintf(out, out_sz, "[attachment \"%.120s\" (%s) local path: unavailable]",
+             a->name, desc);
 }
 
 /* --- lifetime ------------------------------------------------------------ */

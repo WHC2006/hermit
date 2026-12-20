@@ -1380,7 +1380,11 @@ const char *cst_agent_session_path(const cst_agent_t *a) {
 void cst_agent_pending_clear(cst_agent_t *a) {
   if (!a)
     return;
-  cst_attachments_free(a->pending, a->npending);
+  for (int i = 0; i < a->npending; i++) {
+    if (a->pending[i].deferred == 2)
+      free(a->pending[i].data);
+  }
+  free(a->pending);
   a->pending = NULL;
   a->npending = a->cappending = 0;
 }
@@ -1391,7 +1395,14 @@ int cst_agent_pending_describe(const cst_agent_t *a, int i, char *out,
                                size_t out_sz) {
   if (!a || !out || i < 0 || i >= a->npending)
     return -1;
-  cst_attach_describe(&a->pending[i], out, out_sz);
+  const pending_attach_t *p = &a->pending[i];
+  if (p->deferred && p->source_path[0]) {
+    char desc[128];
+    cst_attach_describe(&p->att, desc, sizeof(desc));
+    snprintf(out, out_sz, "%s (from %s)", desc, p->source_path);
+    return 0;
+  }
+  cst_attach_describe(&p->att, out, out_sz);
   return 0;
 }
 
@@ -1415,7 +1426,7 @@ static const char *pending_room(cst_agent_t *a, long long *total, char *err,
   }
   *total = 0;
   for (int i = 0; i < a->npending; i++)
-    *total += a->pending[i].bytes;
+    *total += a->pending[i].att.bytes;
   if (*total >= CST_ATTACH_MAX_TOTAL) {
     snprintf(err, err_sz, "the images already picked fill %d MB",
              (int)(CST_ATTACH_MAX_TOTAL >> 20));
@@ -1429,17 +1440,39 @@ static const char *pending_room(cst_agent_t *a, long long *total, char *err,
   return session;
 }
 
+static int pending_push(cst_agent_t *a, const pending_attach_t *it) {
+  if (a->npending >= a->cappending) {
+    int nc = a->cappending ? a->cappending * 2 : 4;
+    if (nc > CST_ATTACH_MAX_COUNT)
+      nc = CST_ATTACH_MAX_COUNT;
+    pending_attach_t *p =
+        realloc(a->pending, (size_t)nc * sizeof(*a->pending));
+    if (!p)
+      return -1;
+    a->pending = p;
+    a->cappending = nc;
+  }
+  a->pending[a->npending++] = *it;
+  return 0;
+}
+
 static int pending_add(cst_agent_t *a, cst_attachment_t *one, long long total,
                        char *err, size_t err_sz) {
   if (!one)
     return -1;
   int rc = 0;
-  if (one->bytes > CST_ATTACH_MAX_TOTAL - total ||
-      cst_attachments_push(&a->pending, &a->npending, &a->cappending, one) !=
-          0) {
+  if (one->bytes > CST_ATTACH_MAX_TOTAL - total) {
     snprintf(err, err_sz, "the images together exceed %d MB",
              (int)(CST_ATTACH_MAX_TOTAL >> 20));
     rc = -1;
+  } else {
+    pending_attach_t it;
+    memset(&it, 0, sizeof(it));
+    it.att = *one;
+    if (pending_push(a, &it) != 0) {
+      snprintf(err, err_sz, "out of memory");
+      rc = -1;
+    }
   }
   cst_attach_free(one);
   return rc;
@@ -1489,18 +1522,343 @@ int cst_agent_attach_bytes(cst_agent_t *a, const char *name, const char *data,
       err, err_sz);
 }
 
+int cst_agent_defer_file(cst_agent_t *a, const char *path, char *err,
+                         size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!a || !path || !path[0]) {
+    snprintf(err, err_sz, "no file to attach");
+    return -1;
+  }
+  long long total = 0;
+  if (!pending_room(a, &total, err, err_sz))
+    return -1;
+  char full[OS_PATH_MAX];
+  if (os_realpath(path, full, sizeof(full)) != 0)
+    snprintf(full, sizeof(full), "%s", path);
+  cst_attach_source_t src;
+  char why[256];
+  if (cst_attach_probe_source(full, &src, why, sizeof(why)) != 0) {
+    snprintf(err, err_sz, "%.300s: %.200s", path, why);
+    return -1;
+  }
+  if ((long long)src.size > CST_ATTACH_MAX_TOTAL - total) {
+    snprintf(err, err_sz, "the files together exceed %d MB",
+             (int)(CST_ATTACH_MAX_TOTAL >> 20));
+    return -1;
+  }
+  pending_attach_t it;
+  memset(&it, 0, sizeof(it));
+  it.deferred = 1;
+  snprintf(it.source_path, sizeof(it.source_path), "%s", full);
+  it.source = src;
+  const char *leaf = full;
+  for (const char *p = full; *p; p++)
+    if (*p == '/' || *p == '\\')
+      leaf = p + 1;
+  snprintf(it.att.name, sizeof(it.att.name), "%.255s", leaf);
+  snprintf(it.att.mime, sizeof(it.att.mime), "%s", src.mime);
+  snprintf(it.att.origin, sizeof(it.att.origin), "user");
+  snprintf(it.att.detail, sizeof(it.att.detail), "auto");
+  it.att.bytes = src.size;
+  it.att.width = src.width;
+  it.att.height = src.height;
+  if (pending_push(a, &it) != 0) {
+    snprintf(err, err_sz, "out of memory");
+    return -1;
+  }
+  return 0;
+}
+
+int cst_agent_defer_bytes(cst_agent_t *a, const char *name, const char *data,
+                          size_t n, char *err, size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!a) {
+    snprintf(err, err_sz, "no agent");
+    return -1;
+  }
+  if (!data || !n) {
+    snprintf(err, err_sz, "the file is empty");
+    return -1;
+  }
+  long long total = 0;
+  if (!pending_room(a, &total, err, err_sz))
+    return -1;
+  char mime[32];
+  if (cst_attach_sniff(data, n, mime, sizeof(mime)) != 0) {
+    snprintf(err, err_sz,
+             "not a supported image (PNG, JPEG, GIF, WebP or BMP; "
+             "checked by content, not by extension)");
+    return -1;
+  }
+  if (n > CST_ATTACH_MAX_BYTES ||
+      (long long)n > CST_ATTACH_MAX_TOTAL - total) {
+    snprintf(err, err_sz, "the images together exceed %d MB",
+             (int)(CST_ATTACH_MAX_TOTAL >> 20));
+    return -1;
+  }
+  pending_attach_t it;
+  memset(&it, 0, sizeof(it));
+  it.deferred = 2;
+  it.data = malloc(n);
+  if (!it.data) {
+    snprintf(err, err_sz, "out of memory");
+    return -1;
+  }
+  memcpy(it.data, data, n);
+  it.data_len = n;
+  snprintf(it.att.name, sizeof(it.att.name), "%s",
+           name && name[0] ? name : "clipboard.png");
+  snprintf(it.att.mime, sizeof(it.att.mime), "%s", mime);
+  snprintf(it.att.origin, sizeof(it.att.origin), "user");
+  snprintf(it.att.detail, sizeof(it.att.detail), "auto");
+  it.att.bytes = (long long)n;
+  cst_attach_dimensions(data, n, &it.att.width, &it.att.height);
+  if (pending_push(a, &it) != 0) {
+    free(it.data);
+    snprintf(err, err_sz, "out of memory");
+    return -1;
+  }
+  return 0;
+}
+
+typedef struct {
+  cst_agent_t *a;
+  const cst_agent_hooks_t *hooks;
+  int index, count;
+  char name[256];
+  long long base, span, batch_total;
+} attach_progress_t;
+
+static int attach_io_cancelled(void *ud) {
+  attach_progress_t *p = ud;
+  return p->a->cancel != 0;
+}
+
+static void attach_io_progress(long long done, long long total, void *ud) {
+  attach_progress_t *p = ud;
+  if (!p->hooks || !p->hooks->on_attach_progress)
+    return;
+  long long local;
+  if (total <= 0)
+    local = 0;
+  else if (done >= total)
+    local = p->span;
+  else
+    local = (long long)((double)done * (double)p->span / (double)total);
+  if (local < 0)
+    local = 0;
+  if (local > p->span)
+    local = p->span;
+  p->hooks->on_attach_progress(p->index, p->count, p->name, p->base + local,
+                               p->batch_total, p->hooks->userdata);
+}
+
+static void attach_progress_notify(const cst_agent_hooks_t *hooks, int index,
+                                   int count, const char *name, long long done,
+                                   long long total) {
+  if (hooks && hooks->on_attach_progress)
+    hooks->on_attach_progress(index, count, name, done, total,
+                              hooks->userdata);
+}
+
+int cst_agent_prepare_pending(cst_agent_t *a, const cst_agent_hooks_t *hooks,
+                              char *err, size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!a) {
+    snprintf(err, err_sz, "no agent");
+    return -1;
+  }
+  int nd = 0;
+  long long batch_total = 0;
+  for (int i = 0; i < a->npending; i++) {
+    if (!a->pending[i].deferred)
+      continue;
+    nd++;
+    long long s = a->pending[i].deferred == 2
+                      ? (long long)a->pending[i].data_len
+                      : a->pending[i].source.size * 2;
+    batch_total += s > 0 ? s : 1;
+  }
+  if (nd == 0)
+    return 0;
+  const char *session = cst_agent_session_path(a);
+  if (!session || !session[0]) {
+    snprintf(err, err_sz, "no session to store the files in");
+    return -1;
+  }
+  cst_attachment_t *imported = calloc((size_t)nd, sizeof(*imported));
+  if (!imported) {
+    snprintf(err, err_sz, "out of memory");
+    return -1;
+  }
+  char cleanup[CST_ATTACH_MAX_COUNT][OS_PATH_MAX];
+  int ok = 0;
+  long long base = 0;
+  for (int i = 0; i < a->npending; i++) {
+    pending_attach_t *p = &a->pending[i];
+    if (!p->deferred)
+      continue;
+    const char *path = p->source_path;
+    const char *leaf = path;
+    if (p->deferred == 1) {
+      for (const char *q = path; *q; q++)
+        if (*q == '/' || *q == '\\')
+          leaf = q + 1;
+    } else {
+      leaf = p->att.name;
+    }
+    long long span = p->deferred == 2 ? (long long)p->data_len
+                                      : p->source.size * 2;
+    if (span < 1)
+      span = 1;
+    attach_progress_t pc;
+    memset(&pc, 0, sizeof(pc));
+    pc.a = a;
+    pc.hooks = hooks;
+    pc.index = ok;
+    pc.count = nd;
+    snprintf(pc.name, sizeof(pc.name), "%.255s", leaf);
+    pc.base = base;
+    pc.span = span;
+    pc.batch_total = batch_total;
+    if (hooks && hooks->on_attach_progress)
+      hooks->on_attach_progress(pc.index, pc.count, pc.name, pc.base,
+                                pc.batch_total, hooks->userdata);
+    if (a->cancel) {
+      snprintf(err, err_sz, "cancelled");
+      goto fail;
+    }
+    cst_attach_io_t io;
+    memset(&io, 0, sizeof(io));
+    io.ud = &pc;
+    io.cancelled = attach_io_cancelled;
+    io.progress = attach_io_progress;
+    char ierr[256] = "";
+    cst_attachment_t *one = NULL;
+    if (p->deferred == 1) {
+      char verr[256];
+      if (cst_attach_verify_source(path, &p->source, verr, sizeof(verr)) !=
+          0) {
+        snprintf(err, err_sz, "cannot attach %.300s: %s; path kept for retry",
+                 path, verr);
+        goto fail;
+      }
+      one = cst_attach_import_file_io(session, path, &io, ierr, sizeof(ierr));
+    } else {
+      one = cst_attach_import_bytes_io(session, p->att.name, p->data,
+                                       p->data_len, &io, ierr, sizeof(ierr));
+    }
+    if (!one) {
+      if (a->cancel)
+        snprintf(err, err_sz, "cancelled");
+      else if (p->deferred == 1)
+        snprintf(err, err_sz, "cannot attach %.300s: %s; path kept for retry",
+                 path, ierr[0] ? ierr : "import failed");
+      else
+        snprintf(err, err_sz, "cannot attach %.300s: %s", p->att.name,
+                 ierr[0] ? ierr : "import failed");
+      goto fail;
+    }
+    if (p->deferred == 1 && strcmp(one->mime, p->source.mime) != 0) {
+      char full[OS_PATH_MAX];
+      if (cst_attach_full_path(session, one, full, sizeof(full)) == 0)
+        remove(full);
+      cst_attach_free(one);
+      snprintf(err, err_sz,
+               "cannot attach %.300s: source file changed while attaching; path "
+               "kept for retry",
+               path);
+      goto fail;
+    }
+    char full[OS_PATH_MAX];
+    if (cst_attach_full_path(session, one, full, sizeof(full)) != 0 ||
+        snprintf(cleanup[ok], sizeof(cleanup[ok]), "%s", full) >=
+            (int)sizeof(cleanup[ok])) {
+      if (cst_attach_full_path(session, one, full, sizeof(full)) == 0)
+        remove(full);
+      cst_attach_free(one);
+      snprintf(err, err_sz,
+               "cannot attach %.300s: attachment path is too long; path kept for "
+               "retry",
+               path);
+      goto fail;
+    }
+    imported[ok] = *one;
+    cst_attach_free(one);
+    ok++;
+    base += span;
+    if (hooks && hooks->on_attach_progress)
+      hooks->on_attach_progress(pc.index, pc.count, pc.name, base,
+                                batch_total, hooks->userdata);
+  }
+  if (a->cancel) {
+    snprintf(err, err_sz, "cancelled");
+    goto fail;
+  }
+  pending_attach_t *fresh = calloc((size_t)a->npending, sizeof(*fresh));
+  if (!fresh) {
+    snprintf(err, err_sz, "out of memory");
+    goto fail;
+  }
+  int j = 0;
+  for (int i = 0; i < a->npending; i++) {
+    fresh[i] = a->pending[i];
+    if (fresh[i].deferred) {
+      if (fresh[i].deferred == 2) {
+        free(fresh[i].data);
+        fresh[i].data = NULL;
+        fresh[i].data_len = 0;
+      }
+      fresh[i].deferred = 0;
+      fresh[i].att = imported[j++];
+      fresh[i].source_path[0] = 0;
+      memset(&fresh[i].source, 0, sizeof(fresh[i].source));
+    }
+  }
+  free(a->pending);
+  a->pending = fresh;
+  a->cappending = a->npending;
+  free(imported);
+  attach_progress_notify(hooks, -1, nd, NULL, 0, 0);
+  return 0;
+fail:
+  for (int i = 0; i < ok; i++)
+    remove(cleanup[i]);
+  free(imported);
+  attach_progress_notify(hooks, -1, nd, NULL, 0, 0);
+  return -1;
+}
+
 /* The stored name of a pending attachment: the window serves the file from the
- * session's attachment directory while the message is still being written. */
+ * session's attachment directory while the message is still being written.
+ * Deferred files are not stored yet, so they have no name to serve. */
 const char *cst_agent_pending_rel(const cst_agent_t *a, int i) {
   if (!a || i < 0 || i >= a->npending)
     return NULL;
-  return a->pending[i].rel;
+  if (a->pending[i].deferred || !a->pending[i].att.rel[0])
+    return NULL;
+  return a->pending[i].att.rel;
 }
 
 int cst_agent_pending_is_image(const cst_agent_t *a, int i) {
   if (!a || i < 0 || i >= a->npending)
     return 0;
-  return cst_attach_is_image(&a->pending[i]);
+  return cst_attach_is_image(&a->pending[i].att);
 }
 
 const char *cst_agent_todo(const cst_agent_t *a) { return a ? a->todo : NULL; }
@@ -1639,8 +1997,13 @@ char *cst_agent_rewind_last_turn(cst_agent_t *a) {
     return NULL;
   }
   /* the prompt's images go back to the queue with its text */
-  for (int i = 0; i < nimg && a->npending < CST_ATTACH_MAX_COUNT; i++)
-    cst_attachments_push(&a->pending, &a->npending, &a->cappending, &imgs[i]);
+  for (int i = 0; i < nimg && a->npending < CST_ATTACH_MAX_COUNT; i++) {
+    pending_attach_t it;
+    memset(&it, 0, sizeof(it));
+    it.att = imgs[i];
+    if (pending_push(a, &it) != 0)
+      break;
+  }
   cst_attachments_free(imgs, nimg);
   a->write_epoch++;
   return prompt;
@@ -2215,6 +2578,8 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
     return -1;
 
   a->cancel = 0;
+  if (cst_agent_prepare_pending(a, hooks, err, err_sz) != 0)
+    return -1;
   if (!a->cfg.depth) {
     cst_workers_config_apply(&a->cfg);
     if (!cst_runtime_jobs_pending(a->cfg.runtime)) cst_worker_budget_reset(a->cfg.worker_budget);
@@ -2269,8 +2634,19 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
     }
     free(state);
   }
+  cst_attachment_t *ready = NULL;
+  int nready = a->npending;
+  if (nready > 0) {
+    ready = calloc((size_t)nready, sizeof(*ready));
+    if (ready)
+      for (int i = 0; i < nready; i++)
+        ready[i] = a->pending[i].att;
+    else
+      nready = 0;
+  }
   append_msg_full(a, CST_ROLE_USER, user_text, NULL, NULL, NULL,
-                  meta_json(NULL, proto), a->pending, a->npending, NULL);
+                  meta_json(NULL, proto), ready, nready, NULL);
+  free(ready);
   cst_agent_pending_clear(a); /* the images now live in the session */
 
   int empty_retries = 0, idle_retries = 0, ctl_retries = 0, tools_ran = 0,

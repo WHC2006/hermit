@@ -2089,9 +2089,48 @@ void draw_status(tui_t *t) {
     return (void)wnoutrefresh(t->status);
   if (t->busy) {
     char line[600];
-    snprintf(line, sizeof(line), "\033[33m%s\033[39m %s", spinner_frame(t),
-             t->status_msg[0] ? t->status_msg : "working");
-    draw_ansi_at(t->status, 0, 0, lw, line, CP_MUTED, 0, 0);
+    if (t->attach_prog_active) {
+      if (t->attach_cancelling) {
+        snprintf(line, sizeof(line), "\033[33m%s\033[39m cancelling…",
+                 spinner_frame(t));
+      } else {
+        long long total = t->attach_prog_total;
+        int pct = 0;
+        if (total > 0)
+          pct = (int)((double)t->attach_prog_done * 100.0 / (double)total +
+                      0.5);
+        if (pct < 0)
+          pct = 0;
+        if (pct > 100)
+          pct = 100;
+        int barw = lw >= 72 ? 24 : lw >= 52 ? 16 : lw >= 36 ? 10 : 4;
+        char bar[80];
+        int fill = pct * barw / 100;
+        const char *fullc = g_ascii ? "#" : "█";
+        const char *emptyc = g_ascii ? "-" : "░";
+        int o = 0;
+        for (int i = 0; i < barw && o + 4 < (int)sizeof(bar); i++) {
+          const char *g = i < fill ? fullc : emptyc;
+          size_t gl = strlen(g);
+          memcpy(bar + o, g, gl);
+          o += (int)gl;
+        }
+        bar[o] = 0;
+        char nm[96];
+        size_t fit = utf8_fit_cols(t->attach_prog_name,
+                                   strlen(t->attach_prog_name),
+                                   lw >= 72 ? 24 : 14);
+        snprintf(nm, sizeof(nm), "%.*s", (int)fit, t->attach_prog_name);
+        snprintf(line, sizeof(line),
+                 "\033[36mattaching\033[39m %s [%s] %d%%  esc cancel", nm,
+                 bar, pct);
+      }
+      draw_ansi_at(t->status, 0, 0, lw, line, CP_MUTED, 0, 0);
+    } else {
+      snprintf(line, sizeof(line), "\033[33m%s\033[39m %s", spinner_frame(t),
+               t->status_msg[0] ? t->status_msg : "working");
+      draw_ansi_at(t->status, 0, 0, lw, line, CP_MUTED, 0, 0);
+    }
   } else if (t->status_msg[0]) {
     draw_ansi_at(t->status, 0, 0, lw, t->status_msg, CP_MUTED, 0, 0);
   } else {

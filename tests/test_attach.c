@@ -269,6 +269,17 @@ static void test_store(const char *root) {
   EXPECT(f != NULL, "stored file exists");
   if (f)
     fclose(f);
+  char lpath[1024], pnote[2048];
+  EXPECT(cst_attach_local_path(session, a, lpath, sizeof(lpath)) == 0 &&
+             strstr(lpath, "attachments/") != NULL,
+         "resolved local path is absolute inside attachments/");
+  cst_attach_path_note(session, a, pnote, sizeof(pnote));
+  EXPECT(strstr(pnote, "local path: ") != NULL &&
+             strstr(pnote, lpath) != NULL &&
+             strstr(pnote, "shot.png") != NULL,
+         "path note carries the real local path");
+  EXPECT(cst_attach_local_path("", a, lpath, sizeof(lpath)) != 0,
+         "path note needs a session path");
 
   char desc[128];
   cst_attach_describe(a, desc, sizeof(desc));
@@ -323,6 +334,37 @@ static void test_import_file(const char *root) {
   EXPECT(cst_attach_import_file(session, "/nonexistent/x.png", err,
                                 sizeof(err)) == NULL,
          "missing file refused");
+
+  /* content decides, never the extension: text named .png stays text and a
+   * GIF named .txt is still an image */
+  snprintf(src, sizeof(src), "%.900s/notes.png", root);
+  f = fopen(src, "wb");
+  if (f) {
+    fputs("plain text pretending to be a png\n", f);
+    fclose(f);
+  }
+  err[0] = 0;
+  a = cst_attach_import_file(session, src, err, sizeof(err));
+  EXPECT(a != NULL && strcmp(a->mime, "text/plain") == 0 &&
+             !cst_attach_is_image(a),
+         "text disguised as .png is imported as text");
+  if (a)
+    cst_attach_free(a);
+  snprintf(src, sizeof(src), "%.900s/picture.txt", root);
+  f = fopen(src, "wb");
+  if (f) {
+    unsigned char g[32];
+    size_t gn = gif_hdr(g, 5, 4);
+    fwrite(g, 1, gn, f);
+    fclose(f);
+  }
+  err[0] = 0;
+  a = cst_attach_import_file(session, src, err, sizeof(err));
+  EXPECT(a != NULL && strcmp(a->mime, "image/gif") == 0 &&
+             cst_attach_is_image(a),
+         "GIF disguised as .txt is imported as an image");
+  if (a)
+    cst_attach_free(a);
 }
 
 /* Documents: text is stored as text, a PDF as its text layer while the mime
@@ -566,6 +608,29 @@ static void test_agent_pending(const char *root) {
   cst_agent_destroy(a);
 }
 
+static void test_clip_pick(void) {
+  char out[64];
+#define PICK(s) cst_clipboard_pick_image_type(s, strlen(s), out, sizeof(out))
+  /* unsupported placeholders never hide a usable raster type */
+  EXPECT(PICK("image/svg+xml\nimage/tiff\nimage/png\n") == 0 &&
+             strcmp(out, "image/png") == 0,
+         "PNG picked after SVG/TIFF");
+  EXPECT(PICK("image/bmp\nimage/gif\nimage/webp\n") == 0 &&
+             strcmp(out, "image/webp") == 0,
+         "higher-priority type wins");
+  EXPECT(PICK("image/jpeg\nimage/png\n") == 0 &&
+             strcmp(out, "image/png") == 0,
+         "PNG beats JPEG");
+  EXPECT(PICK("IMAGE/JPEG\r\n") == 0 && strcmp(out, "IMAGE/JPEG") == 0,
+         "case-insensitive MIME match");
+  EXPECT(PICK("image/svg+xml\nimage/tiff\n") != 0,
+         "unsupported formats rejected");
+  EXPECT(PICK("text/plain\n") != 0, "non-image rejected");
+  EXPECT(cst_clipboard_pick_image_type("", 0, out, sizeof(out)) != 0,
+         "empty list rejected");
+#undef PICK
+}
+
 static void test_paste_paths(void) {
   static char p[CST_PASTE_MAX_PATHS][CST_PASTE_PATH_MAX];
   const char *s = "/tmp/a.png";
@@ -624,6 +689,305 @@ static void test_dib(void) {
   EXPECT(cst_dib_to_image(dib, sizeof(dib), &n) == NULL, "bad header size");
 }
 
+
+static int dir_entries(const char *dir, int *parts) {
+  if (parts)
+    *parts = 0;
+  os_dir_t *d = os_dir_open(dir);
+  if (!d)
+    return -1;
+  int n = 0;
+  const os_dirent_t *e;
+  while ((e = os_dir_next(d))) {
+    n++;
+    if (parts && (strstr(e->name, ".part") || strstr(e->name, ".tmp")))
+      (*parts)++;
+  }
+  os_dir_close(d);
+  return n;
+}
+
+static void test_probe_verify(const char *root) {
+  char src[1024], err[256] = "";
+  snprintf(src, sizeof(src), "%.900s/probe.png", root);
+  unsigned char b[64];
+  size_t n = png_hdr(b, 12, 7);
+  FILE *f = fopen(src, "wb");
+  EXPECT(f != NULL, "write probe source");
+  if (!f)
+    return;
+  fwrite(b, 1, n, f);
+  fclose(f);
+  cst_attach_source_t s;
+  EXPECT(cst_attach_probe_source(src, &s, err, sizeof(err)) == 0,
+         "probe png");
+  EXPECT(s.kind == 1 && strcmp(s.mime, "image/png") == 0 && s.width == 12 &&
+             s.height == 7,
+         "probe metadata");
+  EXPECT(cst_attach_verify_source(src, &s, err, sizeof(err)) == 0,
+         "verify intact source");
+  cst_attach_source_t wrong = s;
+  wrong.kind = 3;
+  err[0] = 0;
+  EXPECT(cst_attach_verify_source(src, &wrong, err, sizeof(err)) != 0 &&
+             strstr(err, "magic") != NULL,
+         "magic mismatch detected");
+  f = fopen(src, "wb");
+  if (f) {
+    fputs("changed text", f);
+    fclose(f);
+  }
+  err[0] = 0;
+  EXPECT(cst_attach_verify_source(src, &s, err, sizeof(err)) != 0,
+         "overwrite detected");
+  EXPECT(strstr(err, "changed") != NULL || strstr(err, "magic") != NULL,
+         "overwrite explains why");
+  remove(src);
+  err[0] = 0;
+  EXPECT(cst_attach_verify_source(src, &s, err, sizeof(err)) != 0 &&
+             strstr(err, "renamed or deleted") != NULL,
+         "delete detected");
+}
+
+typedef struct {
+  int trigger_after_half;
+  int cancel;
+  int calls;
+  long long last_done, last_total;
+} io_ctx_t;
+
+static int io_test_cancelled(void *ud) { return ((io_ctx_t *)ud)->cancel; }
+
+static void io_test_progress(long long done, long long total, void *ud) {
+  io_ctx_t *c = ud;
+  c->calls++;
+  c->last_done = done;
+  c->last_total = total;
+  if (c->trigger_after_half && total > 0 && done > total / 2)
+    c->cancel = 1;
+}
+
+static void test_import_io_cancel(const char *root) {
+  char session[1024], src[1024], dir[1024], err[256] = "";
+  snprintf(session, sizeof(session), "%.900s/sessions/io.jsonl", root);
+  snprintf(src, sizeof(src), "%.900s/big.png", root);
+  size_t big = 512 * 1024;
+  unsigned char *buf = calloc(1, big);
+  EXPECT(buf != NULL, "alloc big source");
+  if (!buf)
+    return;
+  png_hdr(buf, 32, 24);
+  buf[100] = 1;
+  FILE *f = fopen(src, "wb");
+  EXPECT(f != NULL, "write big source");
+  if (f) {
+    fwrite(buf, 1, big, f);
+    fclose(f);
+  }
+  free(buf);
+
+  io_ctx_t ok;
+  memset(&ok, 0, sizeof(ok));
+  cst_attach_io_t io = {&ok, io_test_cancelled, io_test_progress};
+  cst_attachment_t *a =
+      cst_attach_import_file_io(session, src, &io, err, sizeof(err));
+  EXPECT(a != NULL, "streaming import succeeds");
+  EXPECT(ok.calls > 0 && ok.last_done == ok.last_total,
+         "progress reaches 100%");
+  cst_attach_free(a);
+  EXPECT(cst_attach_dir(session, dir, sizeof(dir)) == 0, "store dir created");
+  int parts = 0;
+  EXPECT(dir_entries(dir, &parts) == 1 && parts == 0,
+         "one final file and no .part left");
+
+  char session2[1024], dir2[1024];
+  snprintf(session2, sizeof(session2), "%.900s/sessions/cancel.jsonl", root);
+  io_ctx_t cc;
+  memset(&cc, 0, sizeof(cc));
+  cc.trigger_after_half = 1;
+  cst_attach_io_t io2 = {&cc, io_test_cancelled, io_test_progress};
+  err[0] = 0;
+  a = cst_attach_import_file_io(session2, src, &io2, err, sizeof(err));
+  EXPECT(a == NULL, "cancelled import refused");
+  EXPECT(strstr(err, "cancelled") != NULL, "cancel reported");
+  EXPECT(cst_attach_dir(session2, dir2, sizeof(dir2)) == 0,
+         "cancel store dir created");
+  parts = 0;
+  EXPECT(dir_entries(dir2, &parts) == 0 && parts == 0,
+         "cancel leaves no final or .part file");
+  remove(src);
+}
+
+typedef struct {
+  int calls;
+  int cleared;
+  long long last_done, last_total;
+  cst_agent_t *cancel_agent;
+} prog_ctx_t;
+
+static void test_attach_prog(int index, int count, const char *name,
+                             long long done, long long total, void *ud) {
+  (void)count;
+  (void)name;
+  prog_ctx_t *p = ud;
+  p->calls++;
+  if (index < 0) {
+    p->cleared = 1;
+    return;
+  }
+  p->last_done = done;
+  p->last_total = total;
+  if (p->cancel_agent && done > 0)
+    cst_agent_request_cancel(p->cancel_agent);
+}
+
+static void test_deferred_agent(const char *root) {
+  cst_agent_config_t cfg;
+  memset(&cfg, 0, sizeof(cfg));
+  snprintf(cfg.workspace_root, sizeof(cfg.workspace_root), "%s", root);
+  snprintf(cfg.session_path, sizeof(cfg.session_path),
+           "%s/sessions/defer.jsonl", root);
+  cst_agent_t *a = cst_agent_create(&cfg);
+  EXPECT(a != NULL, "deferred agent created");
+  if (!a)
+    return;
+  char err[256] = "", line[512];
+  char src[1024];
+  snprintf(src, sizeof(src), "%.900s/defer.png", root);
+  unsigned char b[64];
+  size_t n = png_hdr(b, 9, 5);
+  FILE *f = fopen(src, "wb");
+  if (f) {
+    fwrite(b, 1, n, f);
+    fclose(f);
+  }
+  EXPECT(cst_agent_defer_file(a, src, err, sizeof(err)) == 0,
+         "defer file");
+  EXPECT(cst_agent_pending_count(a) == 1, "deferred pending count");
+  EXPECT(cst_agent_pending_rel(a, 0) == NULL,
+         "deferred file has no stored name yet");
+  EXPECT(cst_agent_pending_describe(a, 0, line, sizeof(line)) == 0 &&
+             strstr(line, "defer.png") && strstr(line, src),
+         "describe keeps the source path");
+  char dir[1024];
+  EXPECT(cst_attach_dir(cst_agent_session_path(a), dir, sizeof(dir)) == 0,
+         "attach dir path");
+  int parts = 0;
+  EXPECT(dir_entries(dir, &parts) == 0, "nothing copied at paste time");
+
+  prog_ctx_t pc;
+  memset(&pc, 0, sizeof(pc));
+  cst_agent_hooks_t hooks;
+  memset(&hooks, 0, sizeof(hooks));
+  hooks.on_attach_progress = test_attach_prog;
+  hooks.userdata = &pc;
+  EXPECT(cst_agent_prepare_pending(a, &hooks, err, sizeof(err)) == 0,
+         "prepare deferred file");
+  EXPECT(pc.calls > 0 && pc.cleared, "progress fired and cleared");
+  EXPECT(pc.last_done == pc.last_total, "progress finished at total");
+  EXPECT(cst_agent_pending_count(a) == 1 &&
+             cst_agent_pending_rel(a, 0) != NULL,
+         "prepared file has a stored name");
+  EXPECT(dir_entries(dir, &parts) == 1 && parts == 0,
+         "prepared file stored atomically");
+  cst_agent_pending_clear(a);
+
+  /* deferred in-memory bytes (clipboard image) */
+  err[0] = 0;
+  EXPECT(cst_agent_defer_bytes(a, "clip.png", (const char *)b, n, err,
+                               sizeof(err)) == 0,
+         "defer bytes");
+  EXPECT(cst_agent_pending_count(a) == 1 &&
+             cst_agent_pending_rel(a, 0) == NULL,
+         "deferred bytes have no stored name yet");
+  EXPECT(dir_entries(dir, &parts) == 1 && parts == 0,
+         "deferred bytes are not written at paste time");
+  EXPECT(cst_agent_prepare_pending(a, &hooks, err, sizeof(err)) == 0,
+         "prepare bytes");
+  EXPECT(cst_agent_pending_rel(a, 0) != NULL,
+         "bytes stored after prepare");
+  EXPECT(dir_entries(dir, &parts) == 2 && parts == 0,
+         "bytes stored atomically");
+  cst_agent_pending_clear(a);
+
+  /* deleted source: clear error and the path stays queued */
+  snprintf(src, sizeof(src), "%.900s/gone.png", root);
+  f = fopen(src, "wb");
+  if (f) {
+    fwrite(b, 1, n, f);
+    fclose(f);
+  }
+  EXPECT(cst_agent_defer_file(a, src, err, sizeof(err)) == 0,
+         "defer then delete");
+  remove(src);
+  err[0] = 0;
+  EXPECT(cst_agent_prepare_pending(a, &hooks, err, sizeof(err)) != 0,
+         "deleted source refused");
+  EXPECT(strstr(err, src) != NULL && strstr(err, "path kept") != NULL,
+         "deleted error names the path and keeps it");
+  EXPECT(cst_agent_pending_count(a) == 1 &&
+             cst_agent_pending_rel(a, 0) == NULL,
+         "path still queued after delete");
+  cst_agent_pending_clear(a);
+
+  /* overwritten source */
+  snprintf(src, sizeof(src), "%.900s/over.png", root);
+  f = fopen(src, "wb");
+  if (f) {
+    fwrite(b, 1, n, f);
+    fclose(f);
+  }
+  EXPECT(cst_agent_defer_file(a, src, err, sizeof(err)) == 0,
+         "defer then overwrite");
+  f = fopen(src, "wb");
+  if (f) {
+    fputs("not an image anymore", f);
+    fclose(f);
+  }
+  err[0] = 0;
+  EXPECT(cst_agent_prepare_pending(a, &hooks, err, sizeof(err)) != 0,
+         "overwritten source refused");
+  EXPECT(strstr(err, src) != NULL && strstr(err, "path kept") != NULL,
+         "overwrite error names the path and keeps it");
+  EXPECT(cst_agent_pending_count(a) == 1 &&
+             cst_agent_pending_rel(a, 0) == NULL,
+         "path still queued after overwrite");
+  cst_agent_pending_clear(a);
+
+  /* cancellation mid-import leaves no file and keeps the path */
+  snprintf(src, sizeof(src), "%.900s/cancelbig.png", root);
+  size_t big = 512 * 1024;
+  unsigned char *buf = calloc(1, big);
+  if (buf) {
+    png_hdr(buf, 32, 24);
+    buf[100] = 2;
+    f = fopen(src, "wb");
+    if (f) {
+      fwrite(buf, 1, big, f);
+      fclose(f);
+    }
+    free(buf);
+  }
+  EXPECT(cst_agent_defer_file(a, src, err, sizeof(err)) == 0,
+         "defer big file");
+  pc.calls = pc.cleared = 0;
+  memset(&pc, 0, sizeof(pc));
+  pc.cancel_agent = a;
+  err[0] = 0;
+  EXPECT(cst_agent_prepare_pending(a, &hooks, err, sizeof(err)) != 0,
+         "cancelled prepare fails");
+  EXPECT(strstr(err, "cancelled") != NULL, "cancel reported by prepare");
+  EXPECT(pc.cleared, "progress cleared on cancel");
+  EXPECT(cst_agent_pending_count(a) == 1 &&
+             cst_agent_pending_rel(a, 0) == NULL,
+         "cancelled path still queued");
+  EXPECT(dir_entries(dir, &parts) == 2 && parts == 0,
+         "cancel stored nothing new and left no .part");
+  cst_agent_pending_clear(a);
+  remove(src);
+  cst_agent_destroy(a);
+}
+
 int main(void) {
   char root[1024];
   if (test_tmpdir(root, sizeof(root), "cst-attach") != 0) {
@@ -634,6 +998,7 @@ int main(void) {
   test_dimensions();
   test_base64();
   test_rel_ok(root);
+  test_clip_pick();
   test_paste_paths();
   test_dib();
   test_store(root);
@@ -642,6 +1007,9 @@ int main(void) {
   test_json_roundtrip();
   test_lists();
   test_agent_pending(root);
+  test_probe_verify(root);
+  test_import_io_cancel(root);
+  test_deferred_agent(root);
   test_rmrf(root);
   if (nfail) {
     fprintf(stderr, "test_attach: %d failed\n", nfail);

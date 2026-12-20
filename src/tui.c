@@ -751,6 +751,33 @@ static void draw_selection(tui_t *t, const dlines_t *dl, int h, int w) {
   }
 }
 
+/* True when the log window row still shows a non-blank glyph. Fingerprint
+ * skips assume the curses buffer matches the last paint; a root erase or a
+ * failed wide-char refresh can blank the row while the fingerprint stays. */
+static int log_row_has_glyph(WINDOW *w, int row, int cols) {
+  if (!w || row < 0 || cols < 1)
+    return 0;
+  for (int x = 0; x < cols; x++) {
+    chtype ch = mvwinch(w, row, x) & A_CHARTEXT;
+    if (ch != ' ' && ch != 0)
+      return 1;
+  }
+  return 0;
+}
+
+static int dline_visible(const dline_t *L) {
+  if (!L)
+    return 0;
+  if (L->bar || L->fill)
+    return 1;
+  if (!L->text)
+    return 0;
+  for (const unsigned char *p = (const unsigned char *)L->text; *p; p++)
+    if (*p > ' ')
+      return 1;
+  return 0;
+}
+
 /* Content fingerprint for one display line (D5 incremental paint). */
 static unsigned long dline_fp(const dline_t *L) {
   unsigned long h = 2166136261u;
@@ -793,6 +820,8 @@ static void draw_log(tui_t *t) {
     t->paint_w = w;
     if (t->paint_fp && t->paint_fp_cap > 0)
       memset(t->paint_fp, 0, (size_t)t->paint_fp_cap * sizeof(unsigned long));
+    /* redraw_all erases stdscr first; untouched rows would stay blank. */
+    touchwin(t->logw);
     wnoutrefresh(t->logw);
     if (t->input) {
       touchwin(t->input);
@@ -855,8 +884,11 @@ static void draw_log(tui_t *t) {
     if (more_on && row == h - 1)
       fp ^= (unsigned long)t->log_scroll * 0x9e3779b9u + 0x100u;
     if (!force && t->paint_fp && row < t->paint_fp_cap &&
-        t->paint_fp[row] == fp)
-      continue;
+        t->paint_fp[row] == fp) {
+      /* Keep the skip only while the row still has the glyphs we painted. */
+      if (!(dline_visible(L) && !log_row_has_glyph(t->logw, row, w)))
+        continue;
+    }
     wmove(t->logw, row, 0);
     wclrtoeol(t->logw);
     if (L) {
@@ -882,6 +914,10 @@ static void draw_log(tui_t *t) {
   draw_completion(t, h - 1, 0, w < 90 ? w : 90, h - 1, 1);
   t->paint_h = h;
   t->paint_w = w;
+  /* redraw_all() clears stdscr before this refresh. Fingerprint skips leave
+   * rows untouched, and wnoutrefresh would then copy nothing back — the
+   * transcript vanishes until a resize forces a full paint. */
+  touchwin(t->logw);
   wnoutrefresh(t->logw);
 }
 
@@ -1736,6 +1772,29 @@ static void on_status(const char *msg, void *ud) {
   tui_unlock(t);
 }
 
+static void on_attach_progress(int index, int count, const char *name,
+                               long long done, long long total, void *ud) {
+  tui_t *t = ud;
+  tui_lock(t);
+  if (index < 0) {
+    t->attach_prog_active = 0;
+    t->attach_cancelling = 0;
+    t->attach_prog_done = 0;
+    t->attach_prog_total = 0;
+    t->attach_prog_name[0] = 0;
+  } else {
+    t->attach_prog_active = 1;
+    t->attach_prog_index = index;
+    t->attach_prog_count = count;
+    t->attach_prog_done = done;
+    t->attach_prog_total = total;
+    snprintf(t->attach_prog_name, sizeof(t->attach_prog_name), "%s",
+             name ? name : "");
+  }
+  tui_mark_dirty(t);
+  tui_unlock(t);
+}
+
 static void on_assistant_delta(const char *text, size_t len, void *ud) {
   tui_t *t = ud;
   tui_lock(t);
@@ -2545,6 +2604,7 @@ static void *turn_thread(void *arg) {
   tui_t *t = a->t;
   cst_agent_hooks_t hooks = {0};
   hooks.on_status = on_status;
+  hooks.on_attach_progress = on_attach_progress;
   hooks.on_assistant_delta = on_assistant_delta;
   hooks.on_think_delta = on_think_delta;
   hooks.on_tool_event = on_tool_event;
@@ -2599,6 +2659,10 @@ static void *turn_thread(void *arg) {
 
 static void request_cancel_ui(tui_t *t) {
   cst_agent_request_cancel(t->agent);
+  tui_lock(t);
+  if (t->attach_prog_active)
+    t->attach_cancelling = 1;
+  tui_unlock(t);
   set_status(t, "cancelling…");
   draw_status_f(t);
 }
@@ -2861,7 +2925,7 @@ static int begin_turn(tui_t *t, char *prompt) {
 static int start_turn(tui_t *t, char *prompt) {
   if (!prompt)
     return -1;
-  if (prompt[0] == '/') {
+  if (tui_is_slash_command(prompt)) {
     int should_quit = 0;
     handle_slash(t, prompt, &should_quit);
     free(prompt);
@@ -2903,7 +2967,7 @@ static int submit_input(tui_t *t, int busy) {
   }
 
   cst_agent_config_t *cfg = cst_agent_config_mut(t->agent);
-  if (!busy && t->inbuf[0] != '/' && !cfg->api_key[0]) {
+  if (!busy && !tui_is_slash_command(t->inbuf) && !cfg->api_key[0]) {
     char key[512];
     if (obtain_key(t, cfg->provider, key, sizeof(key), 0) != 0) {
       push_system_line(t, "No API key for %s yet — /key to enter one, or "
@@ -2921,7 +2985,7 @@ static int submit_input(tui_t *t, int busy) {
   if (!prompt)
     return 0;
 
-  if (busy && prompt[0] == '/') {
+  if (busy && tui_is_slash_command(prompt)) {
     int q = 0;
     handle_slash(t, prompt, &q);
     free(prompt);
@@ -3193,7 +3257,7 @@ static int on_mouse(tui_t *t, const MEVENT *ev, int busy) {
 
 /* Tab completes after "/" at the start or an "@word" under the cursor. */
 static int wants_completion(const tui_t *t) {
-  if (t->in_len && t->inbuf[0] == '/')
+  if (t->in_len && tui_slash_prefix_ok(t->inbuf, t->cur))
     return 1;
   size_t i = t->cur;
   while (i > 0 && t->inbuf[i - 1] != ' ' && t->inbuf[i - 1] != '\n')
@@ -3821,23 +3885,203 @@ static int win_key_pending(void) {
 }
 #endif
 
+static int tui_editable_wch(wint_t wch) {
+  return cst_editable_cp((unsigned long)wch);
+}
+
+static size_t ask_next_len(const tui_t *t, size_t at) {
+  if (at >= t->ask_in_len)
+    return 0;
+  size_t i = at + 1;
+  while (i < t->ask_in_len && ((unsigned char)t->ask_inbuf[i] & 0xC0) == 0x80)
+    i++;
+  return i - at;
+}
+
+static int ask_insert_bytes(tui_t *t, const char *p, size_t n) {
+  if (!n)
+    return 0;
+  if (t->ask_in_len + n >= INPUT_CAP)
+    return -1;
+  memmove(t->ask_inbuf + t->ask_cur + n, t->ask_inbuf + t->ask_cur,
+          t->ask_in_len - t->ask_cur + 1);
+  memcpy(t->ask_inbuf + t->ask_cur, p, n);
+  t->ask_cur += n;
+  t->ask_in_len += n;
+  return 0;
+}
+
+static void ask_erase_range(tui_t *t, size_t from, size_t to) {
+  if (to > t->ask_in_len)
+    to = t->ask_in_len;
+  if (from >= to)
+    return;
+  memmove(t->ask_inbuf + from, t->ask_inbuf + to, t->ask_in_len - to + 1);
+  t->ask_in_len -= to - from;
+  if (t->ask_cur >= to)
+    t->ask_cur -= to - from;
+  else if (t->ask_cur > from)
+    t->ask_cur = from;
+}
+
+static size_t ask_word_left(const tui_t *t, size_t at) {
+  while (at > 0 && !is_word((unsigned char)t->ask_inbuf[at - 1]))
+    at--;
+  while (at > 0 && is_word((unsigned char)t->ask_inbuf[at - 1]))
+    at--;
+  return at;
+}
+
+static size_t ask_word_right(const tui_t *t, size_t at) {
+  while (at < t->ask_in_len && !is_word((unsigned char)t->ask_inbuf[at]))
+    at++;
+  while (at < t->ask_in_len && is_word((unsigned char)t->ask_inbuf[at]))
+    at++;
+  return at;
+}
+
+static void paste_insert_main(tui_t *t, const char *p, size_t n) {
+  if (!n)
+    return;
+  if (t->in_len + n >= INPUT_CAP) {
+    t->paste_truncated = 1;
+    return;
+  }
+  input_insert(t, p, n);
+}
+
+static void paste_insert_ask(tui_t *t, const char *p, size_t n) {
+  if (!n)
+    return;
+  if (ask_insert_bytes(t, p, n) != 0)
+    t->paste_truncated = 1;
+}
+
 static void paste_char(tui_t *t, wint_t wch) {
+  if (t->paste_side && t->side_focus && t->show_side_ask) {
+    if (wch == 13) {
+      paste_insert_ask(t, " ", 1);
+      t->paste_cr = 1;
+      return;
+    }
+    if (wch == 10) {
+      if (!t->paste_cr)
+        paste_insert_ask(t, " ", 1);
+      t->paste_cr = 0;
+      return;
+    }
+    t->paste_cr = 0;
+    if (wch == L'\t') {
+      paste_insert_ask(t, " ", 1);
+      return;
+    }
+    if (!tui_editable_wch(wch))
+      return;
+    char mb[8];
+    int k = os_utf8_encode((unsigned long)(wchar_t)wch, mb);
+    if (k > 0)
+      paste_insert_ask(t, mb, (size_t)k);
+    return;
+  }
   if (wch == 13) {
-    input_put_byte(t, '\n');
+    paste_insert_main(t, "\n", 1);
     t->paste_cr = 1;
     return;
   }
   if (wch == 10) {
     if (!t->paste_cr)
-      input_put_byte(t, '\n');
+      paste_insert_main(t, "\n", 1);
     t->paste_cr = 0;
     return;
   }
   t->paste_cr = 0;
-  if (wch == L'\t')
-    input_insert(t, "    ", 4);
-  else if (iswprint(wch) || wcwidth((wchar_t)wch) > 0)
-    input_put_wc(t, (wchar_t)wch);
+  if (wch == L'\t') {
+    paste_insert_main(t, "    ", 4);
+    return;
+  }
+  if (!tui_editable_wch(wch))
+    return;
+  char mb[8];
+  int k = os_utf8_encode((unsigned long)(wchar_t)wch, mb);
+  if (k > 0)
+    paste_insert_main(t, mb, (size_t)k);
+}
+
+/* Paste clipboard text into the single-line 旁问 composer; line breaks fold
+ * to spaces and the shared cleaner strips control bytes. */
+static void side_ask_paste_text(tui_t *t, const char *text, size_t n) {
+  size_t avail =
+      t->ask_in_len < INPUT_CAP - 1 ? INPUT_CAP - 1 - t->ask_in_len : 0;
+  if (avail == 0) {
+    set_status(t, "旁问输入已满，无法粘贴");
+    draw_status_f(t);
+    return;
+  }
+  size_t out_cap = avail + 1;
+  if (n <= ((size_t)-1 - 2) / 4) {
+    size_t want = n * 4 + 2;
+    if (want < out_cap)
+      out_cap = want;
+  }
+  char *buf = malloc(out_cap);
+  if (!buf) {
+    set_status(t, "Out of memory");
+    draw_status_f(t);
+    return;
+  }
+  int tr = 0;
+  size_t cn = cst_clean_paste_text(text, n, 1, buf, out_cap, &tr);
+  if (cn > 0 && ask_insert_bytes(t, buf, cn) != 0)
+    tr = 1;
+  free(buf);
+  if (tr)
+    set_status(t, "旁问粘贴内容过长，已截断");
+  else if (cn > 0)
+    set_status(t, "已粘贴剪贴板文本到旁问");
+  else
+    set_status(t, "剪贴板里没有可粘贴的文本");
+  draw_ask_pane_f(t);
+  draw_status_f(t);
+}
+
+static void side_ask_clipboard_paste(tui_t *t) {
+  char err[256] = "";
+  char *img = NULL;
+  size_t ilen = 0;
+  if (cst_clipboard_image(&img, &ilen, err, sizeof(err)) == 0) {
+    free(img);
+    set_status(t, "剪贴板里是图片：按 Tab 切回主输入后再按 Ctrl+V 附加");
+    draw_ask_pane_f(t);
+    draw_status_f(t);
+    return;
+  }
+  if (strstr(err, "no image on the clipboard") == NULL) {
+    char msg[320];
+    snprintf(msg, sizeof(msg), "剪贴板错误：%s",
+             err[0] ? err : "无法读取剪贴板");
+    set_status(t, msg);
+    draw_ask_pane_f(t);
+    draw_status_f(t);
+    return;
+  }
+  char terr[256] = "";
+  char *text = NULL;
+  size_t tn = 0;
+  if (cst_clipboard_text(&text, &tn, terr, sizeof(terr)) != 0) {
+    if (strstr(terr, "no text on the clipboard") != NULL) {
+      set_status(t, "剪贴板里没有可粘贴的图片或文本");
+    } else {
+      char msg[320];
+      snprintf(msg, sizeof(msg), "剪贴板错误：%s",
+               terr[0] ? terr : "无法读取剪贴板");
+      set_status(t, msg);
+    }
+    draw_ask_pane_f(t);
+    draw_status_f(t);
+    return;
+  }
+  side_ask_paste_text(t, text, tn);
+  free(text);
 }
 
 int cst_tui_run(cst_agent_t *agent) {
@@ -4062,17 +4306,29 @@ int cst_tui_run(cst_agent_t *agent) {
         (t.side_focus && t.ask_input) ? t.ask_input : t.input;
     int rc = tui_wget_wch(focus_win, &wch);
     if (rc == ERR) {
+      /* Idle must restack the transcript: a fingerprint skip after the root
+       * erase can leave the middle blank while the side rail keeps painting. */
+      if (!busy && !t.home)
+        draw_log_f(&t);
       if (!busy && t.motion_on && t.side && !t.home) {
         t.spin++;
         draw_side_f(&t);
-        draw_input_f(&t); /* restore cursor after side refresh */
       }
+      if (!busy && !t.home)
+        draw_input_f(&t); /* restore cursor after log/side refresh */
       continue;
     }
     /* Tab toggles main ↔ 旁问 focus when the split is open. */
     if (rc == OK && wch == '\t' && t.show_side_ask && t.ask_input) {
       t.side_focus = !t.side_focus;
       redraw_all(&t);
+      continue;
+    }
+    /* Ctrl+V in the 旁问 composer pastes clipboard text there (or explains
+     * that clipboard images must be attached from the main composer). */
+    if (rc == OK && wch == 22 && !t.in_paste && t.side_focus &&
+        t.show_side_ask) {
+      side_ask_clipboard_paste(&t);
       continue;
     }
     if (t.sel_state == SEL_SHOWN &&
@@ -4121,6 +4377,18 @@ int cst_tui_run(cst_agent_t *agent) {
         continue;
       }
       if (nrc == OK) {
+        if (t.side_focus && t.show_side_ask) {
+          if (nx == L'b')
+            t.ask_cur = ask_word_left(&t, t.ask_cur);
+          else if (nx == L'f')
+            t.ask_cur = ask_word_right(&t, t.ask_cur);
+          else if (nx == 127 || nx == 8) {
+            size_t wl = ask_word_left(&t, t.ask_cur);
+            ask_erase_range(&t, wl, t.ask_cur);
+          }
+          draw_ask_pane_f(&t);
+          continue;
+        }
         if (nx == L'b')
           t.cur = word_left(&t, t.cur), draw_input_f(&t);
         else if (nx == L'f')
@@ -4134,6 +4402,13 @@ int cst_tui_run(cst_agent_t *agent) {
       if (nrc == KEY_CODE_YES)
         continue;
       if (code == 27) {
+        if (t.side_focus && t.show_side_ask) {
+          if (t.ask_in_len) {
+            ask_erase_range(&t, 0, t.ask_in_len);
+            draw_ask_pane_f(&t);
+          }
+          continue;
+        }
         if (t.comp_n > 0) {
           t.comp_off = 1;
           t.comp_n = 0;
@@ -4152,15 +4427,34 @@ int cst_tui_run(cst_agent_t *agent) {
       if (wch == KEY_PASTE_BEGIN) {
         t.in_paste = 1;
         t.paste_cr = 0;
-        t.paste_at = t.cur;
-        t.paste_len0 = t.in_len;
+        t.paste_truncated = 0;
+        t.paste_side = (t.side_focus && t.show_side_ask) ? 1 : 0;
+        if (!t.paste_side) {
+          t.paste_at = t.cur;
+          t.paste_len0 = t.in_len;
+        }
         continue;
       }
       if (wch == KEY_PASTE_END) {
         t.in_paste = 0;
-        paste_image_paths(&t);
+        if (t.paste_side) {
+          t.paste_side = 0;
+          if (t.paste_truncated) {
+            set_status(&t, "旁问粘贴内容过长，已截断");
+            draw_status_f(&t);
+          }
+          draw_ask_pane_f(&t);
+          continue;
+        }
+        int tr = t.paste_truncated;
+        paste_file_paths(&t);
         input_changed(&t);
         after_edit(&t);
+        if (tr) {
+          push_system_line(&t, "(pasted text was truncated to fit the input "
+                               "limit)");
+          redraw_all(&t);
+        }
         continue;
       }
       if (wch == KEY_RESIZE) {
@@ -4178,6 +4472,41 @@ int cst_tui_run(cst_agent_t *agent) {
             goto out;
         if (ne)
           draw_input_f(&t); /* keep the terminal cursor in the box */
+        continue;
+      }
+      if (t.side_focus && t.show_side_ask) {
+        switch (wch) {
+        case KEY_LEFT:
+          t.ask_cur -= utf8_prev_len(t.ask_inbuf, t.ask_cur);
+          break;
+        case KEY_RIGHT:
+          t.ask_cur += ask_next_len(&t, t.ask_cur);
+          break;
+        case KEY_HOME:
+          t.ask_cur = 0;
+          break;
+        case KEY_END:
+          t.ask_cur = t.ask_in_len;
+          break;
+        case KEY_BACKSPACE:
+          if (t.ask_cur > 0)
+            ask_erase_range(&t,
+                            t.ask_cur - utf8_prev_len(t.ask_inbuf, t.ask_cur),
+                            t.ask_cur);
+          break;
+        case KEY_DC:
+          if (t.ask_cur < t.ask_in_len)
+            ask_erase_range(&t, t.ask_cur,
+                            t.ask_cur + ask_next_len(&t, t.ask_cur));
+          break;
+        case KEY_ENTER:
+          (void)tui_side_ask_submit(&t);
+          redraw_all(&t);
+          continue;
+        default:
+          continue;
+        }
+        draw_ask_pane_f(&t);
         continue;
       }
       int wdir;
@@ -4307,6 +4636,75 @@ int cst_tui_run(cst_agent_t *agent) {
       continue;
     }
 
+    /* 旁问 composer editing when the right pane has focus. Every editing
+     * key acts on the side buffer; Ctrl+C never clears the main prompt and
+     * Ctrl+D never quits from here. */
+    if (t.side_focus && t.show_side_ask) {
+      int edited = 0;
+      if (wch == 127 || wch == 8) {
+        if (t.ask_cur > 0) {
+          size_t prev = t.ask_cur - utf8_prev_len(t.ask_inbuf, t.ask_cur);
+          ask_erase_range(&t, prev, t.ask_cur);
+          edited = 1;
+        }
+      } else if (wch == 3) { /* Ctrl+C: clear the 旁问 draft only */
+        if (t.ask_in_len) {
+          ask_erase_range(&t, 0, t.ask_in_len);
+          edited = 1;
+        }
+      } else if (wch == 4) { /* Ctrl+D: delete next char, never quit */
+        if (t.ask_cur < t.ask_in_len) {
+          ask_erase_range(&t, t.ask_cur,
+                          t.ask_cur + ask_next_len(&t, t.ask_cur));
+          edited = 1;
+        }
+      } else if (wch == 1) { /* Ctrl+A */
+        t.ask_cur = 0;
+        edited = 1;
+      } else if (wch == 5) { /* Ctrl+E */
+        t.ask_cur = t.ask_in_len;
+        edited = 1;
+      } else if (wch == 2) { /* Ctrl+B */
+        t.ask_cur -= utf8_prev_len(t.ask_inbuf, t.ask_cur);
+        edited = 1;
+      } else if (wch == 6) { /* Ctrl+F */
+        t.ask_cur += ask_next_len(&t, t.ask_cur);
+        edited = 1;
+      } else if (wch == 11) { /* Ctrl+K */
+        if (t.ask_cur < t.ask_in_len) {
+          ask_erase_range(&t, t.ask_cur, t.ask_in_len);
+          edited = 1;
+        }
+      } else if (wch == 21) { /* Ctrl+U */
+        if (t.ask_cur > 0) {
+          ask_erase_range(&t, 0, t.ask_cur);
+          edited = 1;
+        }
+      } else if (wch == 23) { /* Ctrl+W */
+        if (t.ask_cur > 0) {
+          size_t wl = ask_word_left(&t, t.ask_cur);
+          ask_erase_range(&t, wl, t.ask_cur);
+          edited = 1;
+        }
+      } else if (wch == 26) {
+        /* Ctrl+Z is not job control in raw mode */
+      } else if (tui_editable_wch(wch)) {
+        char mb[8];
+        int k = os_utf8_encode((unsigned long)(wchar_t)wch, mb);
+        if (k > 0) {
+          if (ask_insert_bytes(&t, mb, (size_t)k) != 0) {
+            set_status(&t, "旁问输入已满");
+            draw_status_f(&t);
+          } else {
+            edited = 1;
+          }
+        }
+      }
+      if (edited)
+        draw_ask_pane_f(&t);
+      continue;
+    }
+
     if (wch == 3) { /* Ctrl+C */
       if (busy) {
         request_cancel_ui(&t);
@@ -4327,42 +4725,6 @@ int cst_tui_run(cst_agent_t *agent) {
         break;
       input_erase(&t, t.cur, t.cur + next_len(&t, t.cur));
       layout_maybe_grow_input(&t);
-      continue;
-    }
-
-    /* 旁问 composer editing when the right pane has focus. */
-    if (t.side_focus && t.show_side_ask) {
-      if (wch == 127 || wch == 8) {
-        if (t.ask_cur > 0) {
-          size_t prev = t.ask_cur;
-          while (prev > 0 &&
-                 ((unsigned char)t.ask_inbuf[prev - 1] & 0xC0) == 0x80)
-            prev--;
-          if (prev == t.ask_cur && prev > 0)
-            prev--;
-          memmove(t.ask_inbuf + prev, t.ask_inbuf + t.ask_cur,
-                  t.ask_in_len - t.ask_cur + 1);
-          t.ask_in_len -= t.ask_cur - prev;
-          t.ask_cur = prev;
-          draw_ask_pane(&t);
-          doupdate();
-        }
-        continue;
-      }
-      if (iswprint(wch) || wcwidth((wchar_t)wch) > 0) {
-        char mb[8];
-        int k = os_utf8_encode((unsigned long)(wchar_t)wch, mb);
-        if (k > 0 && t.ask_in_len + (size_t)k < INPUT_CAP - 1) {
-          memmove(t.ask_inbuf + t.ask_cur + k, t.ask_inbuf + t.ask_cur,
-                  t.ask_in_len - t.ask_cur + 1);
-          memcpy(t.ask_inbuf + t.ask_cur, mb, (size_t)k);
-          t.ask_cur += (size_t)k;
-          t.ask_in_len += (size_t)k;
-          draw_ask_pane(&t);
-          doupdate();
-        }
-        continue;
-      }
       continue;
     }
 
@@ -4419,7 +4781,7 @@ int cst_tui_run(cst_agent_t *agent) {
       break;
     }
 
-    if (iswprint(wch) || wcwidth((wchar_t)wch) > 0) {
+    if (tui_editable_wch(wch)) {
       input_put_wc(&t, (wchar_t)wch);
       after_edit(&t);
     }

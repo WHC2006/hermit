@@ -133,9 +133,18 @@ static void mark_cache(cJSON *block, const char *ttl) {
     cJSON_AddStringToObject(cc, "ttl", ttl);
 }
 
-static char *image_notes(const cst_message_t *m, const char *why) {
+static char *image_notes(const cst_llm_request_t *req, const cst_message_t *m,
+                         const char *why) {
   cst_buf_t b = {0};
   cst_buf_printf(&b, "[image omitted: %s]", why ? why : "unsupported");
+  for (int i = 0; m && i < m->nattach; i++) {
+    if (m->attach[i].for_user || !cst_attach_is_image(&m->attach[i]))
+      continue;
+    char path_note[OS_PATH_MAX + 256];
+    cst_attach_path_note(req->session_path, &m->attach[i], path_note,
+                         sizeof(path_note));
+    cst_buf_printf(&b, "\n%s", path_note);
+  }
   if (m && m->content && m->content[0]) {
     cst_buf_puts(&b, "\n");
     cst_buf_puts(&b, m->content);
@@ -203,10 +212,13 @@ static char *document_text(const cst_llm_request_t *req,
     cut = 1;
   }
   *budget -= n;
-  char desc[128];
+  char desc[128], lpath[OS_PATH_MAX];
   cst_attach_describe(a, desc, sizeof(desc));
+  int has_lp = cst_attach_local_path(req->session_path, a, lpath,
+                                     sizeof(lpath)) == 0;
   cst_buf_t b = {0};
-  cst_buf_printf(&b, "[document \"%.120s\" (%s)%s]\n", a->name, desc,
+  cst_buf_printf(&b, "[document \"%.120s\" (%s) local path: %s%s]\n", a->name,
+                 desc, has_lp ? lpath : "(unavailable)",
                  cut ? " -- only the start is included" : "");
   cst_buf_append(&b, text, n);
   cst_buf_puts(&b, cut ? "\n[-- document truncated --]"
@@ -231,21 +243,28 @@ static void add_attachments(const cst_llm_request_t *req, cJSON *parts,
     return;
   for (int k = 0; k < m->nattach; k++) {
     const cst_attachment_t *a = &m->attach[k];
+    if (a->for_user)
+      continue; /* belongs to the person, not to the model */
     char why[256]; /* match err[] in image_block/document_text (-Wformat-truncation) */
+    char path_note[OS_PATH_MAX + 256];
+    cst_attach_path_note(req->session_path, a, path_note, sizeof(path_note));
     if (cst_attach_is_image(a)) {
       if (img_off) {
         cst_buf_t b = {0};
-        cst_buf_printf(&b, "[image \"%s\" omitted: %s]", a->name, img_off);
+        cst_buf_printf(&b, "%s [image \"%s\" omitted: %s]", path_note,
+                       a->name, img_off);
         add_text_block(parts, b.buf);
         cst_buf_free(&b);
         continue;
       }
       cJSON *p = image_block(req, a, img_budget, why, sizeof(why));
-      if (p)
+      if (p) {
         cJSON_AddItemToArray(parts, p);
-      else {
+        add_text_block(parts, path_note);
+      } else {
         cst_buf_t b = {0};
-        cst_buf_printf(&b, "[image \"%s\" omitted: %s]", a->name, why);
+        cst_buf_printf(&b, "%s [image \"%s\" omitted: %s]", path_note,
+                       a->name, why);
         add_text_block(parts, b.buf);
         cst_buf_free(&b);
       }
@@ -256,7 +275,8 @@ static void add_attachments(const cst_llm_request_t *req, cJSON *parts,
         free(doc);
       } else {
         cst_buf_t b = {0};
-        cst_buf_printf(&b, "[document \"%s\" omitted: %s]", a->name, why);
+        cst_buf_printf(&b, "%s [document \"%s\" omitted: %s]", path_note,
+                       a->name, why);
         add_text_block(parts, b.buf);
         cst_buf_free(&b);
       }
@@ -270,6 +290,8 @@ static cJSON *user_content(const cst_llm_request_t *req, const cst_message_t *m,
   int n_att = m->attach ? m->nattach : 0;
   int has_img = 0, has_doc = 0;
   for (int k = 0; k < n_att; k++) {
+    if (m->attach[k].for_user)
+      continue;
     if (cst_attach_is_image(&m->attach[k]))
       has_img = 1;
     else
@@ -278,7 +300,7 @@ static cJSON *user_content(const cst_llm_request_t *req, const cst_message_t *m,
   char *noted = NULL;
   const char *text = m->content ? m->content : "";
   if (has_img && img_off && !has_doc) {
-    noted = image_notes(m, img_off);
+    noted = image_notes(req, m, img_off);
     text = noted ? noted : text;
     has_img = 0;
   }

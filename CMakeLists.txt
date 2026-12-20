@@ -131,6 +131,7 @@ set(CST_CORE_SOURCES
   src/parliament_cli.c
   src/attach.c
   src/clipboard.c
+  src/slash_rule.c
   src/pdf_text.c
   src/session.c
   src/tools/tools.c
@@ -615,7 +616,7 @@ endforeach()
 # Tests that link the whole core (no TUI).
 set(_CST_CORE_TESTS test_llm_body test_llm_anthropic test_llm_gemini test_llm_retry test_prefix_stable test_sse_decode
     test_apply_patch test_session_roundtrip test_store test_attach
-    test_artifacts
+    test_slash_rule test_artifacts
     test_shell test_diff test_tools_fs test_tools_ext test_exa test_refactor
     test_registry
     test_undo test_config test_ctx_budget test_models test_model_registry

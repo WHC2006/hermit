@@ -423,6 +423,12 @@ typedef struct {
    * reading the store. */
   void (*on_tool_images)(const ctl_tool_call_t *call,
                          const cst_attachment_t *list, int n, void *ud);
+  /* Deferred attachment preparation progress (copying/embedding source files
+   * before a turn begins). index is 0-based in count; done/total are batch
+   * bytes; index < 0 means the preparation stopped (finished, failed or
+   * cancelled). NULL hooks are fine. */
+  void (*on_attach_progress)(int index, int count, const char *name,
+                             long long done, long long total, void *ud);
   /* Turn lifecycle (once around cst_agent_run_turn_ex). */
   void (*on_turn_begin)(const char *user_text, void *ud);
   /* rc 0 = ok; non-zero = failure or cancel. err may be NULL or "". */
@@ -479,6 +485,23 @@ const char *cst_agent_session_path(const cst_agent_t *a);
  * short reason on failure (-1). */
 int cst_agent_attach_file(cst_agent_t *a, const char *path, char *err,
                           size_t err_sz);
+/* Stage a source file without copying it: only its stat/header is probed now.
+ * The actual copy happens when the next turn starts (or explicitly through
+ * cst_agent_prepare_pending); source existence and magic are re-checked then.
+ * On a missing/changed source preparation fails clearly and keeps the path
+ * queued. */
+int cst_agent_defer_file(cst_agent_t *a, const char *path, char *err,
+                         size_t err_sz);
+/* Same for bytes already in memory (clipboard image): keep them staged and
+ * only write the attachment store when the turn starts. */
+int cst_agent_defer_bytes(cst_agent_t *a, const char *name, const char *data,
+                          size_t n, char *err, size_t err_sz);
+/* Materialise all deferred files into the session store before a turn. Called
+ * automatically by cst_agent_run_turn_ex; exposed for front ends/tests that
+ * want to prepare ahead of time. On failure/cancel every temp or newly stored
+ * file is removed, deferred paths stay queued, and err explains why. */
+int cst_agent_prepare_pending(cst_agent_t *a, const cst_agent_hooks_t *hooks,
+                              char *err, size_t err_sz);
 /* Same for bytes already in memory (clipboard); name is display-only. */
 int cst_agent_attach_bytes(cst_agent_t *a, const char *name, const char *data,
                            size_t n, char *err, size_t err_sz);
