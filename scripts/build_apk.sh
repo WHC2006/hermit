@@ -70,6 +70,9 @@ if [[ ! -f "$PREFIX/lib/libcurl.a" ]]; then
   echo "missing $PREFIX/lib/libcurl.a -- run scripts/build_third_party_android.sh $ABI all" >&2
   exit 1
 fi
+bash "$ROOT/scripts/build_lazybox_embed.sh" "android-$ABI"
+LB_A="$ROOT/third_party/lazybox-lib/android-$ABI/liblazybox-android.a"
+[[ -f "$LB_A" ]] || { echo "missing $LB_A" >&2; exit 1; }
 cmake -S "$ROOT" -B "$WORK/engine" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API_LEVEL" -DANDROID_NDK="$NDK" \
@@ -79,7 +82,8 @@ cmake -S "$ROOT" -B "$WORK/engine" -G Ninja \
   -DCMAKE_SHARED_LINKER_FLAGS="-L$PREFIX/lib" \
   -DCST_CURL_STATIC_DIR="$PREFIX/lib" \
   -DCST_BUILD_JNI=ON \
-  -DCST_BUILD_TUI=OFF -DCST_BUILD_WEBUI=ON -DCST_BUNDLE_BUSYBOX=OFF >/dev/null
+  -DCST_BUILD_TUI=OFF -DCST_BUILD_WEBUI=ON -DCST_BUNDLE_BUSYBOX=OFF \
+  -DCST_EMBED_LAZYBOX=ON -DCST_LAZYBOX_LIB="$LB_A" >/dev/null
 cmake --build "$WORK/engine" -j"$JOBS" --target hermit_jni >/dev/null
 SO="$WORK/engine/jni/libhermit.so"
 [[ -f "$SO" ]] || { echo "no libhermit.so from the CMake build" >&2; exit 1; }

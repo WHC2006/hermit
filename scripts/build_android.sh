@@ -45,6 +45,8 @@ if [[ ! -f "$PREFIX/lib/libcurl.a" ]]; then
   exit 1
 fi
 
+bash "$ROOT/scripts/build_lazybox_embed.sh" "android-$ABI"
+LB_A="$ROOT/third_party/lazybox-lib/android-$ABI/liblazybox-android.a"
 cmake -S "$ROOT" -B "$BUILD" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="android-$API_LEVEL" \
@@ -54,7 +56,8 @@ cmake -S "$ROOT" -B "$BUILD" -G Ninja \
   -DCURL_INCLUDE_DIR="$PREFIX/include" -DCURL_LIBRARY="$PREFIX/lib/libcurl.a" \
   -DCMAKE_EXE_LINKER_FLAGS="-L$PREFIX/lib" \
   -DCST_BUILD_TUI=OFF -DCST_BUILD_WEBUI=OFF \
-  -DCST_BUNDLE_BUSYBOX=OFF
+  -DCST_BUNDLE_BUSYBOX=OFF \
+  -DCST_EMBED_LAZYBOX=ON -DCST_LAZYBOX_LIB="$LB_A"
 if [[ "$DO_TESTS" == 1 ]]; then
   cmake --build "$BUILD" -j"$JOBS" # every test target
 else

@@ -110,6 +110,7 @@ jobs:
           $run "$d/hermit" --version
           $run "$d/hermit" --help >/dev/null
           $run "$d/hermit" --workspace "$PWD" --list-sessions
+          $run "$d/hermit" --lazybox-sh -c 'echo embed-ok' | grep -q embed-ok
           cat dist/hermit-*-linux-${{ matrix.arch }}.tar.gz.sha256
 
       - uses: actions/upload-artifact@v4
@@ -169,7 +170,9 @@ jobs:
             third_party/prefix-mingw-x86_64
             third_party/src
             third_party/lazybox
-          key: win-tp-v1-${{ hashFiles('scripts/build_third_party_mingw.sh', 'scripts/bootstrap_windows.sh') }}
+            third_party/lazybox-src
+            third_party/lazybox-lib
+          key: win-tp-v2-${{ hashFiles('scripts/build_third_party_mingw.sh', 'scripts/bootstrap_windows.sh', 'scripts/build_lazybox_embed.sh', 'third_party/lazybox/0001-Expose-embed-dispatch-API-for-single-file-hosts.patch') }}
           restore-keys: win-tp-v1-
 
       - name: Cross-build zip and installer
@@ -221,9 +224,13 @@ jobs:
       - name: Static fallback binary
         run: bash scripts/ci_run.sh bash scripts/package_linux.sh x86_64
 
+      - name: Host liblazybox for the window binary
+        run: bash scripts/ci_run.sh bash scripts/build_lazybox_embed.sh host
+
       - name: Window binary (WebKitGTK)
         run: |
           cmake -B build-linux-gui -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCST_LAZYBOX_LIB="$PWD/third_party/lazybox-lib/host/liblazybox.a" \
             2>&1 | tee /tmp/configure.log
           grep -q "native window enabled" /tmp/configure.log || {
             echo "the probe did not find WebKitGTK; refusing to ship a windowless AppImage" >&2

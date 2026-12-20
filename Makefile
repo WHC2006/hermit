@@ -113,6 +113,20 @@ else
 WEB_SRC := src/net.c src/http_srv.c src/web_md.c src/webui.c
 endif
 
+# Optional static lazybox (single-file shell). Build lib first:
+#   make -C third_party/lazybox-src PROFILE=full liblazybox.a
+# Or scripts/build_third_party_*.sh after upstream pin. CST_EMBED_LAZYBOX=0 disables.
+CST_EMBED_LAZYBOX ?= auto
+LAZYBOX_DIR := third_party/lazybox-src
+LAZYBOX_LIB ?= $(LAZYBOX_DIR)/liblazybox.a
+ifeq ($(CST_EMBED_LAZYBOX),auto)
+  ifneq ($(wildcard $(LAZYBOX_LIB)),)
+    CST_EMBED_LAZYBOX := 1
+  else
+    CST_EMBED_LAZYBOX := 0
+  endif
+endif
+
 CORE_SRC = \
 	$(CJSON_DIR)/cJSON.c \
 	$(MONO_DIR)/monocypher.c \
@@ -168,9 +182,19 @@ CORE_SRC = \
 	src/cst_i128.c \
 	src/hermit_glyph.c \
 	src/pty.c \
+	src/lazybox_embed.c \
 	src/forge/zip.c src/forge/rsa.c src/forge/axml.c src/forge/png.c \
 	src/forge/store.c src/forge/forge.c src/forge/cli.c \
 	$(WEB_SRC)
+
+ifeq ($(CST_EMBED_LAZYBOX),1)
+CPPFLAGS += -DCST_HAS_LAZYBOX=1 -I$(LAZYBOX_DIR)/include
+LDLIBS += $(LAZYBOX_LIB) -lpthread
+# tests/test_% links libcstcore.a without hermit's full LDLIBS
+TEST_LAZYBOX_LIBS := $(LAZYBOX_LIB) -lpthread
+else
+TEST_LAZYBOX_LIBS :=
+endif
 
 # src/app_window.c is the --app window (GTK/WebKit or WebView2). It is in the
 # binary but not in libcstcore.a, so embedding the engine does not drag a GUI
@@ -246,6 +270,7 @@ TESTS = \
 	tests/test_sandbox \
 	tests/test_keymap \
 	tests/test_textsel \
+	tests/test_tui_hist_race \
 	tests/test_markdown \
 	tests/test_shell_compact \
 	tests/test_skills \
@@ -277,7 +302,7 @@ TESTS += tests/test_webui_embed
 endif
 
 TEST_SYS_LIBS = -lm $(PTHREAD_LIBS) $(LINK_STATIC)
-TEST_LIBS = -L$(SD_DIR) -lsashidown $(CURL_LIBS) $(RPATH_LIBS) $(TEST_SYS_LIBS)
+TEST_LIBS = -L$(SD_DIR) -lsashidown $(CURL_LIBS) $(RPATH_LIBS) $(TEST_SYS_LIBS) $(TEST_LAZYBOX_LIBS)
 # cst_test_util.h has static os_* helpers; gcc drops them when unused, tcc
 # keeps them, so the small tests link the OS layer too.
 TEST_OS_SRC = src/os_compat.c src/os_win.c src/util.c
@@ -390,6 +415,9 @@ tests/test_mm_tool: tests/test_mm_tool.c src/mm_tool.c include/mm_tool.h $(TEST_
 
 tests/test_textsel: tests/test_textsel.c src/textsel.c $(TEST_OS_SRC) include/cst_textsel.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_textsel.c src/textsel.c $(TEST_OS_SRC) $(TEST_SYS_LIBS)
+
+tests/test_tui_hist_race: tests/test_tui_hist_race.c
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_tui_hist_race.c $(PTHREAD_LIBS)
 
 tests/test_pdf_text: tests/test_pdf_text.c src/pdf_text.c include/cst_pdf.h $(TEST_OS_SRC)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_pdf_text.c src/pdf_text.c $(TEST_OS_SRC) $(TEST_SYS_LIBS)

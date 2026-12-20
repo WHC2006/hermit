@@ -121,6 +121,12 @@ static int is_multicall_base(const char *base) {
                   strncmp(base, "busybox", 7) == 0);
 }
 
+static int is_hermit_embed_shell(const char *base) {
+  /* Basename only — path components like …/hermit/tests/… must not match. */
+  return base && (strncmp(base, "hermit", 6) == 0 ||
+                  strncmp(base, "cst-agent", 9) == 0);
+}
+
 static const char *path_base(const char *p) {
   const char *s = strrchr(p, '/');
 #ifdef _WIN32
@@ -139,6 +145,14 @@ int cst_pty_resolve_shell(char *out, size_t out_sz) {
     snprintf(out, out_sz, "%s", env);
     return 0;
   }
+#ifdef CST_HAS_LAZYBOX
+  /* Single-file: PTY slave is this binary (`hermit --lazybox-sh`). */
+  if (os_exe_path(out, out_sz) == 0) {
+    const char *base = path_base(out);
+    if (is_hermit_embed_shell(base))
+      return 0;
+  }
+#endif
   char dir[OS_PATH_MAX];
   if (os_exe_dir(dir, sizeof(dir)) == 0) {
     char cand[OS_PATH_MAX];
@@ -358,8 +372,10 @@ static int spawn_conpty(pty_sess_t *s, const char *cwd, char *err,
   }
 
   const char *base = path_base(s->shell);
-  char cmdline[OS_PATH_MAX + 16];
-  if (is_multicall_base(base))
+  char cmdline[OS_PATH_MAX + 32];
+  if (is_hermit_embed_shell(base))
+    snprintf(cmdline, sizeof(cmdline), "\"%s\" --lazybox-sh", s->shell);
+  else if (is_multicall_base(base))
     snprintf(cmdline, sizeof(cmdline), "\"%s\" sh", s->shell);
   else
     snprintf(cmdline, sizeof(cmdline), "\"%s\"", s->shell);
@@ -525,7 +541,9 @@ static int spawn_posix(pty_sess_t *s, const char *cwd, char *err,
     char *argv[4];
     int i = 0;
     argv[i++] = s->shell;
-    if (is_multicall_base(base))
+    if (is_hermit_embed_shell(base))
+      argv[i++] = "--lazybox-sh";
+    else if (is_multicall_base(base))
       argv[i++] = "sh";
     argv[i] = NULL;
     execvp(s->shell, argv);

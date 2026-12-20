@@ -1,0 +1,606 @@
+From 2e8050bc30eb20f6d0e1378e607c0b09ca9defa5 Mon Sep 17 00:00:00 2001
+From: WHC2006 <whc@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 13:47:58 +0800
+Subject: [PATCH] Expose embed dispatch API for single-file hosts.
+
+Export lb_shell_run_argv/run_file and lb_dispatch_main in the public
+header, move multicall into the static library, and add install-lib so
+hosts like Hermit can link liblazybox without a sidecar binary.
+
+Co-authored-by: Grok Build <cursoragent@cursor.com>
+---
+ Makefile          |  15 ++-
+ README.md         |  13 ++-
+ include/lazybox.h |  20 +++-
+ src/dispatch.c    | 228 ++++++++++++++++++++++++++++++++++++++++++++++
+ src/main.c        | 225 +--------------------------------------------
+ 5 files changed, 269 insertions(+), 232 deletions(-)
+ create mode 100644 src/dispatch.c
+
+diff --git a/Makefile b/Makefile
+index 7042650..1ebb734 100644
+--- a/Makefile
++++ b/Makefile
+@@ -49,7 +49,7 @@ endif
+ # Shared helpers: src/common/*.c — do not grow legacy *_ops.c / align_*.c.
+ COMMON_SRC := $(sort $(wildcard src/common/*.c))
+ APPLET_SRC := $(sort $(wildcard src/applets/*.c))
+-CORE = src/path.c src/runtime.c $(SHELL_SRC) src/shell/vars.c \
++CORE = src/path.c src/runtime.c src/dispatch.c $(SHELL_SRC) src/shell/vars.c \
+ 	$(COMMON_SRC) $(APPLET_SRC)
+ TRE = vendor/tre-regex/regcomp.c vendor/tre-regex/regexec.c \
+ 	vendor/tre-regex/regerror.c vendor/tre-regex/tre-mem.c
+@@ -70,7 +70,7 @@ ANDROID_OBJS = $(patsubst %.c,build-android/%.o,$(HOST_SRC))
+ MAIN_OBJ = build/src/main.o
+ MAIN_WIN_OBJ = build-win/src/main.o
+ 
+-.PHONY: all windows android clean check check-san check-windows check-docker docker docker-multi core shell basic full check-profiles check-werror fuzz-smoke check-embed-soak
++.PHONY: all windows android clean check check-san check-windows check-docker docker docker-multi core shell basic full check-profiles check-werror fuzz-smoke check-embed-soak install-lib
+ 
+ ANDROID_AR ?= $(NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
+ 
+@@ -131,6 +131,17 @@ android: lazybox-android liblazybox-android.a
+ lazybox-android: $(HOST_SRC) src/main.c .profile-stamp
+ 	$(ANDROID_CC) $(CFLAGS) $(SECTION_FLAGS) $(CPPFLAGS) $(PROFILE_DEF) $(POSIX_DEFS) $(INCLUDES) -o $@ $(HOST_SRC) src/main.c $(SECTION_LD) -pthread -lm
+ 
++# Install public headers + static libraries for host embedders (e.g. hermit).
++PREFIX ?= /usr/local
++DESTDIR ?=
++install-lib: liblazybox.a
++	install -d "$(DESTDIR)$(PREFIX)/include/lazybox"
++	install -m 644 include/lazybox.h include/lb_pal.h "$(DESTDIR)$(PREFIX)/include/lazybox/"
++	install -d "$(DESTDIR)$(PREFIX)/lib"
++	install -m 644 liblazybox.a "$(DESTDIR)$(PREFIX)/lib/"
++	@if [ -f liblazybox-win.a ]; then install -m 644 liblazybox-win.a "$(DESTDIR)$(PREFIX)/lib/"; fi
++	@if [ -f liblazybox-android.a ]; then install -m 644 liblazybox-android.a "$(DESTDIR)$(PREFIX)/lib/"; fi
++
+ liblazybox-android.a: $(ANDROID_OBJS)
+ 	$(ANDROID_AR) rcs $@ $(ANDROID_OBJS)
+ core shell basic full:
+diff --git a/README.md b/README.md
+index ecf3e01..d489dc2 100644
+--- a/README.md
++++ b/README.md
+@@ -178,12 +178,19 @@ The shell covers pipelines, redirections, `;`, `&&`, `||`, variables, `if`, `for
+ ## Embedding
+ 
+ Public headers are [include/lazybox.h](include/lazybox.h) and [include/lb_pal.h](include/lb_pal.h).
++Build `liblazybox.a` (host), `liblazybox-win.a` (`make windows`), or `liblazybox-android.a` (`make android`), then `make install-lib PREFIX=…` to install headers and libraries.
+ 
+ - `lb_shell_new` creates a shell. `opts->cwd` sets the initial virtual directory.
+-- `lb_shell_run` captures stdout and stderr separately.
+-- `lb_shell_capture` runs a command in a directory and returns stdout and stderr together, in write order. `max_out` of 0 means 512 KiB. Output past the limit is discarded and `truncated` is set.
+-- `lb_shell_run_fds` runs a command on explicit descriptors.
++- `lb_shell_run` captures stdout and stderr separately (non-interactive single command).
++- `lb_shell_capture` runs a command in a directory and returns stdout and stderr together, in write order. `max_out` of 0 means 512 KiB. Output past the limit is discarded and `truncated` is set. Non-interactive.
++- `lb_shell_run_fds` runs a command on explicit descriptors (non-interactive single command).
++- `lb_shell_run_argv` / `lb_shell_run_file` run a shell argv vector or script (covers `sh -c`, `-s`, and interactive stdin when the fd is a tty).
++- `lb_dispatch_main(argc, argv)` is the multicall entry used by the standalone binary. Hosts that want a single-file PTY slave can exec themselves and forward to this (for example `hermit --lazybox-sh …`).
+ - `lb_applet_run` runs one registered applet.
+ - `lb_shell_free` releases the shell.
+ 
++### Concurrency
++
++Each `lb_shell_t` is independent. Call `lb_pal_init()` once per process before other PAL use (`lb_dispatch_main` does this). Do not share one `lb_shell_t` across threads. Parallel embedders should create one shell (or one `lb_dispatch_main` process) per concurrent job. Interactive PTY job control belongs in a **separate process** with a real tty slave — do not run an interactive REPL on the agent thread via `lb_shell_run_fds`.
++
+ Paths at the platform boundary are UTF-8 and use `/`. On Windows, the path layer keeps drive roots (`D:/`), UNC/`\\?\` prefixes, binds root-absolute paths like `/tmp` to the current logical drive, and tracks per-drive cwd for `D:foo` forms. Applets return a status code and write through the descriptors bound to the current shell context. Library initialization does not change the host standard streams. The standalone program sets binary standard streams itself.
+diff --git a/include/lazybox.h b/include/lazybox.h
+index 842e5c1..3d97a22 100644
+--- a/include/lazybox.h
++++ b/include/lazybox.h
+@@ -24,7 +24,8 @@ typedef struct {
+ lb_shell_t *lb_shell_new(const lb_shell_opts_t *opts);
+ void lb_shell_free(lb_shell_t *sh);
+ 
+-/* Capture stdout and stderr separately. max_out 0 means 512 KiB per stream. */
++/* Capture stdout and stderr separately. max_out 0 means 512 KiB per stream.
++ * Non-interactive: one command string, not a REPL. */
+ int lb_shell_run(lb_shell_t *sh, const char *cmd, lb_run_result_t *out, size_t max_out);
+ void lb_run_result_free(lb_run_result_t *r);
+ 
+@@ -37,19 +38,32 @@ typedef struct {
+ 
+ /* Capture stdout and stderr together, in write order.
+  * cwd NULL or empty keeps the shell's current virtual directory.
+- * max_out 0 means 512 KiB. Excess output is discarded and truncated is set. */
++ * max_out 0 means 512 KiB. Excess output is discarded and truncated is set.
++ * Non-interactive single command (same class as lb_shell_run / run_fds). */
+ int lb_shell_capture(lb_shell_t *sh, const char *cmd, const char *cwd, size_t max_out,
+                      lb_capture_result_t *out);
+ void lb_capture_result_free(lb_capture_result_t *r);
+ 
+-/* Run with explicit PAL file descriptors. */
++/* Run with explicit PAL file descriptors. Non-interactive single command. */
+ int lb_shell_run_fds(lb_shell_t *sh, const char *cmd, int fd_in, int fd_out, int fd_err, int *exit_code);
+ 
++/* Run argv as a shell invocation (sh [-c cmd] [args...] / script / -s).
++ * Covers interactive login shells when stdin is a tty. */
++int lb_shell_run_argv(lb_shell_t *sh, int argc, char **argv, int *exit_code);
++
++/* Run a shell script file. */
++int lb_shell_run_file(lb_shell_t *sh, const char *path, int *exit_code);
++
+ /* Run a registered applet in the current process. Returns the applet status. */
+ int lb_applet_run(const char *name, int argc, char **argv, int fd_in, int fd_out, int fd_err);
+ 
+ int lb_applet_known(const char *name);
+ 
++/* Multicall entry used by the standalone binary and by hosts that exec
++ * themselves as a PTY slave (e.g. hermit --lazybox-sh → lb_dispatch_main).
++ * Initializes PAL and binary stdio the same way main() does. */
++int lb_dispatch_main(int argc, char **argv);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/dispatch.c b/src/dispatch.c
+new file mode 100644
+index 0000000..4efa113
+--- /dev/null
++++ b/src/dispatch.c
+@@ -0,0 +1,228 @@
++#include "internal.h"
++#include "lazybox.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static const char *base_name(const char *path) {
++    const char *s = path;
++    const char *p;
++    if (!path) return "";
++    for (p = path; *p; p++) {
++        if (*p == '/' || *p == '\\') s = p + 1;
++    }
++    return s;
++}
++
++static int ends_with_exe(const char *s) {
++    size_t n = strlen(s);
++    if (n > 4 && (strcmp(s + n - 4, ".exe") == 0 || strcmp(s + n - 4, ".EXE") == 0)) return 1;
++    return 0;
++}
++
++static void strip_exe(char *dst, size_t n, const char *s) {
++    size_t len = strlen(s);
++    snprintf(dst, n, "%s", s);
++    if (ends_with_exe(dst) && len >= 4) dst[strlen(dst) - 4] = 0;
++}
++
++static void print_applets(int fd) {
++    int i;
++    int n = lb_applet_count();
++    for (i = 0; i < n; i++) {
++        const char *name = lb_applet_name(i);
++        if (!name) continue;
++        lb_puts_fd(fd, name);
++        lb_puts_fd(fd, "\n");
++    }
++}
++
++static void print_help(void) {
++    lb_puts_fd(1, "usage: lazybox -c command\n");
++    lb_puts_fd(1, "       lazybox --applet name [args...]\n");
++    lb_puts_fd(1, "       lazybox name [args...]\n");
++    lb_puts_fd(1, "       lazybox sh\n");
++    lb_puts_fd(1, "       lazybox sh -c command [name [args...]]\n");
++    lb_puts_fd(1, "       lazybox sh -s [args...]\n");
++    lb_puts_fd(1, "       lazybox sh file [args...]\n");
++    lb_puts_fd(1, "       lazybox file\n");
++    lb_puts_fd(1, "       lazybox --list\n");
++    lb_puts_fd(1, "       lazybox --install dir\n");
++    lb_puts_fd(1, "       lazybox --help\n");
++    lb_puts_fd(1, "applets:\n");
++    print_applets(1);
++}
++
++static int run_named_shell(int argc, char **argv, int login) {
++    lb_shell_t *sh;
++    char **av;
++    int code = 0;
++    int i;
++    int n = argc + (login ? 1 : 0);
++    av = calloc((size_t)n + 1, sizeof(char *));
++    if (!av) return 1;
++    av[0] = "sh";
++    if (login) {
++        av[1] = "-l";
++        for (i = 1; i < argc; i++) av[i + 1] = argv[i];
++        argc = n;
++    } else {
++        for (i = 1; i < argc; i++) av[i] = argv[i];
++    }
++    if (argc >= 2 && strcmp(argv[1], "-c") == 0 && argc < 3) {
++        lb_puts_fd(2, "lazybox: sh -c needs a command\n");
++        free(av);
++        return 2;
++    }
++    sh = lb_shell_new(NULL);
++    if (!sh) {
++        free(av);
++        return 1;
++    }
++    lb_shell_run_argv(sh, argc, av, &code);
++    lb_shell_free(sh);
++    free(av);
++    return code;
++}
++
++static int install_links(const char *dir) {
++    char self[LB_PATH_MAX];
++    char dest[LB_PATH_MAX];
++    int i, n;
++    lb_stat_t st;
++    if (lb_stat(dir, &st) != 0) {
++        if (lb_mkdir(dir) != 0) {
++            lb_puts_fd(2, "lazybox: cannot create install directory\n");
++            return 1;
++        }
++    } else if (!st.is_dir) {
++        lb_puts_fd(2, "lazybox: install path is not a directory\n");
++        return 1;
++    }
++    if (lb_self_exe(self, sizeof(self)) != 0) {
++        lb_puts_fd(2, "lazybox: cannot find executable\n");
++        return 1;
++    }
++    n = lb_applet_count();
++    for (i = -5; i < n; i++) {
++        const char *name;
++        int pass;
++        if (i == -5) name = "sh";
++        else if (i == -4) name = "bash";
++        else if (i == -3) name = "ash";
++        else if (i == -2) name = "hush";
++        else if (i == -1) name = "init";
++        else name = lb_applet_name(i);
++        if (!name) continue;
++        for (pass = 0; pass < 2; pass++) {
++            if (pass == 0) snprintf(dest, sizeof(dest), "%s/%s", dir, name);
++            else snprintf(dest, sizeof(dest), "%s/%s.exe", dir, name);
++            lb_unlink(dest);
++            if (lb_link(self, dest) != 0 && lb_symlink(self, dest) != 0) {
++                lb_puts_fd(2, "lazybox: cannot install ");
++                lb_puts_fd(2, name);
++                lb_puts_fd(2, "\n");
++                return 1;
++            }
++        }
++    }
++    return 0;
++}
++
++int lb_dispatch_main(int argc, char **argv) {
++    const char *bn;
++    char name[256];
++    const char *shell_name;
++    lb_pal_init();
++    lb_pal_set_binary_stdio();
++    bn = base_name(argc > 0 ? argv[0] : "lazybox");
++    strip_exe(name, sizeof(name), bn);
++    shell_name = name[0] == '-' ? name + 1 : name;
++    if (strcmp(shell_name, "sh") == 0 || strcmp(shell_name, "ash") == 0 ||
++        strcmp(shell_name, "bash") == 0 || strcmp(shell_name, "hush") == 0) {
++        return run_named_shell(argc, argv, name[0] == '-');
++    }
++    if (strcmp(shell_name, "init") == 0) {
++        return lb_applet_run("init", argc, argv, 0, 1, 2);
++    }
++    if (lb_applet_known(name) && strcmp(name, "lazybox") != 0 && strcmp(name, "busybox") != 0) {
++        return lb_applet_run(name, argc, argv, 0, 1, 2);
++    }
++    if (argc >= 2 && strcmp(argv[1], "--install") == 0) {
++        if (argc < 3) {
++            lb_puts_fd(2, "lazybox: --install needs a directory\n");
++            return 2;
++        }
++        return install_links(argv[2]);
++    }
++    if (argc >= 2 && strcmp(argv[1], "--applet") == 0) {
++        if (argc < 3) {
++            lb_puts_fd(2, "lazybox: --applet needs a name\n");
++            return 2;
++        }
++        return lb_applet_run(argv[2], argc - 2, argv + 2, 0, 1, 2);
++    }
++    if (argc >= 2 && strcmp(argv[1], "-c") == 0) {
++        lb_shell_t *sh;
++        int code = 0;
++        if (argc < 3) {
++            lb_puts_fd(2, "lazybox: -c needs a command\n");
++            return 2;
++        }
++        sh = lb_shell_new(NULL);
++        if (!sh) return 1;
++        lb_shell_run_fds(sh, argv[2], 0, 1, 2, &code);
++        lb_shell_free(sh);
++        return code;
++    }
++    if (argc >= 2 && lb_applet_known(argv[1])) {
++        return lb_applet_run(argv[1], argc - 1, argv + 1, 0, 1, 2);
++    }
++    if (argc >= 2 && argv[1][0] != '-' && !lb_applet_known(argv[1]) &&
++        strcmp(argv[1], "sh") != 0 && strcmp(argv[1], "ash") != 0 &&
++        strcmp(argv[1], "bash") != 0 && strcmp(argv[1], "hush") != 0) {
++        lb_stat_t missing;
++        if (lb_stat(argv[1], &missing) != 0) {
++            lb_puts_fd(2, argv[1]);
++            lb_puts_fd(2, ": not found\n");
++            return 127;
++        }
++    }
++    if (argc >= 2 && (strcmp(argv[1], "sh") == 0 || strcmp(argv[1], "ash") == 0 ||
++                      strcmp(argv[1], "bash") == 0 || strcmp(argv[1], "hush") == 0)) {
++        lb_shell_t *sh;
++        int code = 0;
++        if (argc >= 3 && strcmp(argv[2], "-c") == 0 && argc < 4) {
++            lb_puts_fd(2, "lazybox: sh -c needs a command\n");
++            return 2;
++        }
++        sh = lb_shell_new(NULL);
++        if (!sh) return 1;
++        lb_shell_run_argv(sh, argc - 1, argv + 1, &code);
++        lb_shell_free(sh);
++        return code;
++    }
++    if (argc >= 2 && argv[1][0] != '-') {
++        lb_stat_t st;
++        if (lb_stat(argv[1], &st) == 0 && !st.is_dir) {
++            lb_shell_t *sh;
++            int code = 0;
++            sh = lb_shell_new(NULL);
++            if (!sh) return 1;
++            lb_shell_run_file(sh, argv[1], &code);
++            lb_shell_free(sh);
++            return code;
++        }
++    }
++    if (argc >= 2 && strcmp(argv[1], "--list") == 0) {
++        print_applets(1);
++        return 0;
++    }
++    if (argc >= 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
++        print_help();
++        return 0;
++    }
++    lb_puts_fd(2, "usage: lazybox --help\n");
++    return 2;
++}
+diff --git a/src/main.c b/src/main.c
+index 3388b4e..913ab09 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -1,228 +1,5 @@
+-#include "internal.h"
+ #include "lazybox.h"
+ 
+-#include <stdio.h>
+-#include <stdlib.h>
+-#include <string.h>
+-
+-static const char *base_name(const char *path) {
+-    const char *s = path;
+-    const char *p;
+-    if (!path) return "";
+-    for (p = path; *p; p++) {
+-        if (*p == '/' || *p == '\\') s = p + 1;
+-    }
+-    return s;
+-}
+-
+-static int ends_with_exe(const char *s) {
+-    size_t n = strlen(s);
+-    if (n > 4 && (strcmp(s + n - 4, ".exe") == 0 || strcmp(s + n - 4, ".EXE") == 0)) return 1;
+-    return 0;
+-}
+-
+-static void strip_exe(char *dst, size_t n, const char *s) {
+-    size_t len = strlen(s);
+-    snprintf(dst, n, "%s", s);
+-    if (ends_with_exe(dst) && len >= 4) dst[strlen(dst) - 4] = 0;
+-}
+-
+-static void print_applets(int fd) {
+-    int i;
+-    int n = lb_applet_count();
+-    for (i = 0; i < n; i++) {
+-        const char *name = lb_applet_name(i);
+-        if (!name) continue;
+-        lb_puts_fd(fd, name);
+-        lb_puts_fd(fd, "\n");
+-    }
+-}
+-
+-static void print_help(void) {
+-    lb_puts_fd(1, "usage: lazybox -c command\n");
+-    lb_puts_fd(1, "       lazybox --applet name [args...]\n");
+-    lb_puts_fd(1, "       lazybox name [args...]\n");
+-    lb_puts_fd(1, "       lazybox sh\n");
+-    lb_puts_fd(1, "       lazybox sh -c command [name [args...]]\n");
+-    lb_puts_fd(1, "       lazybox sh -s [args...]\n");
+-    lb_puts_fd(1, "       lazybox sh file [args...]\n");
+-    lb_puts_fd(1, "       lazybox file\n");
+-    lb_puts_fd(1, "       lazybox --list\n");
+-    lb_puts_fd(1, "       lazybox --install dir\n");
+-    lb_puts_fd(1, "       lazybox --help\n");
+-    lb_puts_fd(1, "applets:\n");
+-    print_applets(1);
+-}
+-
+-static int run_named_shell(int argc, char **argv, int login) {
+-    lb_shell_t *sh;
+-    char **av;
+-    int code = 0;
+-    int i;
+-    int n = argc + (login ? 1 : 0);
+-    av = calloc((size_t)n + 1, sizeof(char *));
+-    if (!av) return 1;
+-    av[0] = "sh";
+-    if (login) {
+-        av[1] = "-l";
+-        for (i = 1; i < argc; i++) av[i + 1] = argv[i];
+-        argc = n;
+-    } else {
+-        for (i = 1; i < argc; i++) av[i] = argv[i];
+-    }
+-    if (argc >= 2 && strcmp(argv[1], "-c") == 0 && argc < 3) {
+-        lb_puts_fd(2, "lazybox: sh -c needs a command\n");
+-        free(av);
+-        return 2;
+-    }
+-    sh = lb_shell_new(NULL);
+-    if (!sh) {
+-        free(av);
+-        return 1;
+-    }
+-    lb_shell_run_argv(sh, argc, av, &code);
+-    lb_shell_free(sh);
+-    free(av);
+-    return code;
+-}
+-
+-static int install_links(const char *dir) {
+-    char self[LB_PATH_MAX];
+-    char dest[LB_PATH_MAX];
+-    int i, n;
+-    lb_stat_t st;
+-    if (lb_stat(dir, &st) != 0) {
+-        if (lb_mkdir(dir) != 0) {
+-            lb_puts_fd(2, "lazybox: cannot create install directory\n");
+-            return 1;
+-        }
+-    } else if (!st.is_dir) {
+-        lb_puts_fd(2, "lazybox: install path is not a directory\n");
+-        return 1;
+-    }
+-    if (lb_self_exe(self, sizeof(self)) != 0) {
+-        lb_puts_fd(2, "lazybox: cannot find executable\n");
+-        return 1;
+-    }
+-    n = lb_applet_count();
+-    for (i = -5; i < n; i++) {
+-        const char *name;
+-        int pass;
+-        if (i == -5) name = "sh";
+-        else if (i == -4) name = "bash";
+-        else if (i == -3) name = "ash";
+-        else if (i == -2) name = "hush";
+-        else if (i == -1) name = "init";
+-        else name = lb_applet_name(i);
+-        if (!name) continue;
+-        for (pass = 0; pass < 2; pass++) {
+-            if (pass == 0) snprintf(dest, sizeof(dest), "%s/%s", dir, name);
+-            else snprintf(dest, sizeof(dest), "%s/%s.exe", dir, name);
+-            lb_unlink(dest);
+-            if (lb_link(self, dest) != 0 && lb_symlink(self, dest) != 0) {
+-                lb_puts_fd(2, "lazybox: cannot install ");
+-                lb_puts_fd(2, name);
+-                lb_puts_fd(2, "\n");
+-                return 1;
+-            }
+-        }
+-    }
+-    return 0;
+-}
+-
+ int main(int argc, char **argv) {
+-    const char *bn;
+-    char name[256];
+-    const char *shell_name;
+-    lb_pal_init();
+-    lb_pal_set_binary_stdio();
+-    bn = base_name(argc > 0 ? argv[0] : "lazybox");
+-    strip_exe(name, sizeof(name), bn);
+-    shell_name = name[0] == '-' ? name + 1 : name;
+-    if (strcmp(shell_name, "sh") == 0 || strcmp(shell_name, "ash") == 0 ||
+-        strcmp(shell_name, "bash") == 0 || strcmp(shell_name, "hush") == 0) {
+-        return run_named_shell(argc, argv, name[0] == '-');
+-    }
+-    if (strcmp(shell_name, "init") == 0) {
+-        return lb_applet_run("init", argc, argv, 0, 1, 2);
+-    }
+-    if (lb_applet_known(name) && strcmp(name, "lazybox") != 0 && strcmp(name, "busybox") != 0) {
+-        return lb_applet_run(name, argc, argv, 0, 1, 2);
+-    }
+-    if (argc >= 2 && strcmp(argv[1], "--install") == 0) {
+-        if (argc < 3) {
+-            lb_puts_fd(2, "lazybox: --install needs a directory\n");
+-            return 2;
+-        }
+-        return install_links(argv[2]);
+-    }
+-    if (argc >= 2 && strcmp(argv[1], "--applet") == 0) {
+-        if (argc < 3) {
+-            lb_puts_fd(2, "lazybox: --applet needs a name\n");
+-            return 2;
+-        }
+-        return lb_applet_run(argv[2], argc - 2, argv + 2, 0, 1, 2);
+-    }
+-    if (argc >= 2 && strcmp(argv[1], "-c") == 0) {
+-        lb_shell_t *sh;
+-        int code = 0;
+-        if (argc < 3) {
+-            lb_puts_fd(2, "lazybox: -c needs a command\n");
+-            return 2;
+-        }
+-        sh = lb_shell_new(NULL);
+-        if (!sh) return 1;
+-        lb_shell_run_fds(sh, argv[2], 0, 1, 2, &code);
+-        lb_shell_free(sh);
+-        return code;
+-    }
+-    if (argc >= 2 && lb_applet_known(argv[1])) {
+-        return lb_applet_run(argv[1], argc - 1, argv + 1, 0, 1, 2);
+-    }
+-    if (argc >= 2 && argv[1][0] != '-' && !lb_applet_known(argv[1]) &&
+-        strcmp(argv[1], "sh") != 0 && strcmp(argv[1], "ash") != 0 &&
+-        strcmp(argv[1], "bash") != 0 && strcmp(argv[1], "hush") != 0) {
+-        lb_stat_t missing;
+-        if (lb_stat(argv[1], &missing) != 0) {
+-            lb_puts_fd(2, argv[1]);
+-            lb_puts_fd(2, ": not found\n");
+-            return 127;
+-        }
+-    }
+-    if (argc >= 2 && (strcmp(argv[1], "sh") == 0 || strcmp(argv[1], "ash") == 0 ||
+-                      strcmp(argv[1], "bash") == 0 || strcmp(argv[1], "hush") == 0)) {
+-        lb_shell_t *sh;
+-        int code = 0;
+-        if (argc >= 3 && strcmp(argv[2], "-c") == 0 && argc < 4) {
+-            lb_puts_fd(2, "lazybox: sh -c needs a command\n");
+-            return 2;
+-        }
+-        sh = lb_shell_new(NULL);
+-        if (!sh) return 1;
+-        lb_shell_run_argv(sh, argc - 1, argv + 1, &code);
+-        lb_shell_free(sh);
+-        return code;
+-    }
+-    if (argc >= 2 && argv[1][0] != '-') {
+-        lb_stat_t st;
+-        if (lb_stat(argv[1], &st) == 0 && !st.is_dir) {
+-            lb_shell_t *sh;
+-            int code = 0;
+-            sh = lb_shell_new(NULL);
+-            if (!sh) return 1;
+-            lb_shell_run_file(sh, argv[1], &code);
+-            lb_shell_free(sh);
+-            return code;
+-        }
+-    }
+-    if (argc >= 2 && strcmp(argv[1], "--list") == 0) {
+-        print_applets(1);
+-        return 0;
+-    }
+-    if (argc >= 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
+-        print_help();
+-        return 0;
+-    }
+-    lb_puts_fd(2, "usage: lazybox --help\n");
+-    return 2;
++    return lb_dispatch_main(argc, argv);
+ }
+-- 
+2.56.1
+

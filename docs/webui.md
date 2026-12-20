@@ -7,16 +7,16 @@
 字段级摘要见 [webui-schema.md](webui-schema.md)。设备间 peer 套接字见
 [parliament.md](parliament.md)（与本 API 无关）。
 
-默认前端是 **UI Next**（`/`，OpenUI 壳）；经典中文 SPA 在 `/classic`。
-经典壳的 `web/app.js` 等仍嵌进二进制；UI Next 的大体积 `ui-next.js`/`.css`
-（由 `install_linux.sh` / `hermit-update` / bootstrap 装到 `<prefix>/bin/web/`）
-从磁盘 `web/`（或安装后的 `<exe>/web`、`share/hermit/web`）提供。
+默认前端是 **UI Next**（`/` / `/ui-next`，OpenUI 壳）。经典中文 SPA 已移除。
+UI Next 的大体积 `ui-next.js`/`.css`（由 `install_linux.sh` / `hermit-update` /
+bootstrap 装到 `<prefix>/bin/web/`）从磁盘 `web/`（或安装后的 `<exe>/web`、
+`share/hermit/web`）提供；Android 另有 `hermit-native-bridge.js`。
 `--web-dev DIR` 用来在读磁盘的静态目录里调试前端。
 
 ## 快速开始
 
 ```bash
-# 默认只监听 127.0.0.1:8787（UI Next + /api/*；经典壳见 /classic）
+# 默认只监听 127.0.0.1:8787（UI Next + /api/*）
 hermit --web
 
 # 指定端口；0 = 让系统分配（启动日志里会打印实际 URL）

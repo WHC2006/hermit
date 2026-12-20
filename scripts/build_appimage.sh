@@ -89,6 +89,10 @@ if [ -f "$ROOT/web/ui-next.js" ] && [ -f "$ROOT/web/ui-next.css" ]; then
     "$APPDIR/usr/bin/web/"
   cp -f "$ROOT/web/ui-next.html" "$ROOT/web/ui-next.js" "$ROOT/web/ui-next.css" \
     "$APPDIR/usr/share/hermit/web/"
+  if [[ -f "$ROOT/web/hermit-native-bridge.js" ]]; then
+    cp -f "$ROOT/web/hermit-native-bridge.js" "$APPDIR/usr/bin/web/"
+    cp -f "$ROOT/web/hermit-native-bridge.js" "$APPDIR/usr/share/hermit/web/"
+  fi
 fi
 
 # --- desktop entry -------------------------------------------------------

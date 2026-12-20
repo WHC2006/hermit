@@ -3,6 +3,28 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.8 — 2026-12-20
+
+UI Next is the only GUI shell. Linux/Windows/AppImage packages statically
+link lazybox (`hermit --lazybox-sh`); classic `/classic` assets are gone.
+
+### Web UI
+
+- Drop the classic Chinese shell (`web/index.html` and friends). `/` and
+  `/ui-next` serve UI Next; `/classic` returns 404.
+- UI Next shares one EventBus poll, implements `__hermitResume`, and adds
+  an interactive terminal (`TermPanel` + `/api/pty/*`) plus the in-page
+  `need_key` form.
+- Ship and install `web/hermit-native-bridge.js` so Android WebView and
+  `--web-dev` load the Engine JNI shim before the React bundle.
+
+### Shell
+
+- When `liblazybox` is linked, `run_shell` uses the embedded interpreter
+  and the PTY slave is this binary (`hermit --lazybox-sh`). Release
+  packaging builds the archive for musl, MinGW and Android.
+- Windows still ships `lazybox.exe` as an NSIS sidecar fallback.
+
 ## 1.4.7 — 2026-12-15
 
 ### Fix

@@ -11,6 +11,7 @@
 #include "cst_webui.h"
 #include "os_compat.h"
 #include "cst_hermit_glyph.h"
+#include "cst_lazybox.h"
 
 #include <curl/curl.h>
 #include <getopt.h>
@@ -354,6 +355,9 @@ static int parse_port(const char *s, int *out) {
 }
 
 int main(int argc, char **argv) {
+  /* PTY slave / multicall: must run before any agent init. */
+  if (argc >= 2 && strcmp(argv[1], "--lazybox-sh") == 0)
+    return hermit_lazybox_dispatch(argc, argv);
   if (os_console_init() != 0)
     fprintf(stderr, "warning: the process code page is not UTF-8 (Windows 10 "
                     "1903 or later is required); non-ASCII text may break\n");

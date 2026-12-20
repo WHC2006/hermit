@@ -1,5 +1,7 @@
 /** Minimal cst-webui/1 client for the Hermit OpenUI-based shell. */
 
+import { isNativeEngine } from "./events";
+
 export type HermitUsage = {
   requests?: number;
   prompt_tokens?: number;
@@ -95,7 +97,38 @@ function headers(extra?: HeadersInit): HeadersInit {
   return { ...h, ...(extra as Record<string, string>) };
 }
 
+type NativeEngine = {
+  request: (method: string, path: string, body: string) => string;
+};
+
+function nativeEngine(): NativeEngine | null {
+  const w = window as unknown as { Engine?: NativeEngine };
+  const e = w.Engine;
+  return e && typeof e.request === "function" ? e : null;
+}
+
+function parseBody(text: string): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { raw: text };
+  }
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const eng = nativeEngine();
+  if (eng) {
+    const raw = eng.request(
+      method,
+      path,
+      body === undefined ? "" : JSON.stringify(body),
+    );
+    const r = JSON.parse(raw) as { status: number; body?: string };
+    const data = parseBody(r.body || "");
+    if (r.status < 200 || r.status >= 300) throw new ApiError(r.status, data);
+    return data as T;
+  }
   const opt: RequestInit = { method, headers: headers(), credentials: "same-origin" };
   if (body !== undefined) {
     opt.headers = headers({ "Content-Type": "application/json" });
@@ -113,6 +146,8 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   return data as T;
 }
 
+export { isNativeEngine };
+
 export const hermitApi = {
   state: () => req<HermitState>("GET", "/api/state"),
   session: (from = 0) => req<HermitSessionSnap>("GET", `/api/session?from=${from}`),
@@ -122,11 +157,11 @@ export const hermitApi = {
   turn: (text: string) => req("POST", "/api/turn", { text }),
   cancel: () => req("POST", "/api/cancel", {}),
   config: (patch: Record<string, unknown>) => req("POST", "/api/config", patch),
+  setKey: (key: string) => req("POST", "/api/key", { key }),
   permission: (id: number, answer: string) =>
     req("POST", "/api/permission", { id, answer }),
   askUser: (id: number, text: string) =>
     req("POST", "/api/ask_user", { id, text }),
-  /** Read-only context fork (旁问). */
   sideAskStart: () =>
     req<{ id?: string; read_only?: boolean; seeded_messages?: number }>(
       "POST",
@@ -147,8 +182,23 @@ export const hermitApi = {
       seed_count?: number;
       messages?: { role?: string; content?: string }[];
     }>("GET", "/api/side_ask/messages"),
+  pty: () => req<{ count?: number }>("GET", "/api/pty"),
+  ptyOpen: (cols: number, rows: number, cwd?: string) =>
+    req<{ id?: string; shell?: string; cols?: number; rows?: number }>(
+      "POST",
+      "/api/pty/open",
+      cwd ? { cols, rows, cwd } : { cols, rows },
+    ),
+  ptyInput: (id: string, data: string) =>
+    req("POST", "/api/pty/input", { id, data }),
+  ptyInputB64: (id: string, b64: string) =>
+    req("POST", "/api/pty/input", { id, b64 }),
+  ptyResize: (id: string, cols: number, rows: number) =>
+    req("POST", "/api/pty/resize", { id, cols, rows }),
+  ptyClose: (id: string) => req("POST", "/api/pty/close", { id }),
 };
 
+/** @deprecated Prefer hermitEvents() — kept for call sites that only need a URL. */
 export function eventsUrl(since?: number): string {
   const q = new URLSearchParams();
   if (since != null) q.set("since", String(since));

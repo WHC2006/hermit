@@ -2462,6 +2462,7 @@ const slash_cmd_t *accept_completion(tui_t *t) {
 }
 
 void toggle_think(tui_t *t) {
+  tui_lock(t);
   int idx = t->focus_think_idx;
   if (idx < 0) {
     for (int i = t->hist.n - 1; i >= 0; i--) {
@@ -2471,20 +2472,26 @@ void toggle_think(tui_t *t) {
       }
     }
   }
-  if (idx < 0 || idx >= t->hist.n)
+  if (idx < 0 || idx >= t->hist.n) {
+    tui_unlock(t);
     return;
+  }
   block_t *b = &t->hist.items[idx];
-  if (b->kind != BLK_THINK)
+  if (b->kind != BLK_THINK) {
+    tui_unlock(t);
     return;
+  }
   b->expanded = !b->expanded;
   /* Keep timed title (Thought · Ns) if already set. */
   if (b->expanded && (!b->title || !b->title[0]))
     block_set_title(b, "Thought");
   t->focus_think_idx = idx;
+  tui_unlock(t);
   draw_log_f(t);
 }
 
 void toggle_last_tool(tui_t *t) {
+  tui_lock(t);
   int idx = t->last_tool_idx;
   if (idx < 0 || idx >= t->hist.n) {
     for (int i = t->hist.n - 1; i >= 0; i--) {
@@ -2494,12 +2501,17 @@ void toggle_last_tool(tui_t *t) {
       }
     }
   }
-  if (idx < 0 || idx >= t->hist.n)
+  if (idx < 0 || idx >= t->hist.n) {
+    tui_unlock(t);
     return;
+  }
   block_t *b = &t->hist.items[idx];
-  if (b->kind != BLK_TOOL)
+  if (b->kind != BLK_TOOL) {
+    tui_unlock(t);
     return;
+  }
   b->expanded = !b->expanded;
   t->last_tool_idx = idx;
+  tui_unlock(t);
   draw_log_f(t);
 }

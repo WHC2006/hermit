@@ -146,7 +146,7 @@ elif [[ -f "$src/share/hermit/web/ui-next.js" && -f "$src/share/hermit/web/ui-ne
 fi
 if [[ -n "$web_src" ]]; then
   mkdir -p "$PREFIX/bin/web" "$PREFIX/share/hermit/web"
-  for f in ui-next.html ui-next.js ui-next.css; do
+  for f in ui-next.html ui-next.js ui-next.css hermit-native-bridge.js; do
     [[ -f "$web_src/$f" ]] || continue
     install -m 0644 "$web_src/$f" "$PREFIX/bin/web/$f"
     install -m 0644 "$web_src/$f" "$PREFIX/share/hermit/web/$f"

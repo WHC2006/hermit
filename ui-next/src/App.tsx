@@ -19,7 +19,9 @@ import { HermitSidebar } from "./hermit/HermitSidebar";
 import { ThreadBridge } from "./hermit/ThreadBridge";
 import { createHermitLLM } from "./hermit/llm";
 import { createHermitStorage } from "./hermit/storage";
-import { eventsUrl, hermitApi, type HermitState } from "./hermit/api";
+import { hermitApi, type HermitState } from "./hermit/api";
+import { hermitEvents } from "./hermit/events";
+import { TermPanel } from "./hermit/TermPanel";
 import {
   SIDEBAR_DEFAULT,
   SIDEBAR_DRAWER_BREAKPOINT,
@@ -152,6 +154,9 @@ export function App() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [chatEpoch, setChatEpoch] = useState(0);
   const [threadEmpty, setThreadEmpty] = useState(true);
+  const [termOpen, setTermOpen] = useState(false);
+  const [keyDraft, setKeyDraft] = useState("");
+  const [keyBusy, setKeyBusy] = useState(false);
   const [sideOpen, setSideOpen] = useState(() => {
     if (typeof window === "undefined") return true;
     return window.innerWidth > SIDEBAR_DRAWER_BREAKPOINT;
@@ -212,6 +217,7 @@ export function App() {
       const s = await hermitApi.state();
       setState(s);
       setErr("");
+      if (s.need_key) setNeedKey(true);
       if (s.session && !sessionId) setSessionId(s.session);
       const sa = s.side_ask;
       if (sa?.id) {
@@ -228,110 +234,88 @@ export function App() {
     }
   }, [sessionId]);
 
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+
   useEffect(() => {
     void refresh();
     const t = setInterval(() => void refresh(), 4000);
     return () => clearInterval(t);
   }, [refresh]);
 
-  /* Side-ask SSE: stream deltas into the right-rail transcript. */
+  /* Single EventBus fan-out: side-ask + PTY + main turn share one poll/SSE. */
   useEffect(() => {
-    let es: EventSource | null = null;
-    let dead = false;
-    const open = () => {
-      if (dead) return;
-      es = new EventSource(eventsUrl());
-      const onMsg = (ev: MessageEvent) => {
-        let data: {
-          type?: string;
-          channel?: string;
-          text?: string;
-          answer?: string;
-          error?: string;
-          message?: string;
-          reason?: string;
-          id?: string;
-        } | null = null;
-        try {
-          data = JSON.parse(String(ev.data || "{}"));
-        } catch {
-          return;
-        }
-        if (!data) return;
-        const t = data.type || "";
-        if (t === "side_ask_turn_begin") {
-          setSideAskBusy(true);
-          setSideAskStream("");
-          setSideAskErr("");
-          setSideAskNote("");
-          setSideAskHasAnswer(false);
-          if (data.id) setSideAskId(data.id);
-          return;
-        }
-        if (t === "side_ask_delta" && typeof data.text === "string") {
-          setSideAskStream((prev) => prev + data!.text);
-          return;
-        }
-        if (t === "side_ask_turn_end") {
-          setSideAskBusy(false);
-          const ans =
-            (typeof data.answer === "string" && data.answer) ||
-            undefined;
-          if (data.error) setSideAskErr(data.error);
-          if (ans) {
-            setSideAskMsgs((prev) => {
-              const last = prev[prev.length - 1];
-              if (last?.role === "assistant" && last.content === ans)
-                return prev;
-              return [...prev, { role: "assistant", content: ans }];
-            });
-            setSideAskHasAnswer(true);
-          } else {
-            setSideAskHasAnswer(false);
-          }
-          setSideAskStream("");
-          void refresh();
-          return;
-        }
-        if (t === "side_ask_discarded") {
-          setSideAskId(null);
-          setSideAskBusy(false);
-          setSideAskHasAnswer(false);
-          setSideAskStream("");
-          setSideAskMsgs([]);
-          setSideAskErr(
-            data.reason === "main_turn"
-              ? "主进程有新输入，旁问分支已丢弃"
-              : data.reason
-                ? `旁问已结束（${data.reason}）`
-                : "旁问分支已丢弃",
-          );
-          return;
-        }
-      };
-      for (const name of [
-        "side_ask_turn_begin",
-        "side_ask_delta",
-        "side_ask_think_delta",
-        "side_ask_tool",
-        "side_ask_turn_end",
-        "side_ask_discarded",
-        "message",
-      ]) {
-        es.addEventListener(name, onMsg as EventListener);
+    return hermitEvents().subscribe((data) => {
+      const t = String(data.type || "");
+      if (t === "side_ask_turn_begin") {
+        setSideAskBusy(true);
+        setSideAskStream("");
+        setSideAskErr("");
+        setSideAskNote("");
+        setSideAskHasAnswer(false);
+        if (typeof data.id === "string") setSideAskId(data.id);
+        return;
       }
-      es.onerror = () => {
-        es?.close();
-        es = null;
-        if (!dead) setTimeout(open, 1500);
-      };
+      if (t === "side_ask_delta" && typeof data.text === "string") {
+        setSideAskStream((prev) => prev + data.text);
+        return;
+      }
+      if (t === "side_ask_turn_end") {
+        setSideAskBusy(false);
+        const ans =
+          (typeof data.answer === "string" && data.answer) || undefined;
+        if (data.error) setSideAskErr(String(data.error));
+        if (ans) {
+          setSideAskMsgs((prev) => {
+            const last = prev[prev.length - 1];
+            if (last?.role === "assistant" && last.content === ans) return prev;
+            return [...prev, { role: "assistant", content: ans }];
+          });
+          setSideAskHasAnswer(true);
+        } else {
+          setSideAskHasAnswer(false);
+        }
+        setSideAskStream("");
+        void refreshRef.current();
+        return;
+      }
+      if (t === "side_ask_discarded") {
+        setSideAskId(null);
+        setSideAskBusy(false);
+        setSideAskHasAnswer(false);
+        setSideAskStream("");
+        setSideAskMsgs([]);
+        const reason = typeof data.reason === "string" ? data.reason : "";
+        setSideAskErr(
+          reason === "main_turn"
+            ? "主进程有新输入，旁问分支已丢弃"
+            : reason
+              ? `旁问已结束（${reason}）`
+              : "旁问分支已丢弃",
+        );
+      }
+    });
+  }, []);
+
+  /* Android FGS notification tap: Activity may switch session under us. */
+  useEffect(() => {
+    const w = window as unknown as {
+      __hermitResume?: () => Promise<void>;
     };
-    open();
+    w.__hermitResume = async () => {
+      try {
+        const list = await hermitApi.sessions();
+        if (list.current) setSessionId(list.current);
+        setChatEpoch((n) => n + 1);
+        await refreshRef.current();
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : String(e));
+      }
+    };
     return () => {
-      dead = true;
-      es?.close();
+      delete w.__hermitResume;
     };
-  }, [refresh]);
+  }, []);
 
   const loadSideAskDialogue = useCallback(async () => {
     try {
@@ -467,13 +451,21 @@ export function App() {
       const d = (e as CustomEvent<string>).detail;
       if (typeof d === "string") setActivity(d);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "`") {
+        e.preventDefault();
+        setTermOpen((v) => !v);
+      }
+    };
     window.addEventListener("hermit-need-key", onNeedKey);
     window.addEventListener("hermit-permission", onPerm as EventListener);
     window.addEventListener("hermit-activity", onAct as EventListener);
+    window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("hermit-need-key", onNeedKey);
       window.removeEventListener("hermit-permission", onPerm as EventListener);
       window.removeEventListener("hermit-activity", onAct as EventListener);
+      window.removeEventListener("keydown", onKey);
     };
   }, []);
 
@@ -669,9 +661,19 @@ export function App() {
               {wsTail(state.workspace)}
             </span>
           ) : null}
-          <a className="hermit-link" href="/" title="经典壳">
-            经典壳
-          </a>
+          <button
+            type="button"
+            className={`theme-toggle${termOpen ? " is-on" : ""}`}
+            aria-pressed={termOpen}
+            aria-label={termOpen ? "关闭终端" : "打开终端"}
+            title="终端"
+            onClick={() => setTermOpen((v) => !v)}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+              <path d="M7 10l3 2-3 2M12 14h5" />
+            </svg>
+          </button>
           <button
             type="button"
             className="theme-toggle"
@@ -708,11 +710,45 @@ export function App() {
 
       {(needKey || err) && (
         <div className="need-key" role="status">
-          {needKey
-            ? "引擎回报 need_key：请先配置提供商与 API key（例如 deepseek），再发消息。"
-            : err}
+          {needKey ? (
+            <form
+              className="need-key__form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!keyDraft.trim() || keyBusy) return;
+                setKeyBusy(true);
+                void hermitApi
+                  .setKey(keyDraft.trim())
+                  .then(async () => {
+                    setNeedKey(false);
+                    setKeyDraft("");
+                    await refresh();
+                  })
+                  .catch((ex) =>
+                    setErr(ex instanceof Error ? ex.message : String(ex)),
+                  )
+                  .finally(() => setKeyBusy(false));
+              }}
+            >
+              <span>需要 API key 才能发消息。</span>
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder="粘贴 API key"
+                value={keyDraft}
+                onChange={(e) => setKeyDraft(e.target.value)}
+              />
+              <button type="submit" disabled={keyBusy || !keyDraft.trim()}>
+                {keyBusy ? "保存中…" : "保存"}
+              </button>
+            </form>
+          ) : (
+            err
+          )}
         </div>
       )}
+
+      {termOpen ? <TermPanel onClose={() => setTermOpen(false)} /> : null}
 
       {perm && (
         <div className="perm-bar" role="alertdialog" aria-label="工具审批">
@@ -791,10 +827,14 @@ export function App() {
                       <button
                         type="button"
                         className={`hermit-start__card tone-${c.tone}`}
-                        disabled={c.id !== "ask" && !c.prompt}
+                        disabled={c.id !== "ask" && c.id !== "term" && !c.prompt}
                         onClick={() => {
                           if (c.id === "ask") {
                             setRightTab("ask");
+                            return;
+                          }
+                          if (c.id === "term") {
+                            setTermOpen(true);
                             return;
                           }
                           if (c.prompt) fillComposer(c.prompt);
@@ -816,8 +856,7 @@ export function App() {
               {rightTab === "changes" ? (
                 <div className="hermit-right__panel">
                   <p className="hermit-right__empty">
-                    本轮文件改动会在对话里以「已编辑」条出现。完整 diff 走经典壳
-                    / 工作区。
+                    本轮文件改动会在对话里以「已编辑」条出现；也可让助手汇总路径与 diff。
                   </p>
                   <button
                     type="button"

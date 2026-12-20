@@ -1,6 +1,7 @@
 import { EventType } from "@ag-ui/core";
 import type { ChatLLM, Message, StreamProtocolAdapter } from "@openuidev/react-ui";
-import { ApiError, eventsUrl, hermitApi } from "./api";
+import { ApiError, hermitApi } from "./api";
+import { hermitEvents, type HermitEvent } from "./events";
 import {
   appendThink,
   applyToolResult,
@@ -137,10 +138,8 @@ export function createHermitLLM(): ChatLLM {
 
           beginTurn(messageId);
 
-          let since = 0;
           try {
             const snap = await hermitApi.session(0);
-            if (typeof snap.seq === "number") since = snap.seq;
             const p = snap.pending;
             if (p && p.type === "permission" && typeof p.id === "number") {
               window.dispatchEvent(
@@ -150,7 +149,7 @@ export function createHermitLLM(): ChatLLM {
               );
             }
           } catch {
-            /* fresh connection: since=0 is fine */
+            /* fresh connection */
           }
 
           try {
@@ -163,7 +162,7 @@ export function createHermitLLM(): ChatLLM {
                 /* ignore */
               }
               fail(
-                "Hermit 需要 API key。请用 --provider deepseek --api-key … 启动，或 POST /api/key。",
+                "Hermit 需要 API key。请在本页配置，或用 --provider / --api-key 启动。",
               );
               return;
             }
@@ -173,106 +172,91 @@ export function createHermitLLM(): ChatLLM {
 
           emitActivity("运行中…");
 
-          const url = eventsUrl(since);
-          try {
-            const res = await fetch(url, {
-              headers: { Accept: "text/event-stream" },
-              credentials: "same-origin",
-              signal,
+          const prose = (delta: string) => {
+            ensureAgui();
+            pushLine(controller, enc, {
+              type: EventType.TEXT_MESSAGE_CONTENT,
+              messageId,
+              delta,
             });
-            if (!res.ok || !res.body) {
-              fail(`SSE failed: HTTP ${res.status}`);
+          };
+
+          let ended = false;
+          const handleEvent = (ev: HermitEvent) => {
+            const type = String(ev.type || "");
+            if (type === "assistant_delta" && typeof ev.text === "string") {
+              endThink(messageId);
+              prose(ev.text);
+            } else if (type === "think_delta" && typeof ev.text === "string") {
+              ensureMounted();
+              appendThink(messageId, ev.text);
+              emitActivity("思考中…");
+            } else if (type === "tool") {
+              ensureMounted();
+              endThink(messageId);
+              upsertTool(messageId, ev);
+              const name = String(ev.name || "tool");
+              const phase = String(ev.phase || "…");
+              emitActivity(`工具 ${name} · ${phase}`);
+            } else if (type === "tool_result") {
+              ensureMounted();
+              applyToolResult(messageId, ev);
+              emitActivity(`工具 ${String(ev.name || "tool")} 完成`);
+            } else if (type === "status" && typeof ev.message === "string") {
+              emitActivity(ev.message);
+            } else if (type === "permission") {
+              const id = Number(ev.id);
+              if (Number.isFinite(id)) {
+                window.dispatchEvent(
+                  new CustomEvent("hermit-permission", {
+                    detail: {
+                      id,
+                      tool: String(ev.tool || ""),
+                      detail: String(ev.detail || ""),
+                    },
+                  }),
+                );
+                emitActivity("等待审批…");
+              }
+            } else if (type === "ask_user") {
+              emitActivity(
+                `提问：${String(ev.question || ev.text || "ask_user").slice(0, 80)}`,
+              );
+            } else if (type === "error") {
+              prose(
+                `\n[error] ${String(ev.message || ev.error || "unknown")}\n`,
+              );
+            } else if (type === "turn_end") {
+              endThink(messageId);
+              finishTurn(messageId);
+              ended = true;
+            }
+          };
+
+          const unsub = hermitEvents().subscribe(handleEvent);
+          const onAbort = () => {
+            void hermitApi.cancel().catch(() => {});
+          };
+          signal?.addEventListener("abort", onAbort);
+
+          try {
+            const deadline = Date.now() + 30 * 60 * 1000;
+            while (!ended && !signal?.aborted) {
+              if (Date.now() > deadline) throw new Error("turn timeout");
+              await new Promise((r) => setTimeout(r, 40));
+            }
+            if (signal?.aborted) {
+              finishTurn(messageId);
+              if (aguiStarted) {
+                pushLine(controller, enc, {
+                  type: EventType.TEXT_MESSAGE_END,
+                  messageId,
+                });
+              }
+              emitActivity("");
+              controller.close();
               return;
             }
-
-            const reader = res.body.getReader();
-            const dec = new TextDecoder();
-            let buf = "";
-            let ended = false;
-
-            const prose = (delta: string) => {
-              ensureAgui();
-              pushLine(controller, enc, {
-                type: EventType.TEXT_MESSAGE_CONTENT,
-                messageId,
-                delta,
-              });
-            };
-
-            const handleEvent = (ev: Record<string, unknown>) => {
-              const type = String(ev.type || "");
-
-              if (type === "assistant_delta" && typeof ev.text === "string") {
-                endThink(messageId);
-                prose(ev.text);
-              } else if (type === "think_delta" && typeof ev.text === "string") {
-                ensureMounted();
-                appendThink(messageId, ev.text);
-                emitActivity("思考中…");
-              } else if (type === "tool") {
-                ensureMounted();
-                endThink(messageId);
-                upsertTool(messageId, ev);
-                const name = String(ev.name || "tool");
-                const phase = String(ev.phase || "…");
-                emitActivity(`工具 ${name} · ${phase}`);
-              } else if (type === "tool_result") {
-                ensureMounted();
-                applyToolResult(messageId, ev);
-                emitActivity(`工具 ${String(ev.name || "tool")} 完成`);
-              } else if (type === "status" && typeof ev.message === "string") {
-                emitActivity(ev.message);
-              } else if (type === "permission") {
-                const id = Number(ev.id);
-                if (Number.isFinite(id)) {
-                  window.dispatchEvent(
-                    new CustomEvent("hermit-permission", {
-                      detail: {
-                        id,
-                        tool: String(ev.tool || ""),
-                        detail: String(ev.detail || ""),
-                      },
-                    }),
-                  );
-                  emitActivity("等待审批…");
-                }
-              } else if (type === "ask_user") {
-                emitActivity(
-                  `提问：${String(ev.question || ev.text || "ask_user").slice(0, 80)}`,
-                );
-              } else if (type === "error") {
-                prose(
-                  `\n[error] ${String(ev.message || ev.error || "unknown")}\n`,
-                );
-              } else if (type === "turn_end") {
-                endThink(messageId);
-                finishTurn(messageId);
-                ended = true;
-              }
-            };
-
-            while (!ended) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              buf += dec.decode(value, { stream: true });
-              const frames = buf.split("\n\n");
-              buf = frames.pop() || "";
-              for (const frame of frames) {
-                if (!frame.trim() || frame.startsWith(":")) continue;
-                let data = "";
-                for (const line of frame.split("\n")) {
-                  if (line.startsWith("data:"))
-                    data += line.slice(5).replace(/^ /, "");
-                }
-                if (!data) continue;
-                try {
-                  handleEvent(JSON.parse(data) as Record<string, unknown>);
-                } catch {
-                  /* ignore malformed */
-                }
-              }
-            }
-
             finishTurn(messageId);
             ensureAgui();
             pushLine(controller, enc, {
@@ -280,19 +264,9 @@ export function createHermitLLM(): ChatLLM {
               messageId,
             });
             emitActivity("");
-            try {
-              reader.cancel();
-            } catch {
-              /* ignore */
-            }
             controller.close();
           } catch (e) {
-            if (signal.aborted) {
-              try {
-                await hermitApi.cancel();
-              } catch {
-                /* ignore */
-              }
+            if (signal?.aborted) {
               finishTurn(messageId);
               if (aguiStarted) {
                 pushLine(controller, enc, {
@@ -305,6 +279,9 @@ export function createHermitLLM(): ChatLLM {
               return;
             }
             fail(e instanceof Error ? e.message : String(e));
+          } finally {
+            unsub();
+            signal?.removeEventListener("abort", onAbort);
           }
         },
       });

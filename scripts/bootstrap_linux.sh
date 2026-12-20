@@ -57,7 +57,7 @@ install_ui_next() {
   local f
   [[ -f "$src/ui-next.js" && -f "$src/ui-next.css" ]] || return 0
   mkdir -p "$prefix/bin/web" "$prefix/share/hermit/web"
-  for f in ui-next.html ui-next.js ui-next.css; do
+  for f in ui-next.html ui-next.js ui-next.css hermit-native-bridge.js; do
     [[ -f "$src/$f" ]] || continue
     install -m 0644 "$src/$f" "$prefix/bin/web/$f"
     install -m 0644 "$src/$f" "$prefix/share/hermit/web/$f"

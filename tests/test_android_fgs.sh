@@ -32,7 +32,7 @@ check 'nativeSessionId' "$S/Engine.java" "session id JNI"
 check 'nativeSwitchSession' "$S/Engine.java" "session switch JNI"
 check 'nativeSessionId' "$ROOT/app/android/jni/hermit_jni.c" "JNI session id"
 check 'nativeSwitchSession' "$ROOT/app/android/jni/hermit_jni.c" "JNI session switch"
-check '__hermitResume' "$ROOT/web/app.js" "WebUI resume hook"
+check '__hermitResume' "$ROOT/ui-next/src/App.tsx" "UI Next resume hook"
 
 if [ "$fail" -ne 0 ]; then
   echo "test_android_fgs: $fail check(s) failed" >&2

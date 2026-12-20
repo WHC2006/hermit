@@ -234,6 +234,15 @@ const char *cst_side_ask_answer(const cst_side_ask_t *sa) {
   return sa && sa->answer ? sa->answer : "";
 }
 
+char *cst_side_ask_dup_answer(const cst_side_ask_t *sa) {
+  if (!sa)
+    return NULL;
+  pthread_mutex_lock((pthread_mutex_t *)&sa->mu);
+  char *out = sa->answer && sa->answer[0] ? strdup(sa->answer) : NULL;
+  pthread_mutex_unlock((pthread_mutex_t *)&sa->mu);
+  return out;
+}
+
 int cst_side_ask_seed_count(const cst_side_ask_t *sa) {
   return sa ? sa->seed_count : 0;
 }

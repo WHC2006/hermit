@@ -1082,7 +1082,11 @@ static int wui_serve_file(cst_http_conn_t *c, wui_t *w, const char *path) {
  * not hex-dumped into .gen/web_assets.inc. Try --web-dev root, CST_WEB_ROOT,
  * ./web, and <exe>/web. */
 static int wui_ui_next_disk(cst_http_conn_t *c, wui_t *w, const char *rel) {
-  if (!rel || strncmp(rel, "ui-next", 7) != 0)
+  if (!rel)
+    return -1;
+  if (strncmp(rel, "ui-next", 7) != 0 &&
+      strcmp(rel, "hermit-native-bridge.js") != 0 &&
+      strcmp(rel, "/hermit-native-bridge.js") != 0)
     return -1;
   char path[512];
   if (rel[0] == '/')
@@ -1154,7 +1158,8 @@ static int wui_serve_asset(cst_http_conn_t *c, wui_t *w, const char *path) {
                            wui_assets[i].len);
   }
   /* OpenUI-based preview assets (not embedded when large). */
-  if (strncmp(rel, "ui-next", 7) == 0)
+  if (strncmp(rel, "ui-next", 7) == 0 ||
+      strcmp(rel, "hermit-native-bridge.js") == 0)
     return wui_ui_next_disk(c, w, rel);
   return -1;
 }
@@ -1224,19 +1229,14 @@ static int h_ui_next(cst_http_conn_t *c, void *ud) {
         "<code>…/bin/web/ui-next.*</code>）</li>"
         "<li>或手动：把发版包 <code>web/ui-next.*</code> 放到 "
         "<code>$(dirname $(command -v hermit))/web/</code></li>"
-        "<li>临时：经典壳 <a href=\"/classic\">/classic</a></li></ol>"
+        "<li>确认安装来自当前发版（含 UI Next 磁盘资源）</li></ol>"
         "<p>Release：<a "
-        "href=\"https://github.com/WHC2006/hermit/releases/tag/v1.4.7\">"
-        "v1.4.7</a></p></body>";
+        "href=\"https://github.com/WHC2006/hermit/releases/tag/v1.4.8\">"
+        "v1.4.8</a></p></body>";
     return cst_http_send(c, 503, "text/html; charset=utf-8", help,
                          sizeof(help) - 1);
   }
   return wui_serve_asset(c, ud, "/ui-next.html");
-}
-
-/* Classic Chinese WebUI — kept at /classic. */
-static int h_classic(cst_http_conn_t *c, void *ud) {
-  return wui_serve_asset(c, ud, "/index.html");
 }
 
 static int wui_auth(const cst_http_req_t *req, void *ud);
@@ -3813,8 +3813,6 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
       {"GET", "/", h_ui_next, 0},
       {"GET", "/ui-next", h_ui_next, 0},
       {"GET", "/ui-next/", h_ui_next, 0},
-      {"GET", "/classic", h_classic, 0},
-      {"GET", "/classic/", h_classic, 0},
       {"GET", "/api/state", h_state, 0},
       {"GET", "/api/task", h_task_get, 0},
       {"POST", "/api/task", h_task_control, 0},
@@ -3884,13 +3882,11 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
     routes[i].max_body = table[i].max_body;
     routes[i].auth = w->need_auth || strcmp(table[i].path, "/") != 0;
   }
-  /* Shell pages and static assets carry no token (app.js / ui-next read it
-   * from the URL and set the cookie); h_asset checks /api/attach/ itself. */
+  /* Shell pages and static assets carry no token (ui-next reads it from the
+   * URL / localStorage); h_asset checks /api/attach/ itself. */
   routes[0].auth = 0; /* / */
   routes[1].auth = 0; /* /ui-next */
   routes[2].auth = 0; /* /ui-next/ */
-  routes[3].auth = 0; /* /classic */
-  routes[4].auth = 0; /* /classic/ */
   routes[want - 1].auth = 0;
   return want;
 }
@@ -4107,7 +4103,7 @@ int cst_webui_run(cst_agent_t *agent, const cst_webui_opts_t *opts) {
     fprintf(stderr,
             "webui: UI Next missing ui-next.js (page will be blank/help).\n"
             "       Place web/ui-next.{html,js,css} next to the binary "
-            "(…/web/), or set WEB_ROOT. See /classic for the legacy shell.\n");
+            "(…/web/), or set WEB_ROOT.\n");
     if (os_exe_dir(dir, sizeof(dir)) == 0)
       fprintf(stderr, "webui: expected e.g. %s/web/ui-next.js\n", dir);
   }

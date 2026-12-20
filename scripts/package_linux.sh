@@ -21,14 +21,20 @@ if [[ ! -f "$PREFIX/lib/libcurl.a" || ! -f "$PREFIX/lib/libncursesw.a" ]]; then
   bash scripts/build_third_party_linux.sh "$ARCH"
 fi
 
+# Static musl liblazybox: release tarballs ship a single-file hermit.
+bash scripts/build_lazybox_embed.sh "linux-$ARCH"
+LAZYBOX_LIB="$ROOT/third_party/lazybox-lib/linux-$ARCH/liblazybox.a"
+[[ -f "$LAZYBOX_LIB" ]] || { echo "missing $LAZYBOX_LIB" >&2; exit 1; }
+
 # Only the static prefix: no host .pc file may leak into the link.
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 unset PKG_CONFIG_PATH CC CFLAGS LDFLAGS
 mk=(make CC="${T}gcc" AR="${T}ar" STATIC=1
-  CFLAGS="-std=c11 -Wall -Wextra -O2 -g -Werror")
+  CFLAGS="-std=c11 -Wall -Wextra -O2 -g -Werror"
+  CST_EMBED_LAZYBOX=1 LAZYBOX_LIB="$LAZYBOX_LIB")
 
 stamp=".gen/release-linux-$ARCH.stamp"
-want="$(cst_build_stamp "${T}gcc")"
+want="$(cst_build_stamp "${T}gcc") $(sha256sum "$LAZYBOX_LIB" | awk '{print $1}')"
 if [[ "${CST_FORCE_REBUILD:-0}" == 1 || ! -f hermit || ! -f "$stamp" ||
   "$(cat "$stamp" 2>/dev/null || true)" != "$want" ]]; then
   echo "==> clean rebuild ($ARCH)"
@@ -58,6 +64,8 @@ cp -f hermit "$rel/hermit"
 "${T}strip" "$rel/hermit"
 cp -f README.md "$rel/README.md"
 cp -f LICENSE "$rel/LICENSE"
+[[ -f third_party/lazybox/LICENSE.lazybox ]] &&
+  cp -f third_party/lazybox/LICENSE.lazybox "$rel/LICENSE.lazybox"
 echo "$ver" >"$rel/VERSION"
 # Ship icon font + animation frames with the release tarball.
 if [[ ! -f res/hermit-icons.ttf ]]; then
@@ -79,6 +87,10 @@ if [[ -f web/ui-next.js && -f web/ui-next.css ]]; then
   mkdir -p "$rel/web" "$rel/share/hermit/web"
   cp -f web/ui-next.html web/ui-next.js web/ui-next.css "$rel/web/"
   cp -f web/ui-next.html web/ui-next.js web/ui-next.css "$rel/share/hermit/web/"
+  if [[ -f web/hermit-native-bridge.js ]]; then
+    cp -f web/hermit-native-bridge.js "$rel/web/"
+    cp -f web/hermit-native-bridge.js "$rel/share/hermit/web/"
+  fi
 else
   echo "warning: web/ui-next.{js,css} missing; /ui-next will white-screen" >&2
 fi

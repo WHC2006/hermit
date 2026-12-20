@@ -8,7 +8,7 @@ MIT 归因只写在仓库文档，不进界面大字：`ui-next/NOTICE`、`ui-ne
 
 ## 试用
 
-自 1.4.5 起，`hermit --web` 的默认 `/` 就是 UI Next；经典中文壳在 `/classic`。`/ui-next` 仍可用（同页）。
+自 1.4.5 起，`hermit --web` 的默认 `/` 就是 UI Next；`/ui-next` 仍可用（同页）。经典中文壳已移除。
 
 `ui-next.js` / `.css` **不编进二进制**（体积太大）；HTML 可嵌入，但 JS/CSS 必须从磁盘提供，否则白屏（DevTools 里 `/ui-next.js` 404）。**1.4.6** 起 `scripts/install_linux.sh` / `hermit-update` 会把它们装到 `<prefix>/bin/web/`（1.4.5 包里已有文件，但快路径安装脚本漏装）。
 
@@ -20,7 +20,6 @@ make hermit
 # 浏览器 / WebView:
 #   http://127.0.0.1:8787/          UI Next（默认）
 #   http://127.0.0.1:8787/ui-next   同上
-#   http://127.0.0.1:8787/classic   经典壳
 ```
 
 也可 `HERMIT_WEB_ROOT=./web` / `CST_WEB_ROOT=./web`。发版 tarball / `hermit-update --release` 会把 `web/ui-next.*` 装到二进制旁；本地临时验证可：
@@ -66,7 +65,8 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 
 - **自有侧栏** `HermitSidebar`（280px：品牌 / 新会话 / 工作区搜索 / 会话列表 / 已连接）；隐藏 OpenUI 窄轨
 - 三栏比例 + 对话|轨迹页签；右辅栏按 `computeColumns` 同序收缩（Hermit 偏好宽度见 `layout.ts`）
-- Android APK：`/` → UI Next；经典壳 `/classic`（与桌面一致）
+- Android APK：`/` → UI Next（与桌面一致）
+- 交互终端：顶栏 / Ctrl+`` ` `` / 右栏「新建终端」→ `/api/pty*`
 - 过程链文案/收展：`已完成，用时`、分析/命令步骤默认收起可点开
 - 文件编辑条、开始工具卡、底栏遥测
 - Composer 居中浮卡 + 侧向 clearance
@@ -86,8 +86,7 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 - `assistant_html` 富文本（现用 Markdown 渲染 delta 文本）
 - 历史重建含 think/tool 结构（今会话快照仍偏扁平）
 - OpenUI Lang / GenUI 组件库（Hermit 编码回复不是 OpenUI Lang）
-- 提供商/API key 弹窗（缺 key 时提示去经典壳 `/`）
-- 与 Android `Engine` 桥的 native 路径
+- 提供商切换面板（缺 key 时可在页内粘贴 API key）
 
 ## 源码与产物
 

@@ -233,6 +233,40 @@ include_directories("${CST_GEN_DIR}")
 if(NOT CST_BUILD_WEBUI)
   add_compile_definitions(CST_NO_WEBUI=1)
 endif()
+# Static lazybox: optional at configure time so a plain cmake CI job still
+# builds. Release packaging scripts build the archive first and expect it.
+list(APPEND CST_CORE_SOURCES src/lazybox_embed.c)
+set(CST_LAZYBOX_LIB "" CACHE FILEPATH "Path to liblazybox static archive")
+option(CST_EMBED_LAZYBOX "Statically link liblazybox into hermit" ON)
+set(_CST_LAZYBOX_CANDIDATES "")
+if(CST_LAZYBOX_LIB)
+  list(APPEND _CST_LAZYBOX_CANDIDATES "${CST_LAZYBOX_LIB}")
+endif()
+if(ANDROID)
+  if(ANDROID_ABI)
+    list(APPEND _CST_LAZYBOX_CANDIDATES
+      "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lazybox-lib/android-${ANDROID_ABI}/liblazybox-android.a")
+  endif()
+  list(APPEND _CST_LAZYBOX_CANDIDATES
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lazybox-src/liblazybox-android.a")
+elseif(WIN32)
+  list(APPEND _CST_LAZYBOX_CANDIDATES
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lazybox-lib/mingw/liblazybox-win.a"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lazybox-src/liblazybox-win.a")
+else()
+  list(APPEND _CST_LAZYBOX_CANDIDATES
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lazybox-lib/host/liblazybox.a"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lazybox-src/liblazybox.a")
+endif()
+set(_CST_LAZYBOX_FOUND "")
+if(CST_EMBED_LAZYBOX)
+  foreach(_lb ${_CST_LAZYBOX_CANDIDATES})
+    if(NOT _CST_LAZYBOX_FOUND AND EXISTS "${_lb}")
+      set(_CST_LAZYBOX_FOUND "${_lb}")
+    endif()
+  endforeach()
+endif()
+
 if(WIN32)
   # MinGW has no <regex.h>: musl's TRE engine, UTF-8 aware (vendor/tre-regex)
   include_directories(vendor/tre-regex)
@@ -260,15 +294,29 @@ set_source_files_properties(
   vendor/monocypher/monocypher-ed25519.c
   PROPERTIES COMPILE_OPTIONS "-w")
 target_compile_definitions(cstcore PRIVATE _GNU_SOURCE)
+if(_CST_LAZYBOX_FOUND)
+  target_compile_definitions(cstcore PRIVATE CST_HAS_LAZYBOX=1)
+  target_include_directories(cstcore PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lazybox-src/include")
+  message(STATUS "lazybox embed: ${_CST_LAZYBOX_FOUND}")
+else()
+  message(STATUS "lazybox embed: off (no liblazybox archive)")
+endif()
 if(WIN32)
   target_compile_definitions(cstcore PRIVATE _WIN32_WINNT=0x0A00)
   target_link_libraries(cstcore PUBLIC
     "${SASHIDOWN_A}" CURL::libcurl Threads::Threads
     ws2_32 crypt32 secur32 bcrypt advapi32 user32)
+  if(_CST_LAZYBOX_FOUND)
+    target_link_libraries(cstcore PUBLIC "${_CST_LAZYBOX_FOUND}")
+  endif()
 else()
   target_compile_definitions(cstcore PRIVATE _XOPEN_SOURCE_EXTENDED)
   target_link_libraries(cstcore PUBLIC
     "${SASHIDOWN_A}" CURL::libcurl Threads::Threads m)
+  if(_CST_LAZYBOX_FOUND)
+    target_link_libraries(cstcore PUBLIC "${_CST_LAZYBOX_FOUND}")
+  endif()
 endif()
 
 set(CST_SOURCES src/main.c src/app_window.c)

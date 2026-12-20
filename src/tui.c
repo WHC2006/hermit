@@ -741,6 +741,8 @@ static void draw_selection(tui_t *t, const dlines_t *dl, int h, int w) {
     int b = li == y2 && x2 >= 0 ? x2 : w - 1;
     if (li < dl->n)
       cst_textsel_snap(dl->lines[li].text, dl->lines[li].indent, &a, &b);
+    if (a < 0)
+      a = 0;
     if (b >= w)
       b = w - 1;
     if (a <= b)
@@ -1006,17 +1008,8 @@ static void draw_input_f(tui_t *t) {
 static void draw_ask_pane(tui_t *t) {
   if (!t->ask_log)
     return;
-  werase(t->ask_log);
-  int h = 0, w = 0;
-  getmaxyx(t->ask_log, h, w);
-  if (h < 1 || w < 4)
-    return;
-  const char *title = t->side_focus ? "[side-ask FOCUSED]" : "[side-ask]";
-  if (HAS_COLOR())
-    wattron(t->ask_log, COLOR_PAIR(CP_PRIMARY) | A_BOLD);
-  mvwaddnstr(t->ask_log, 0, 0, title, w);
-  if (HAS_COLOR())
-    wattroff(t->ask_log, COLOR_PAIR(CP_PRIMARY) | A_BOLD);
+  /* Caller must hold t->mu (redraw_all / draw_ask_pane_f). Snapshot the
+   * streaming buffers so a delta realloc cannot free under mvwaddnstr. */
   cst_buf_t view = {0};
   if (t->ask_hist.buf && t->ask_hist.len)
     cst_buf_append(&view, t->ask_hist.buf, t->ask_hist.len);
@@ -1025,13 +1018,33 @@ static void draw_ask_pane(tui_t *t) {
       cst_buf_puts(&view, "\n");
     cst_buf_append(&view, t->ask_live.buf, t->ask_live.len);
   }
+  int side_busy = cst_side_ask_busy(t->side_ask);
+  int side_focus = t->side_focus;
+  size_t in_len = t->ask_in_len;
+  size_t in_cur = t->ask_cur;
+  char inbuf[sizeof(t->ask_inbuf)];
+  memcpy(inbuf, t->ask_inbuf, sizeof(inbuf));
+
+  werase(t->ask_log);
+  int h = 0, w = 0;
+  getmaxyx(t->ask_log, h, w);
+  if (h < 1 || w < 4) {
+    cst_buf_free(&view);
+    return;
+  }
+  const char *title = side_focus ? "[side-ask FOCUSED]" : "[side-ask]";
+  if (HAS_COLOR())
+    wattron(t->ask_log, COLOR_PAIR(CP_PRIMARY) | A_BOLD);
+  mvwaddnstr(t->ask_log, 0, 0, title, w);
+  if (HAS_COLOR())
+    wattroff(t->ask_log, COLOR_PAIR(CP_PRIMARY) | A_BOLD);
   const char *s =
       view.buf ? view.buf : "(read-only fork; /side-ask ask; Tab focus)";
   int row = 1;
   while (s && *s && row < h) {
-    size_t n = 0;
-    while (s[n] && s[n] != '\n' && (int)n < w)
-      n++;
+    /* Fit by display columns, not raw bytes — UTF-8 mid-char cuts confuse
+     * ncurses wide-char accounting and can leave negative lastchar. */
+    size_t n = utf8_fit_cols(s, strcspn(s, "\n"), w > 0 ? w : 1);
     mvwaddnstr(t->ask_log, row, 0, s, (int)n);
     row++;
     if (s[n] == '\n')
@@ -1041,7 +1054,7 @@ static void draw_ask_pane(tui_t *t) {
     else
       break;
   }
-  if (cst_side_ask_busy(t->side_ask) && row < h) {
+  if (side_busy && row < h) {
     if (HAS_COLOR())
       wattron(t->ask_log, COLOR_PAIR(CP_MUTED));
     mvwaddnstr(t->ask_log, row, 0, "...", w);
@@ -1056,16 +1069,18 @@ static void draw_ask_pane(tui_t *t) {
   werase(t->ask_input);
   getmaxyx(t->ask_input, h, w);
   box(t->ask_input, 0, 0);
-  const char *prompt = t->side_focus ? "> " : "  ";
+  const char *prompt = side_focus ? "> " : "  ";
   int px = 1 + (int)strlen(prompt);
   int room = w - px - 1;
   if (room < 1)
     room = 1;
   mvwaddnstr(t->ask_input, 1, 1, prompt, w - 2);
-  if (t->ask_in_len > 0)
-    mvwaddnstr(t->ask_input, 1, px, t->ask_inbuf, room);
-  if (t->side_focus) {
-    int cx = px + (int)utf8_cols(t->ask_inbuf, t->ask_cur);
+  if (in_len > 0) {
+    size_t fit = utf8_fit_cols(inbuf, in_len, room);
+    mvwaddnstr(t->ask_input, 1, px, inbuf, (int)fit);
+  }
+  if (side_focus) {
+    int cx = px + (int)utf8_cols(inbuf, in_cur);
     if (cx >= w - 1)
       cx = w - 2;
     if (cx < 1)
@@ -1073,6 +1088,13 @@ static void draw_ask_pane(tui_t *t) {
     wmove(t->ask_input, 1, cx);
   }
   wnoutrefresh(t->ask_input);
+}
+
+static void draw_ask_pane_f(tui_t *t) {
+  tui_lock(t);
+  draw_ask_pane(t);
+  tui_unlock(t);
+  doupdate();
 }
 
 void redraw_all(tui_t *t) {
@@ -1132,11 +1154,15 @@ void push_system_line(tui_t *t, const char *fmt, ...) {
   va_start(ap, fmt);
   vsnprintf(tmp, sizeof(tmp), fmt, ap);
   va_end(ap);
+  /* Recursive mu: worker deltas and draw_* may already hold it. Unlocked
+   * push races blocks_push realloc against on_think_delta / on_tool_event. */
+  tui_lock(t);
   block_t *b = blocks_push(&t->hist);
-  if (!b)
-    return;
-  b->kind = BLK_SYSTEM;
-  block_set_body(b, tmp, strlen(tmp));
+  if (b) {
+    b->kind = BLK_SYSTEM;
+    block_set_body(b, tmp, strlen(tmp));
+  }
+  tui_unlock(t);
 }
 
 typedef struct {
@@ -1171,6 +1197,7 @@ static void remember_call_titles(const char *json, call_title_t *v, int *n) {
 }
 
 void reload_hist_from_session(tui_t *t) {
+  tui_lock(t);
   live_end_cleanup(t);
   blocks_clear(&t->hist);
   t->log_scroll = 0;
@@ -1179,8 +1206,10 @@ void reload_hist_from_session(tui_t *t) {
   t->focus_think_idx = -1;
 
   cst_session_t *s = cst_agent_session(t->agent);
-  if (!s)
+  if (!s) {
+    tui_unlock(t);
     return;
+  }
   cst_session_lock(s);
   int n = cst_session_count(s);
   int non_sys = 0;
@@ -1265,6 +1294,7 @@ void reload_hist_from_session(tui_t *t) {
     }
   }
   cst_session_unlock(s);
+  tui_unlock(t);
 }
 
 /* --- layout --------------------------------------------------------------- */
@@ -1501,9 +1531,12 @@ static void layout(tui_t *t) {
   }
   t->input = tui_newwin(t->in_h, t->in_w, t->in_y, t->in_x);
   if (HAS_COLOR()) {
-    wbkgdset(t->logw, COLOR_PAIR(CP_PANEL));
-    wbkgdset(t->status, COLOR_PAIR(CP_PANEL));
-    wbkgdset(t->input, COLOR_PAIR(CP_BOX));
+    if (t->logw)
+      wbkgdset(t->logw, COLOR_PAIR(CP_PANEL));
+    if (t->status)
+      wbkgdset(t->status, COLOR_PAIR(CP_PANEL));
+    if (t->input)
+      wbkgdset(t->input, COLOR_PAIR(CP_BOX));
     if (t->header)
       wbkgdset(t->header, COLOR_PAIR(CP_TOPBAR));
     if (t->side)
@@ -2574,7 +2607,10 @@ static void tui_side_ask_close(tui_t *t, const char *reason) {
   (void)reason;
   if (!t->side_ask && !t->show_side_ask)
     return;
+  /* discard waits for live==0; the side-turn thread clears live via a
+   * private pointer so a NULL t->side_ask mid-race cannot skip set_live. */
   cst_side_ask_discard(&t->side_ask);
+  tui_lock(t);
   t->show_side_ask = 0;
   t->side_focus = 0;
   t->ask_in_len = t->ask_cur = 0;
@@ -2584,6 +2620,7 @@ static void tui_side_ask_close(tui_t *t, const char *reason) {
   memset(&t->ask_hist, 0, sizeof(t->ask_hist));
   memset(&t->ask_live, 0, sizeof(t->ask_live));
   t->need_layout = 1;
+  tui_unlock(t);
 }
 
 typedef struct {
@@ -2615,10 +2652,10 @@ static void on_tui_side_end(int rc, const char *err, void *ud) {
       cst_buf_puts(&t->ask_hist, "\n");
     cst_buf_printf(&t->ask_hist, "(旁问错误: %s)", err);
   }
-  if (t->side_ask) {
+  /* Capture only here. end_turn / clear live stay in the thread after
+   * run_turn returns so a second submit cannot overlap the same agent. */
+  if (t->side_ask)
     cst_side_ask_capture_answer(t->side_ask);
-    cst_side_ask_end_turn(t->side_ask);
-  }
   t->ask_dirty = 1;
   t->dirty = 1;
   pthread_mutex_unlock(&t->mu);
@@ -2627,22 +2664,26 @@ static void on_tui_side_end(int rc, const char *err, void *ud) {
 static void *tui_side_turn_main(void *arg) {
   tui_side_turn_t *ta = arg;
   tui_t *t = ta->t;
+  /* Keep a private handle: discard nulls t->side_ask while we still need
+   * to clear live so the waiter can finish. */
+  cst_side_ask_t *ask = t->side_ask;
   cst_agent_hooks_t hooks;
   memset(&hooks, 0, sizeof(hooks));
   hooks.on_assistant_delta = on_tui_side_delta;
   hooks.on_turn_end = on_tui_side_end;
   hooks.userdata = t;
   char err[512] = "";
-  cst_agent_t *child =
-      t->side_ask ? cst_side_ask_agent(t->side_ask) : NULL;
+  cst_agent_t *child = ask ? cst_side_ask_agent(ask) : NULL;
   if (child)
     (void)cst_agent_run_turn_ex(child, ta->prompt, &hooks, err, sizeof(err));
   else
     on_tui_side_end(-1, "side ask branch gone", t);
   free(ta->prompt);
   free(ta);
-  if (t->side_ask)
-    cst_side_ask_set_live(t->side_ask, 0);
+  if (ask) {
+    cst_side_ask_end_turn(ask);
+    cst_side_ask_set_live(ask, 0);
+  }
   return NULL;
 }
 
@@ -2681,17 +2722,21 @@ void tui_side_ask_inject(tui_t *t) {
     set_status(t, "主进程忙，结束后再注入");
     return;
   }
-  const char *ans = cst_side_ask_answer(t->side_ask);
+  char *ans = cst_side_ask_dup_answer(t->side_ask);
   if (!ans || !ans[0]) {
+    free(ans);
     set_status(t, "旁问尚无结论可注入");
     return;
   }
   char err[256] = "";
-  if (cst_side_ask_inject(t->agent, cst_side_ask_id(t->side_ask), ans, err,
-                          sizeof(err)) != 0) {
+  char sid[64];
+  snprintf(sid, sizeof(sid), "%s", cst_side_ask_id(t->side_ask));
+  if (cst_side_ask_inject(t->agent, sid, ans, err, sizeof(err)) != 0) {
+    free(ans);
     set_status(t, err[0] ? err : "注入失败");
     return;
   }
+  free(ans);
   set_status(t, "已注入旁问结论到主会话");
   push_system_line(t, "(旁问结论已注入主链)");
 }
@@ -2766,6 +2811,7 @@ static int begin_turn(tui_t *t, char *prompt) {
     free(prompt);
     return -1;
   }
+  tui_lock(t);
   block_t *ub = blocks_push(&t->hist);
   if (ub) {
     ub->kind = BLK_USER;
@@ -2783,6 +2829,7 @@ static int begin_turn(tui_t *t, char *prompt) {
   }
   t->think_idx = -1;
   t->log_scroll = 0;
+  tui_unlock(t);
   set_status(t, "streaming…");
 
   turn_arg_t *ta = calloc(1, sizeof(*ta));
@@ -2978,9 +3025,12 @@ static int handle_click(tui_t *t, int y, int x, int busy) {
     int ry = y - t->log_y, rx = x - t->log_x;
     if (ry < 0 || ry >= lh || rx < 0 || rx >= lw || ry >= t->row_blk_cap)
       return 0;
+    tui_lock(t);
     int bi = t->row_blk[ry];
-    if (bi < 0 || bi >= t->hist.n)
+    if (bi < 0 || bi >= t->hist.n) {
+      tui_unlock(t);
       return 0;
+    }
     block_t *b = &t->hist.items[bi];
     if (b->kind == BLK_THINK) {
       t->focus_think_idx = bi;
@@ -2989,8 +3039,10 @@ static int handle_click(tui_t *t, int y, int x, int busy) {
       t->last_tool_idx = bi;
       b->expanded = !b->expanded;
     } else {
+      tui_unlock(t);
       return 0;
     }
+    tui_unlock(t);
     draw_log_f(t);
   }
   return 0;
@@ -3024,6 +3076,9 @@ static void sel_copy(tui_t *t) {
   getmaxyx(t->logw, h, w);
   (void)h;
   dlines_t dl = {0};
+  /* build_display frees/rebuilds block caches while the turn worker may
+   * append bodies — must hold the same lock as draw_log_f. */
+  tui_lock(t);
   build_display(t, &dl, w);
   int y1, x1, y2, x2;
   sel_range(t, &dl, &y1, &x1, &y2, &x2);
@@ -3041,6 +3096,7 @@ static void sel_copy(tui_t *t) {
     cst_textsel_append(&b, L->text, L->indent, c1, c2, !joined);
   }
   dlines_free(&dl);
+  tui_unlock(t);
   if (b.n && osc52_copy(b.s, b.n)) {
     size_t chars = 0;
     for (size_t i = 0; i < b.n; i++)
@@ -3631,6 +3687,8 @@ static void run_perm_modal(tui_t *t) {
   }
   curs_set(1);
   wtimeout(t->input, 80);
+  /* Modal werase'd logw; fingerprints would skip repaint of dirty lastchar. */
+  t->paint_force = 1;
   redraw_all(t);
 }
 
@@ -3702,6 +3760,8 @@ static void run_ask_modal(tui_t *t) {
   }
   curs_set(1);
   wtimeout(t->input, 80);
+  /* Modal werase'd logw; fingerprints would skip repaint of dirty lastchar. */
+  t->paint_force = 1;
   redraw_all(t);
 }
 
@@ -3922,7 +3982,10 @@ int cst_tui_run(cst_agent_t *agent) {
       dirty = 1;
 
     if (relayout) {
+      /* layout reads t->todo / recreates windows — same lock as on_todo. */
+      tui_lock(&t);
       layout(&t);
+      tui_unlock(&t);
       wtimeout(t.input, 80);
       if (t.ask_input)
         wtimeout(t.ask_input, 80);
@@ -3967,7 +4030,7 @@ int cst_tui_run(cst_agent_t *agent) {
     }
     if (t.show_side_ask && t.ask_dirty == 0 &&
         (cst_side_ask_busy(t.side_ask) || t.side_focus))
-      draw_ask_pane(&t);
+      draw_ask_pane_f(&t);
 
     if (turn_done) {
       if (turn_rc != 0) {

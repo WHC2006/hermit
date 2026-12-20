@@ -1063,6 +1063,10 @@ static wchar_t ascii_glyph(wchar_t wc) {
 }
 
 int put_wc(WINDOW *win, int y, int col, wchar_t wc, int attrs) {
+  /* Negative columns make ncurses store a bad lastchar; next wnoutrefresh
+   * then indexes the cchar_t row with that value and SIGSEGVs. */
+  if (!win || col < 0 || y < 0)
+    return 0;
   wc = ascii_glyph(wc);
   cchar_t cc;
   wchar_t wstr[2] = {wc, 0};
@@ -1799,6 +1803,15 @@ int draw_ansi_at(WINDOW *win, int y, int x0, int maxw, const char *s,
     sty.attrs |= A_BOLD;
   if (base_dim)
     sty.attrs |= A_DIM;
+  if (maxw < 0)
+    maxw = 0;
+  if (x0 < 0) {
+    /* Shift the clip window right so screen columns stay non-negative. */
+    maxw += x0;
+    if (maxw < 0)
+      maxw = 0;
+    x0 = 0;
+  }
   int col = 0;
   size_t n = s ? strlen(s) : 0;
   size_t i = 0;
@@ -1820,6 +1833,14 @@ int draw_ansi_at(WINDOW *win, int y, int x0, int maxw, const char *s,
     /* A tab is one column to wcwidth() but advances to the next tab stop in
      * the terminal, so draw the spaces ourselves. */
     int cw = wc == L'\t' ? 8 - (col % 8) : utf8_width(wc);
+    if (cw < 0)
+      cw = 1;
+    /* Zero-width (ZWJ / variation selectors): never put_wc at screen col 0 —
+     * ncurses merges into the previous cell and can drive lastchar negative. */
+    if (cw == 0) {
+      i += eaten;
+      continue;
+    }
     if (col + cw > maxw)
       break;
     int attrs = sty.attrs;

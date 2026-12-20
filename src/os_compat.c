@@ -558,12 +558,29 @@ int os_resolve_shell(char *out, size_t out_sz) {
     snprintf(out, out_sz, "%s", env);
     return 0;
   }
+#ifdef CST_HAS_LAZYBOX
+  /* Single-file embed: prefer this binary as the shell host
+   * (`hermit --lazybox-sh`). Sidecar lazybox.exe is optional fallback.
+   * Only when the image basename is hermit/cst-agent (not unit-test exes). */
+  if (os_exe_path(out, out_sz) == 0) {
+    const char *base = out;
+    const char *s = strrchr(out, '/');
+#ifdef _WIN32
+    const char *s2 = strrchr(out, '\\');
+    if (s2 && (!s || s2 > s))
+      s = s2;
+#endif
+    if (s)
+      base = s + 1;
+    if (strncmp(base, "hermit", 6) == 0 || strncmp(base, "cst-agent", 9) == 0)
+      return 0;
+  }
+#endif
   char dir[OS_PATH_MAX];
   if (os_exe_dir(dir, sizeof(dir)) == 0) {
 #ifdef _WIN32
     char cand[OS_PATH_MAX];
-    /* lazybox.exe ships with the release; busybox.exe is still accepted so an
-     * existing install keeps working after an in-place upgrade. */
+    /* Sidecar still accepted for older installs / builds without embed. */
     static const char *const bundled[] = {"lazybox.exe", "busybox.exe"};
     for (int i = 0; i < (int)(sizeof(bundled) / sizeof(bundled[0])); i++) {
       if (os_path_join(cand, sizeof(cand), dir, bundled[i]) == 0 &&
@@ -574,6 +591,11 @@ int os_resolve_shell(char *out, size_t out_sz) {
     }
 #else
     char cand[OS_PATH_MAX];
+    if (os_path_join(cand, sizeof(cand), dir, "lazybox") == 0 &&
+        file_exists(cand)) {
+      snprintf(out, out_sz, "%s", cand);
+      return 0;
+    }
     if (os_path_join(cand, sizeof(cand), dir, "busybox") == 0 &&
         file_exists(cand)) {
       snprintf(out, out_sz, "%s", cand);
@@ -582,6 +604,7 @@ int os_resolve_shell(char *out, size_t out_sz) {
 #endif
   }
 #ifdef _WIN32
+  /* Last resort when embed/self path failed and no sidecar was found. */
   snprintf(out, out_sz, "%s", "lazybox.exe");
   return 0;
 #else
@@ -908,11 +931,10 @@ int os_run_shell_c(const char *cwd, const char *cmd, size_t max_out,
   return os_run_shell_ex(cwd, cmd, max_out, r, NULL, NULL);
 }
 
-/* busybox/lazybox: <shell> sh -c cmd ; /bin/sh: sh -c cmd. argv needs 5 slots
- * and points into shell. Both bundled shells are multi-call binaries that
- * dispatch on their first argument. */
+/* busybox/lazybox: <shell> sh -c cmd ; hermit embed: --lazybox-sh -c;
+ * /bin/sh: sh -c cmd. argv needs 6 slots. */
 static int shell_argv(char *shell, size_t shell_sz, const char *cmd,
-                      const char *argv[5]) {
+                      const char *argv[6]) {
   if (!cmd || os_resolve_shell(shell, shell_sz) != 0)
     return -1;
   const char *base = shell;
@@ -926,6 +948,16 @@ static int shell_argv(char *shell, size_t shell_sz, const char *cmd,
     base = s + 1;
   int i = 0;
   argv[i++] = shell;
+#ifdef CST_HAS_LAZYBOX
+  /* Self path: hermit --lazybox-sh -c cmd */
+  if (strncmp(base, "hermit", 6) == 0 || strncmp(base, "cst-agent", 9) == 0) {
+    argv[i++] = "--lazybox-sh";
+    argv[i++] = "-c";
+    argv[i++] = cmd;
+    argv[i] = NULL;
+    return 0;
+  }
+#endif
   if (strncmp(base, "busybox", 7) == 0 || strncmp(base, "lazybox", 7) == 0)
     argv[i++] = "sh";
   argv[i++] = "-c";
@@ -937,8 +969,18 @@ static int shell_argv(char *shell, size_t shell_sz, const char *cmd,
 int os_run_shell_ex(const char *cwd, const char *cmd, size_t max_out,
                     os_run_result_t *r, os_child_hook_fn child_hook,
                     void *ud) {
+#ifdef CST_HAS_LAZYBOX
+  /* Prefer in-process library capture when no child_hook (sandbox hook still
+   * needs a real child — fall through to self-exec). */
+  if (!child_hook) {
+    extern int hermit_lazybox_run_c(const char *, const char *, size_t,
+                                    os_run_result_t *);
+    if (hermit_lazybox_run_c(cwd, cmd, max_out, r) == 0)
+      return 0;
+  }
+#endif
   char shell[OS_PATH_MAX];
-  const char *argv[5];
+  const char *argv[6];
   if (!r || shell_argv(shell, sizeof(shell), cmd, argv) != 0)
     return -1;
   return os_run_capture_ex(cwd, argv, max_out, r, child_hook, ud);
@@ -949,7 +991,7 @@ int os_run_shell_token(const char *cwd, const char *cmd, size_t max_out,
                        os_run_result_t *r, void *token,
                        const char *const env_add[]) {
   char shell[OS_PATH_MAX];
-  const char *argv[5];
+  const char *argv[6];
   if (!r || shell_argv(shell, sizeof(shell), cmd, argv) != 0)
     return -1;
   return os_run_capture_token(cwd, argv, max_out, r, token, env_add);

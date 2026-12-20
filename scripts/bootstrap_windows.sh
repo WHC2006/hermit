@@ -38,6 +38,7 @@ fi
 
 [[ -f third_party/prefix-mingw/lib/libcurl.a ]] || scripts/build_third_party_mingw.sh curl
 [[ -f third_party/prefix-mingw/lib/libncursesw.a ]] || scripts/build_third_party_mingw.sh ncurses
+scripts/build_lazybox_embed.sh mingw
 [[ -f third_party/lazybox/lazybox.exe ]] || scripts/build_third_party_mingw.sh lazybox
 # WebView2 SDK for `hermit --app` (the window). Only the header and the static
 # loader are needed: the runtime is Edge, which Windows already has.
@@ -47,6 +48,7 @@ echo "==> cmake (Windows, TUI)"
 cmake -S . -B build-win-tui -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
   -DCMAKE_BUILD_TYPE=Release -DCST_BUILD_TUI=ON \
+  -DCST_LAZYBOX_LIB="$PWD/third_party/lazybox-lib/mingw/liblazybox-win.a" \
   -DCMAKE_C_FLAGS="${CST_WIN_CFLAGS:-}"
 # Package only needs the agent binary; skip host-unrunnable Win32 tests.
 cmake --build build-win-tui --target cst-agent

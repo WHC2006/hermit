@@ -85,8 +85,8 @@ curl -fsS --max-time 5 "$BASE/" | grep -q "ui-next.js" ||
   fail "GET / is not the Hermit UI Next shell"
 curl -fsS --max-time 5 "$BASE/ui-next" | grep -q "ui-next.js" ||
   fail "GET /ui-next is not the Hermit UI Next shell"
-curl -fsS --max-time 5 "$BASE/classic" | grep -q 'src="app.js"' ||
-  fail "GET /classic is not the classic shell"
+code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE/classic")"
+[ "$code" = "404" ] || fail "GET /classic should be retired (got $code)"
 # JS/CSS are on-disk (not embedded); with --web from the build tree they resolve.
 curl -fsS --max-time 5 -o /dev/null -w "%{http_code}" "$BASE/ui-next.js" | grep -q 200 ||
   fail "GET /ui-next.js (disk bundle) failed"
@@ -300,15 +300,14 @@ code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
         -H 'Authorization: Bearer tok-e2' "$T_BASE/api/state")"
 [ "$code" = "401" ] || fail "a wrong token was accepted ($code)"
 
-# --web-dev: / is UI Next; /classic is the legacy shell from disk
+# --web-dev: / is UI Next from disk
 curl -fsS --max-time 5 -H 'Authorization: Bearer tok-e2e' "$T_BASE/" \
   > "$WORK/root.html" || fail "GET / from --web-dev"
 cmp -s "$WORK/root.html" "$ROOT/web/ui-next.html" ||
   fail "--web-dev did not serve web/ui-next.html as /"
-curl -fsS --max-time 5 -H 'Authorization: Bearer tok-e2e' "$T_BASE/classic" \
-  > "$WORK/classic.html" || fail "GET /classic from --web-dev"
-cmp -s "$WORK/classic.html" "$ROOT/web/index.html" ||
-  fail "--web-dev did not serve web/index.html as /classic"
+code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+        -H 'Authorization: Bearer tok-e2e' "$T_BASE/classic")"
+[ "$code" = "404" ] || fail "--web-dev /classic should be 404 (got $code)"
 curl -fsS --max-time 5 -H 'Authorization: Bearer tok-e2e' "$T_BASE/api/state" \
   > "$WORK/state.json" || fail "GET /api/state with token"
 grep -q '"capabilities"' "$WORK/state.json" ||

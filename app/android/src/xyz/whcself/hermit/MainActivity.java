@@ -348,20 +348,14 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Match desktop webui routing: default {@code /} is UI Next when the
-     * bundle is in the APK; classic Chinese shell lives at {@code /classic}.
+     * Match desktop webui routing: default {@code /} is UI Next.
      * 1.4.6 APKs already shipped {@code ui-next.*} under assets/web but still
      * mapped {@code /} → {@code index.html}, so the WebView looked "old".
      */
     private String mapShellPath(String path) {
-        if (path == null || path.isEmpty() || path.equals("/")) {
-            return assets.containsKey("ui-next.html") ? "/ui-next.html" : "/index.html";
-        }
-        if (path.equals("/ui-next") || path.equals("/ui-next/")) {
-            return assets.containsKey("ui-next.html") ? "/ui-next.html" : "/index.html";
-        }
-        if (path.equals("/classic") || path.equals("/classic/")) {
-            return "/index.html";
+        if (path == null || path.isEmpty() || path.equals("/")
+                || path.equals("/ui-next") || path.equals("/ui-next/")) {
+            return "/ui-next.html";
         }
         return path;
     }

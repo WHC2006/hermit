@@ -125,13 +125,9 @@ int main(void) {
          "/ui-next still serves UI Next");
   cst_webui_response_free(&r);
 
-  /* Classic shell kept at /classic */
+  /* Classic shell removed: /classic is gone. */
   EXPECT(call(w, "GET", "/classic", NULL, &r) == 0, "GET /classic");
-  EXPECT(r.status == 200 && r.body && strstr(r.body, "<title>Hermit") != NULL,
-         "the classic shell is embedded");
-  cst_webui_response_free(&r);
-  EXPECT(call(w, "GET", "/app.js", NULL, &r) == 0, "GET /app.js");
-  EXPECT(r.status == 200 && r.body_len > 1000, "the classic app module is embedded");
+  EXPECT(r.status == 404, "/classic is retired");
   cst_webui_response_free(&r);
 
   /* an unknown route is the fallback asset -> 404-free but empty, and a
