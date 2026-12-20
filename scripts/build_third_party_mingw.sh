@@ -30,10 +30,10 @@ github_mirrors() { # https://github.com/org/repo[.git] -> print candidate clone 
   path="${url#https://github.com/}"
   path="${path%.git}"
   printf '%s\n' \
+    "https://github.com/${path}.git" \
     "https://ghfast.top/https://github.com/${path}.git" \
     "https://ghproxy.net/https://github.com/${path}.git" \
-    "https://gitclone.com/github.com/${path}.git" \
-    "https://github.com/${path}.git"
+    "https://gitclone.com/github.com/${path}.git"
 }
 
 checkout() { # url dir rev

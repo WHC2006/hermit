@@ -28,15 +28,17 @@ need git
 need make
 need patch
 
-github_mirrors() {
+github_clone_urls() {
   local url="$1" path
   path="${url#https://github.com/}"
   path="${path%.git}"
+  # GitHub first: this repo and CI both live there. Mirrors are only a
+  # fallback for local networks that cannot reach github.com.
   printf '%s\n' \
+    "https://github.com/${path}.git" \
     "https://ghfast.top/https://github.com/${path}.git" \
     "https://ghproxy.net/https://github.com/${path}.git" \
-    "https://gitclone.com/github.com/${path}.git" \
-    "https://github.com/${path}.git"
+    "https://gitclone.com/github.com/${path}.git"
 }
 
 checkout_lazybox() {
@@ -49,7 +51,7 @@ checkout_lazybox() {
         ok=1
         break
       fi
-    done < <(github_mirrors "$url")
+    done < <(github_clone_urls "$url")
     [[ $ok -eq 1 ]] || { echo "clone failed: $url" >&2; exit 1; }
   fi
   if ! git -C "$SRC" rev-parse -q --verify "$LAZYBOX_REV^{commit}" >/dev/null; then
@@ -141,16 +143,16 @@ android-arm64-v8a | android-x86_64)
     exit 1
   }
   prebuilt="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
-  [[ -d "$prebuilt" ]] || prebuilt="$(echo "$NDK"/toolchains/llvm/prebuilt/* | awk '{print $1}')"
+  [[ -d "$prebuilt/bin" ]] || prebuilt="$(echo "$NDK"/toolchains/llvm/prebuilt/* | awk '{print $1}')"
   case "$abi" in
   arm64-v8a) triple=aarch64-linux-android24 ;;
   x86_64) triple=x86_64-linux-android24 ;;
   esac
-  need "$prebuilt/${triple}-clang"
-  need "$prebuilt/llvm-ar"
+  need "$prebuilt/bin/${triple}-clang"
+  need "$prebuilt/bin/llvm-ar"
   make -C "$SRC" clean >/dev/null 2>&1 || true
   make -C "$SRC" -j"$JOBS" PROFILE=full liblazybox-android.a \
-    ANDROID_CC="$prebuilt/${triple}-clang" ANDROID_AR="$prebuilt/llvm-ar"
+    ANDROID_CC="$prebuilt/bin/${triple}-clang" ANDROID_AR="$prebuilt/bin/llvm-ar"
   out="$TP/lazybox-lib/$TARGET"
   mkdir -p "$out"
   cp -f "$SRC/liblazybox-android.a" "$out/liblazybox-android.a"

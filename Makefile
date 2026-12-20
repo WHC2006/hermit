@@ -301,11 +301,12 @@ TESTS += tests/test_webui
 TESTS += tests/test_webui_embed
 endif
 
-TEST_SYS_LIBS = -lm $(PTHREAD_LIBS) $(LINK_STATIC)
-TEST_LIBS = -L$(SD_DIR) -lsashidown $(CURL_LIBS) $(RPATH_LIBS) $(TEST_SYS_LIBS) $(TEST_LAZYBOX_LIBS)
+TEST_SYS_LIBS = -lm $(PTHREAD_LIBS) $(LINK_STATIC) $(TEST_LAZYBOX_LIBS)
+TEST_LIBS = -L$(SD_DIR) -lsashidown $(CURL_LIBS) $(RPATH_LIBS) $(TEST_SYS_LIBS)
 # cst_test_util.h has static os_* helpers; gcc drops them when unused, tcc
 # keeps them, so the small tests link the OS layer too.
-TEST_OS_SRC = src/os_compat.c src/os_win.c src/util.c
+# os_compat.c calls hermit_lazybox_run_c when CST_HAS_LAZYBOX is set.
+TEST_OS_SRC = src/os_compat.c src/os_win.c src/util.c src/lazybox_embed.c
 # hermit_getenv is in os_compat.c (HERMIT_/CST_ dual env).
 
 .PHONY: all clean check demo test-math-eval sashidown-lib cmake-gcc cmake-clang asan install \

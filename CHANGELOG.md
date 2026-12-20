@@ -24,6 +24,9 @@ link lazybox (`hermit --lazybox-sh`); classic `/classic` assets are gone.
   and the PTY slave is this binary (`hermit --lazybox-sh`). Release
   packaging builds the archive for musl, MinGW and Android.
 - Windows still ships `lazybox.exe` as an NSIS sidecar fallback.
+- `scripts/build_lazybox_embed.sh` clones lazybox from GitHub first.
+  Android embed uses the NDK `prebuilt/*/bin` clang wrappers. Release
+  `make check` links `lazybox_embed.c` into the small OS tests.
 
 ## 1.4.7 — 2026-12-15
 

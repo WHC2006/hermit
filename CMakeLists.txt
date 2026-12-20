@@ -557,13 +557,13 @@ set(_CST_SMALL_TESTS test_ctl_frontier test_ctl_heredoc test_json_baseline
 foreach(t ${_CST_SMALL_TESTS})
   if(t STREQUAL test_textsel)
     add_executable(${t} tests/${t}.c src/textsel.c src/os_compat.c src/os_win.c
-      src/util.c)
+      src/util.c src/lazybox_embed.c)
     if(WIN32)
       target_link_libraries(${t} PRIVATE advapi32 user32)
     endif()
   elseif(t STREQUAL test_pdf_text)
     add_executable(${t} tests/${t}.c src/pdf_text.c src/os_compat.c src/os_win.c
-      src/util.c)
+      src/util.c src/lazybox_embed.c)
     if(WIN32)
       target_link_libraries(${t} PRIVATE advapi32 user32)
     endif()
@@ -580,7 +580,8 @@ foreach(t ${_CST_SMALL_TESTS})
     # cst_test_util.h static helpers reference os_*; gcc -O0 keeps unused ones.
     # On Windows os_win.c also needs util.c (cst_buf_*, cst_utf8_valid).
     add_executable(${t} tests/${t}.c src/ctl_parse.c src/json_baseline.c
-      vendor/cjson/cJSON.c src/os_compat.c src/os_win.c src/util.c)
+      vendor/cjson/cJSON.c src/os_compat.c src/os_win.c src/util.c
+      src/lazybox_embed.c)
     if(WIN32)
       target_link_libraries(${t} PRIVATE advapi32 user32)
     endif()
