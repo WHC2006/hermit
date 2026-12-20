@@ -1232,8 +1232,8 @@ static int h_ui_next(cst_http_conn_t *c, void *ud) {
         "<code>$(dirname $(command -v hermit))/web/</code></li>"
         "<li>确认安装来自当前发版（含 UI Next 磁盘资源）</li></ol>"
         "<p>Release：<a "
-        "href=\"https://github.com/WHC2006/hermit/releases/tag/v1.4.10\">"
-        "v1.4.9</a></p></body>";
+        "href=\"https://github.com/WHC2006/hermit/releases/latest\">"
+        "最新版本</a></p></body>";
     return cst_http_send(c, 503, "text/html; charset=utf-8", help,
                          sizeof(help) - 1);
   }

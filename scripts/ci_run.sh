@@ -16,12 +16,14 @@ trap 'rm -f "$log"' EXIT
 "$@" 2>&1 | tee "$log"
 rc=$?
 if [[ "$rc" -ne 0 ]]; then
-  echo "--- $* failed with $rc; first errors:"
-  grep -h -m8 -E "error:|Error [0-9]|CMake Error|FAILED|undefined reference|No such file|cannot find|not found" "$log" |
-    sed 's/^/::error::/' || true
-  # Scripts that fail without an "error:" line (cmake, configure) still need
-  # something readable: annotate the tail as well.
+  # The tail goes first: GitHub keeps a limited number of annotations per
+  # step, and the actual failing test/command is at the end. Configure probes
+  # ("-- Looking for ... not found") are noise, not the error.
   tail -8 "$log" | cut -c1-300 | sed 's/^/::error::tail: /' || true
+  echo "--- $* failed with $rc; errors:"
+  grep -h -E "error:|Error [0-9]|CMake Error|FAILED|undefined reference|No such file|cannot find" "$log" |
+    grep -v -E '^-- (Looking for|Performing Test|Check for)' | head -8 |
+    sed 's/^/::error::/' || true
   echo "--- last 40 lines"
   tail -40 "$log"
   exit "$rc"

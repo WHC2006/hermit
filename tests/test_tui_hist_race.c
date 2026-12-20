@@ -78,6 +78,9 @@ static void *worker(void *arg) {
     if (think_idx >= 0 && think_idx < hist.n)
       block_append(&hist.items[think_idx], chunk, sizeof(chunk) - 1);
     pthread_mutex_unlock(&mu);
+    /* A tight re-lock loop starves the UI thread on musl/futex; a short
+     * sleep lets the 20k pushes finish so the test exercises the race. */
+    usleep(50);
   }
   return NULL;
 }

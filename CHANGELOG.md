@@ -3,6 +3,23 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.11 — 2026-12-21
+
+Release unblock for the static Linux CI checks.
+
+- `cst_agent_create` and `cst_parliament_is_active` no longer keep the large
+  settings table on their stack frames; a subagent worker on musl's 128 KiB
+  default thread stack overflowed there and `test_subagent` died with
+  SIGSEGV on the x86 build. The settings struct is heap-allocated on those two
+  paths.
+- `tests/test_tui_hist_race` sleeps briefly between worker appends, so musl's
+  futex spin/re-lock loop cannot starve the UI thread and stall `make check`.
+- `scripts/ci_run.sh` publishes the last log lines before the grep matches and
+  ignores configure probe "not found" noise, so GitHub's 10-annotation limit
+  no longer hides the actual failing test.
+- The missing-assets help page in `webui.c` links to the latest release rather
+  than a hardcoded version.
+
 ## 1.4.10 — 2026-12-21
 
 ### Provider / API setup

@@ -2339,9 +2339,11 @@ cst_agent_t *cst_agent_create(const cst_agent_config_t *cfg) {
    * that the CLI and the TUI send what the GUI was set to; a caller that
    * named one explicitly wins. */
   {
-    cst_settings_t st;
-    if (cst_settings_load(&st) == 0) {
-      const cst_gen_params_t *g = cst_settings_params(&st, a->cfg.provider);
+    /* Heap, not stack: cst_settings_t carries the trusted/base tables and a
+     * 128 KiB musl worker stack is too tight for it in cst_agent_create. */
+    cst_settings_t *st = malloc(sizeof(*st));
+    if (st && cst_settings_load(st) == 0) {
+      const cst_gen_params_t *g = cst_settings_params(st, a->cfg.provider);
       if (g) {
         if (a->cfg.temperature <= 0)
           a->cfg.temperature = g->temperature;
@@ -2351,6 +2353,7 @@ cst_agent_t *cst_agent_create(const cst_agent_config_t *cfg) {
           a->cfg.max_tokens = g->max_tokens;
       }
     }
+    free(st);
   }
   a->session = cst_session_open(cfg->session_path[0] ? cfg->session_path
                                                      : "session.jsonl");

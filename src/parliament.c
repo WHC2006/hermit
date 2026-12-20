@@ -653,9 +653,15 @@ int cst_parliament_is_active(void) {
   const char *mode = hermit_getenv("COLLABORATION");
   if (mode && mode[0])
     return strcmp(mode, "parliament") == 0;
-  cst_settings_t s;
-  if (cst_settings_load(&s) == 0 && s.collaboration[0])
-    return strcmp(s.collaboration, "parliament") == 0;
+  /* Heap: this runs deep under the agent loop and the settings struct is
+   * large; a 128 KiB musl worker stack cannot hold another copy. */
+  cst_settings_t *s = malloc(sizeof(*s));
+  if (s && cst_settings_load(s) == 0 && s->collaboration[0]) {
+    int active = strcmp(s->collaboration, "parliament") == 0;
+    free(s);
+    return active;
+  }
+  free(s);
   cst_parliament_meta_t m;
   if (cst_parliament_load(&m) == 0 && m.status[0] &&
       strcmp(m.status, "idle") != 0 && strcmp(m.status, "dissolved") != 0)
