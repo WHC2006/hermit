@@ -51,8 +51,11 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 
 | API | 用途 |
 |---|---|
-| `GET /api/state` | 顶栏状态（provider/model/mode/busy/plan_mode） |
-| `POST /api/config` `{plan_mode}` | Plan / Build 切换 |
+| `GET /api/state` | 顶栏状态（provider/model/mode/busy/plan_mode/api_base/key_set/need_key） |
+| `POST /api/config` | Plan / Build、模型、审批、显示思考、API 地址 |
+| `POST /api/settings` | 工作模式（coding/general/math）等运行设置 |
+| `GET /api/providers` / `POST /api/provider` | 提供商列表、切换、API key、API 地址覆盖 |
+| `GET /api/models` | 模型列表与能力（按需 `refresh=1` 拉取） |
 | `POST /api/turn` | 发消息 |
 | `GET /api/events` | SSE → 正文走 AG-UI `TEXT_MESSAGE_*`；`think_delta` / `tool` / `tool_result` → 对话内 TurnTimeline |
 | `POST /api/cancel` | 中止（AbortSignal） |
@@ -67,6 +70,8 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 - 三栏比例 + 对话|轨迹页签；右辅栏按 `computeColumns` 同序收缩（Hermit 偏好宽度见 `layout.ts`）
 - Android APK：`/` → UI Next（与桌面一致）
 - 交互终端：顶栏 / Ctrl+`` ` `` / 右栏「新建终端」→ `/api/pty*`
+- 提供商与 API key：顶栏齿轮 / 模型 chip / 首次缺 key 自动弹出 / Ctrl+, → `SetupSheet`（提供商、API 地址、模型、key、审批、模式、Plan）
+- 快捷键：Ctrl+P 命令面板、Ctrl+K/Ctrl+B 侧栏、Ctrl+J 右栏、Shift+Tab 审批、Ctrl+` 终端、F1 / ? 命令面板、Esc 关闭命令面板/设置（终端内 Esc 发给 shell）；Android 外接键盘同样生效（WebView 持有焦点）
 - 过程链文案/收展：`已完成，用时`、分析/命令步骤默认收起可点开
 - 文件编辑条、开始工具卡、底栏遥测
 - Composer 居中浮卡 + 侧向 clearance
@@ -86,7 +91,7 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 - `assistant_html` 富文本（现用 Markdown 渲染 delta 文本）
 - 历史重建含 think/tool 结构（今会话快照仍偏扁平）
 - OpenUI Lang / GenUI 组件库（Hermit 编码回复不是 OpenUI Lang）
-- 提供商切换面板（缺 key 时可在页内粘贴 API key）
+- 运行设置 / 权限 / 扩展 / 工作区 / 任务面板（目前以 SetupSheet 的模型服务与运行选项为主）
 
 ## 源码与产物
 

@@ -22,6 +22,8 @@ import { createHermitStorage } from "./hermit/storage";
 import { hermitApi, type HermitState } from "./hermit/api";
 import { hermitEvents } from "./hermit/events";
 import { TermPanel } from "./hermit/TermPanel";
+import { SetupSheet } from "./hermit/SetupSheet";
+import { Palette, type PaletteAction } from "./hermit/Palette";
 import {
   SIDEBAR_DEFAULT,
   SIDEBAR_DRAWER_BREAKPOINT,
@@ -62,7 +64,6 @@ const startCards: StartCard[] = [
     id: "files",
     title: "工作区文件",
     desc: "浏览当前会话工作区里的文件与改动",
-    shortcut: "Ctrl P",
     tone: "folder",
     prompt: "列出工作区里的主要文件，并说明最近可能相关的改动",
   },
@@ -78,7 +79,6 @@ const startCards: StartCard[] = [
     id: "browse",
     title: "浏览器",
     desc: "打开网页或对照文档（需工具支持）",
-    shortcut: "Ctrl T",
     tone: "web",
     prompt: "如果当前任务需要查文档，说明你会怎么查",
   },
@@ -155,8 +155,17 @@ export function App() {
   const [chatEpoch, setChatEpoch] = useState(0);
   const [threadEmpty, setThreadEmpty] = useState(true);
   const [termOpen, setTermOpen] = useState(false);
-  const [keyDraft, setKeyDraft] = useState("");
-  const [keyBusy, setKeyBusy] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [setupReason, setSetupReason] = useState("");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [toast, setToast] = useState("");
+  const setupAutoRef = useRef(false);
+  const setupOpenRef = useRef(false);
+  const paletteOpenRef = useRef(false);
+  const approvalBusyRef = useRef(false);
+  const approvalRef = useRef("auto");
+  const termOpenRef = useRef(false);
+  const busyRef = useRef(false);
   const [sideOpen, setSideOpen] = useState(() => {
     if (typeof window === "undefined") return true;
     return window.innerWidth > SIDEBAR_DRAWER_BREAKPOINT;
@@ -217,7 +226,15 @@ export function App() {
       const s = await hermitApi.state();
       setState(s);
       setErr("");
-      if (s.need_key) setNeedKey(true);
+      const missingKey = s.key_set === false || s.need_key === true;
+      setNeedKey(missingKey);
+      if (missingKey && !setupAutoRef.current) {
+        setupAutoRef.current = true;
+        setSetupReason(
+          "还没有配置 API key。选好提供商，填上 API 地址、模型和 key 即可开始。",
+        );
+        setSetupOpen(true);
+      }
       if (s.session && !sessionId) setSessionId(s.session);
       const sa = s.side_ask;
       if (sa?.id) {
@@ -236,6 +253,17 @@ export function App() {
 
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
+
+  const openSetup = useCallback((reason = "") => {
+    setSetupReason(reason);
+    setSetupOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(""), 3200);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   useEffect(() => {
     void refresh();
@@ -442,7 +470,11 @@ export function App() {
   };
 
   useEffect(() => {
-    const onNeedKey = () => setNeedKey(true);
+    const onNeedKey = () => {
+      setNeedKey(true);
+      setSetupReason("需要 API key 才能发消息。填好提供商、地址和 key 后保存。");
+      setSetupOpen(true);
+    };
     const onPerm = (e: Event) => {
       const d = (e as CustomEvent<PendingPerm>).detail;
       if (d && typeof d.id === "number") setPerm(d);
@@ -451,26 +483,124 @@ export function App() {
       const d = (e as CustomEvent<string>).detail;
       if (typeof d === "string") setActivity(d);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "`") {
-        e.preventDefault();
-        setTermOpen((v) => !v);
-      }
-    };
     window.addEventListener("hermit-need-key", onNeedKey);
     window.addEventListener("hermit-permission", onPerm as EventListener);
     window.addEventListener("hermit-activity", onAct as EventListener);
-    window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("hermit-need-key", onNeedKey);
       window.removeEventListener("hermit-permission", onPerm as EventListener);
       window.removeEventListener("hermit-activity", onAct as EventListener);
-      window.removeEventListener("keydown", onKey);
     };
   }, []);
 
   const planMode = !!state?.plan_mode;
   const busy = !!(state?.status_busy || state?.busy);
+  approvalRef.current = state?.approval || "auto";
+  termOpenRef.current = termOpen;
+  busyRef.current = busy;
+  setupOpenRef.current = setupOpen;
+  paletteOpenRef.current = paletteOpen;
+
+  const cycleApproval = useCallback(async () => {
+    if (approvalBusyRef.current) return;
+    const order = ["ask", "auto", "yolo"];
+    const cur = approvalRef.current;
+    const next = order[(Math.max(0, order.indexOf(cur)) + 1) % order.length];
+    approvalBusyRef.current = true;
+    try {
+      await hermitApi.config({ approval: next });
+      setState((prev) => (prev ? { ...prev, approval: next } : prev));
+      setToast(`审批模式 → ${next}`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      approvalBusyRef.current = false;
+    }
+  }, []);
+
+  /* One global shortcut handler. Capture phase so Ctrl+P/K/B/J/` work from
+   * the composer and from any focused element; the terminal owns its own
+   * keys except Ctrl+`. Escape closes the topmost layer in order. */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName || "";
+      const editable =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        !!target?.isContentEditable;
+      const inTerm = !!target?.closest?.(".pty-host, .pty-layer");
+      const inPalette = paletteOpenRef.current;
+      const inSetup = setupOpenRef.current;
+      const mod = e.ctrlKey || e.metaKey;
+      const k = (e.key || "").toLowerCase();
+      const code = e.code || "";
+      const hit = (fn: () => void) => {
+        e.preventDefault();
+        e.stopPropagation();
+        fn();
+      };
+
+      if (inTerm) {
+        if (mod && !e.altKey && (code === "Backquote" || k === "`"))
+          hit(() => setTermOpen((v) => !v));
+        return;
+      }
+      if (inSetup) {
+        if (e.key === "Escape") hit(() => setSetupOpen(false));
+        return;
+      }
+      if (mod && !e.altKey) {
+        if (k === "p" || code === "KeyP") {
+          hit(() => setPaletteOpen((v) => !v));
+          return;
+        }
+        if (
+          k === "k" ||
+          code === "KeyK" ||
+          k === "b" ||
+          code === "KeyB"
+        ) {
+          hit(() => setSideOpen((v) => !v));
+          return;
+        }
+        if (k === "j" || code === "KeyJ") {
+          hit(() => setRightOpen((v) => !v));
+          return;
+        }
+        if (code === "Backquote" || k === "`") {
+          hit(() => setTermOpen((v) => !v));
+          return;
+        }
+        if ((k === "," || code === "Comma") && !e.shiftKey) {
+          hit(() => openSetup(""));
+          return;
+        }
+      }
+      if (e.key === "Tab" && e.shiftKey && !mod) {
+        if (!inPalette) hit(() => void cycleApproval());
+        return;
+      }
+      if ((e.key === "F1" || (e.key === "?" && !editable)) && !inPalette) {
+        hit(() => setPaletteOpen((v) => !v));
+        return;
+      }
+      if (e.key === "Escape") {
+        if (inPalette) hit(() => setPaletteOpen(false));
+        else if (termOpenRef.current) hit(() => setTermOpen(false));
+        else if (busyRef.current && !editable) {
+          hit(() => {
+            void hermitApi.cancel().catch(() => {});
+            setToast("已请求停止");
+          });
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [cycleApproval, openSetup]);
+
   const usage = state?.turn_usage ?? state?.usage;
   const ctxUsed = state?.context_tokens;
   const ctxMax = state?.model_info?.context;
@@ -516,6 +646,69 @@ export function App() {
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.focus();
   };
+
+  const paletteActions: PaletteAction[] = [
+    {
+      id: "setup",
+      label: "配置提供商与 API key",
+      hint: "API 地址 · 模型 · 密钥 · 运行选项",
+      run: () => openSetup(""),
+    },
+    {
+      id: "new",
+      label: "新建会话",
+      run: () => void newSession(),
+    },
+    {
+      id: "term",
+      label: termOpen ? "关闭终端" : "打开终端",
+      hint: "Ctrl `",
+      run: () => setTermOpen((v) => !v),
+    },
+    {
+      id: "plan",
+      label: planMode ? "切换到 Build 模式" : "切换到 Plan 模式",
+      run: () => void setPlan(!planMode),
+    },
+    {
+      id: "approval",
+      label: "循环切换审批模式",
+      hint: `当前 ${state?.approval || "auto"}（Shift+Tab）`,
+      run: () => void cycleApproval(),
+    },
+    {
+      id: "sidebar",
+      label: sideOpen ? "收起会话侧栏" : "打开会话侧栏",
+      hint: "Ctrl+B / Ctrl+K",
+      run: () => setSideOpen((v) => !v),
+    },
+    {
+      id: "right",
+      label: rightOpen ? "收起右辅栏" : "打开右辅栏",
+      hint: "Ctrl+J",
+      run: () => setRightOpen((v) => !v),
+    },
+    {
+      id: "theme",
+      label: mode === "dark" ? "切换到浅色模式" : "切换到深色模式",
+      run: toggleTheme,
+    },
+    {
+      id: "files",
+      label: "工作区文件",
+      hint: "在输入框填入提问",
+      run: () =>
+        fillComposer(
+          "列出工作区里的主要文件，并说明最近可能相关的改动",
+        ),
+    },
+    {
+      id: "browse",
+      label: "浏览器 / 查文档",
+      hint: "在输入框填入提问",
+      run: () => fillComposer("如果当前任务需要查文档，说明你会怎么查"),
+    },
+  ];
 
   /* Empty thread → centered welcome; first message restores session layout. */
   useEffect(() => {
@@ -647,9 +840,15 @@ export function App() {
             </button>
           </div>
           <span className="hermit-chip">{state?.mode || "coding"}</span>
-          <span className="hermit-chip hermit-chip--model">
-            {[state?.provider, state?.model].filter(Boolean).join(" · ") || "…"}
-          </span>
+          <button
+            type="button"
+            className="hermit-chip hermit-chip--model hermit-chip--btn"
+            title="配置提供商与 API key"
+            onClick={() => openSetup("")}
+          >
+            {[state?.provider, state?.model].filter(Boolean).join(" · ") ||
+              "配置 API"}
+          </button>
           {busy ? (
             <span className="hermit-pill hermit-pill--run">运行中</span>
           ) : null}
@@ -694,6 +893,18 @@ export function App() {
           </button>
           <button
             type="button"
+            className="theme-toggle"
+            aria-label="提供商与 API key"
+            title="提供商与 API key"
+            onClick={() => openSetup("")}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.1 2.1-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V20h-3v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1-2.1-2.1.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H4v-3h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1L7.3 6l.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.5V4h3v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1 2.1 2.1-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.5 1H20v3h-.1a1.7 1.7 0 0 0-1.5 1z" />
+            </svg>
+          </button>
+          <button
+            type="button"
             className={`theme-toggle${rightOpen ? " is-on" : ""}`}
             aria-pressed={rightOpen}
             aria-label={rightOpen ? "收起右辅栏" : "打开右辅栏"}
@@ -708,45 +919,27 @@ export function App() {
         </div>
       </header>
 
-      {(needKey || err) && (
+      {needKey ? (
         <div className="need-key" role="status">
-          {needKey ? (
-            <form
-              className="need-key__form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!keyDraft.trim() || keyBusy) return;
-                setKeyBusy(true);
-                void hermitApi
-                  .setKey(keyDraft.trim())
-                  .then(async () => {
-                    setNeedKey(false);
-                    setKeyDraft("");
-                    await refresh();
-                  })
-                  .catch((ex) =>
-                    setErr(ex instanceof Error ? ex.message : String(ex)),
-                  )
-                  .finally(() => setKeyBusy(false));
-              }}
+          <div className="need-key__row">
+            <span>还没有配置 API key。</span>
+            <button
+              type="button"
+              className="need-key__btn"
+              onClick={() =>
+                openSetup("需要 API key 才能发消息。填好后保存即可。")
+              }
             >
-              <span>需要 API key 才能发消息。</span>
-              <input
-                type="password"
-                autoComplete="off"
-                placeholder="粘贴 API key"
-                value={keyDraft}
-                onChange={(e) => setKeyDraft(e.target.value)}
-              />
-              <button type="submit" disabled={keyBusy || !keyDraft.trim()}>
-                {keyBusy ? "保存中…" : "保存"}
-              </button>
-            </form>
-          ) : (
-            err
-          )}
+              配置提供商与 API key
+            </button>
+          </div>
         </div>
-      )}
+      ) : null}
+      {err ? (
+        <div className="need-key" role="alert">
+          {err}
+        </div>
+      ) : null}
 
       {termOpen ? <TermPanel onClose={() => setTermOpen(false)} /> : null}
 
@@ -1032,10 +1225,38 @@ export function App() {
           </span>
         ) : null}
         <span className="hermit-telemetry__grow" />
-        <span>{state?.approval || "auto"}</span>
+        <button
+          type="button"
+          className="hermit-telemetry__btn"
+          title="点击循环切换审批模式（Shift+Tab）"
+          onClick={() => void cycleApproval()}
+        >
+          {state?.approval || "auto"}
+        </button>
         <span>{state?.mode || "coding"}</span>
         {state?.version ? <span>v{state.version}</span> : null}
       </footer>
+
+      <SetupSheet
+        open={setupOpen}
+        reason={setupReason}
+        state={state}
+        onClose={() => setSetupOpen(false)}
+        onSaved={async () => {
+          await refresh();
+          setToast("设置已保存");
+        }}
+      />
+      <Palette
+        open={paletteOpen}
+        actions={paletteActions}
+        onClose={() => setPaletteOpen(false)}
+      />
+      {toast ? (
+        <div className="hermit-toast" role="status">
+          {toast}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -79,8 +79,14 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         web.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Hardware keyboards only deliver key events (Ctrl+P, Ctrl+`, Shift+Tab…)
+        // to the WebView when it can take focus. Without this the page works by
+        // touch but ignores a Bluetooth / dock keyboard until an input is tapped.
+        web.setFocusable(true);
+        web.setFocusableInTouchMode(true);
         setContentView(web);
         absorbImeInsets(web);
+        web.requestFocus();
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);

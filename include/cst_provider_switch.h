@@ -39,6 +39,10 @@ int cst_ps_cached(const char *provider, char ids[][128], int max, int *fresh);
 /* Base URL for provider: cfg's own when it is the current provider (it may
  * be overridden), else the preset's; "" when unknown. */
 const char *cst_ps_base(const cst_agent_config_t *cfg, const char *provider);
+/* The URL switches and key checks should use: the saved per-provider
+ * override from settings.json when present, else the preset's base. Returns
+ * 1 for a saved override, 0 for the preset / unknown provider. */
+int cst_ps_effective_base(const char *provider, char *out, size_t out_sz);
 
 /* The model picker list for cfg's provider: the API's ids (the cache while
  * it is fresh, else a fetch; refresh always fetches) followed by the

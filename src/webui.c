@@ -393,8 +393,9 @@ static cJSON *wui_state_new(wui_t *w) {
     usage_json(u, &turn);
   cJSON_AddStringToObject(o, "api_base", cfg->api_base);
   char from[64];
-  cJSON_AddBoolToObject(o, "key_set",
-                        key_source(cfg, cfg->provider, from, sizeof(from)));
+  const int key_set = key_source(cfg, cfg->provider, from, sizeof(from));
+  cJSON_AddBoolToObject(o, "key_set", key_set);
+  cJSON_AddBoolToObject(o, "need_key", !key_set);
   cJSON_AddStringToObject(o, "key_from", from);
   cJSON *mi = cJSON_AddObjectToObject(o, "model_info");
   if (mi)
@@ -1231,7 +1232,7 @@ static int h_ui_next(cst_http_conn_t *c, void *ud) {
         "<code>$(dirname $(command -v hermit))/web/</code></li>"
         "<li>确认安装来自当前发版（含 UI Next 磁盘资源）</li></ol>"
         "<p>Release：<a "
-        "href=\"https://github.com/WHC2006/hermit/releases/tag/v1.4.9\">"
+        "href=\"https://github.com/WHC2006/hermit/releases/tag/v1.4.10\">"
         "v1.4.9</a></p></body>";
     return cst_http_send(c, 503, "text/html; charset=utf-8", help,
                          sizeof(help) - 1);
@@ -1938,6 +1939,43 @@ static int wui_model_ok(const cJSON *m) {
   return 1;
 }
 
+/* Normalize an API base URL from a request. An empty (or blank) value means
+ * "clear the saved override and use the provider preset" and yields "". A
+ * usable URL starts with http:// or https://, has a host, no whitespace or
+ * query/fragment, and loses its trailing slashes. 0 ok, -1 invalid. */
+static int wui_base_clean(const char *s, char *out, size_t out_sz) {
+  if (!s || !out || !out_sz)
+    return -1;
+  while (*s == ' ' || *s == '\t')
+    s++;
+  size_t n = strlen(s);
+  while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t'))
+    n--;
+  if (n == 0) {
+    out[0] = 0;
+    return 0;
+  }
+  size_t min = 0;
+  if (n > 7 && strncmp(s, "http://", 7) == 0)
+    min = 7;
+  else if (n > 8 && strncmp(s, "https://", 8) == 0)
+    min = 8;
+  else
+    return -1;
+  while (n > min && s[n - 1] == '/')
+    n--;
+  if (n <= min || n >= out_sz || s[min] == '/')
+    return -1;
+  for (size_t i = 0; i < n; i++) {
+    unsigned char ch = (unsigned char)s[i];
+    if (ch <= 0x20 || ch == 0x7f || ch == '?' || ch == '#')
+      return -1;
+  }
+  memcpy(out, s, n);
+  out[n] = 0;
+  return 0;
+}
+
 #define WUI_EXCLUSIVE(name)                                                    \
   static int name(cst_http_conn_t *c, void *ud) {                              \
     wui_t *w = ud;                                                             \
@@ -2289,7 +2327,9 @@ static int h_config(cst_http_conn_t *c, void *ud) {
   const cJSON *approval = cJSON_GetObjectItem(j, "approval");
   const cJSON *plan = cJSON_GetObjectItem(j, "plan_mode");
   const cJSON *think = cJSON_GetObjectItem(j, "show_thinking");
+  const cJSON *base = cJSON_GetObjectItem(j, "api_base");
   const char *bad = NULL;
+  char base_clean[512] = "";
   if (cJSON_GetObjectItem(j, "provider"))
     bad = "切换提供商请用 POST /api/provider";
   else if (model && !wui_model_ok(model))
@@ -2297,6 +2337,10 @@ static int h_config(cst_http_conn_t *c, void *ud) {
   else if (effort && (!cJSON_IsString(effort) ||
                       !cst_effort_valid(effort->valuestring)))
     bad = "推理强度只能是 none / low / medium / high / xhigh / max";
+  else if (base && (!cJSON_IsString(base) ||
+                    wui_base_clean(base->valuestring, base_clean,
+                                   sizeof(base_clean)) != 0))
+    bad = "API 地址必须是 http(s):// 开头的完整 URL";
   int a = 0;
   if (!bad && approval && (!cJSON_IsString(approval) ||
                            cst_approval_parse(approval->valuestring, &a) != 0))
@@ -2309,17 +2353,36 @@ static int h_config(cst_http_conn_t *c, void *ud) {
     cJSON_Delete(j);
     return cst_http_send_err(c, 400, bad);
   }
+  /* The resolved base to apply (empty request value = provider preset). */
+  char base_want[512] = "";
+  int base_set = base != NULL, base_changed = 0;
+  if (base_set) {
+    if (base_clean[0])
+      snprintf(base_want, sizeof(base_want), "%s", base_clean);
+    else {
+      const cst_provider_t *p = cst_provider_find(cfg->provider);
+      snprintf(base_want, sizeof(base_want), "%s", p ? p->api_base : "");
+    }
+    base_changed = strcmp(base_want, cfg->api_base) != 0;
+  }
   /* the strings are read by the turn as it builds each request; approval
    * and plan mode may change mid-turn (say, to yolo at a pending gate) */
-  int claimed = model || effort;
+  int claimed = model || effort || base_changed;
   if (claimed && wui_claim(w) != 0) {
     cJSON_Delete(j);
-    return cst_http_send_err(c, 409, "正在运行，等这一轮结束再改模型");
+    return cst_http_send_err(c, 409,
+                             "正在运行，等这一轮结束再改模型或 API 地址");
   }
   if (model)
     snprintf(cfg->model, sizeof(cfg->model), "%s", model->valuestring);
   if (effort)
     snprintf(cfg->effort, sizeof(cfg->effort), "%s", effort->valuestring);
+  if (base_set) {
+    snprintf(cfg->api_base, sizeof(cfg->api_base), "%s", base_want);
+    /* "" clears the override: the provider preset is used from now on. */
+    cst_settings_remember_base(cfg->provider, base_clean);
+    cfg->api_base_explicit = 0;
+  }
   if (claimed)
     cst_settings_remember(cfg);
   if (approval) {
@@ -2663,6 +2726,8 @@ static int h_providers(cst_http_conn_t *c, void *ud) {
   }
   cJSON_AddStringToObject(o, "current", cfg->provider);
   cJSON *arr = cJSON_AddArrayToObject(o, "providers");
+  cst_settings_t saved;
+  int have_saved = cst_settings_load(&saved) == 0;
   int n = cst_provider_count();
   for (int i = 0; arr && i < n; i++) {
     const cst_provider_t *p = cst_provider_at(i);
@@ -2672,8 +2737,16 @@ static int h_providers(cst_http_conn_t *c, void *ud) {
       continue;
     }
     int cur = strcmp(p->name, cfg->provider) == 0;
+    char saved_base[512] = "";
+    int overridden = have_saved &&
+                     cst_settings_base(&saved, p->name, saved_base,
+                                       sizeof(saved_base));
     cJSON_AddStringToObject(e, "name", p->name);
-    cJSON_AddStringToObject(e, "api_base", cur ? cfg->api_base : p->api_base);
+    cJSON_AddStringToObject(
+        e, "api_base",
+        overridden ? saved_base : (cur ? cfg->api_base : p->api_base));
+    cJSON_AddStringToObject(e, "default_api_base", p->api_base);
+    cJSON_AddBoolToObject(e, "api_base_custom", overridden ? 1 : 0);
     cJSON_AddStringToObject(e, "model", cur ? cfg->model
                                             : (p->model ? p->model : ""));
     char from[64];
@@ -2776,6 +2849,7 @@ static int ps_reply(wui_t *w, cst_http_conn_t *c, int r, const char *who,
     cJSON_AddBoolToObject(o, "ok", 1);
     cJSON_AddStringToObject(o, "provider", cfg->provider);
     cJSON_AddStringToObject(o, "model", cfg->model);
+    cJSON_AddStringToObject(o, "api_base", cfg->api_base);
     msg[0] = 0;
     if (r & CST_PS_UNSAVED)
       snprintf(msg, sizeof(msg), "key 没能写进 credentials 文件，只在本次运行有效");
@@ -2801,15 +2875,39 @@ static int h_provider_x(cst_http_conn_t *c, void *ud) {
   cJSON *j = wui_body(c);
   const cJSON *name = j ? cJSON_GetObjectItem(j, "name") : NULL;
   const cJSON *key = j ? cJSON_GetObjectItem(j, "key") : NULL;
-  if (!cJSON_IsString(name) || (key && !cJSON_IsString(key))) {
+  const cJSON *base = j ? cJSON_GetObjectItem(j, "api_base") : NULL;
+  char base_clean[512] = "";
+  if (!cJSON_IsString(name) || (key && !cJSON_IsString(key)) ||
+      (base && (!cJSON_IsString(base) ||
+                wui_base_clean(base->valuestring, base_clean,
+                               sizeof(base_clean)) != 0))) {
     wipe_str(key);
     cJSON_Delete(j);
-    return cst_http_send_err(c, 400, "需要 {\"name\": \"提供商\", \"key\": 可选}");
+    return cst_http_send_err(
+        c, 400,
+        "需要 {\"name\": \"提供商\", \"key\": 可选, \"api_base\": 可选}");
   }
   char who[64], err[256] = "";
   snprintf(who, sizeof(who), "%s", name->valuestring);
+  /* Save (or clear) the base before the switch: verification and the model
+   * fetch both read the effective base from settings. Remember the old value
+   * so a rejected switch does not leave a half-applied base. */
+  char prev_base[512] = "";
+  int had_prev = 0;
+  if (base) {
+    cst_settings_t before;
+    if (cst_settings_load(&before) == 0)
+      had_prev = cst_settings_base(&before, who, prev_base, sizeof(prev_base));
+    if (cst_settings_remember_base(who, base_clean) != 0) {
+      wipe_str(key);
+      cJSON_Delete(j);
+      return cst_http_send_err(c, 500, "API 地址没能写入 settings.json");
+    }
+  }
   int r = cst_ps_switch_provider(cfg, who, key ? key->valuestring : NULL, err,
                                  sizeof(err));
+  if (base && r < 0)
+    cst_settings_remember_base(who, had_prev ? prev_base : "");
   wipe_str(key);
   cJSON_Delete(j);
   if (r >= 0) {

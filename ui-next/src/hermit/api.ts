@@ -31,6 +31,10 @@ export type HermitState = {
   approval?: string;
   workspace?: string;
   need_key?: boolean;
+  key_set?: boolean;
+  key_from?: string;
+  api_base?: string;
+  platform?: string;
   context_tokens?: number;
   todo?: string;
   usage?: HermitUsage;
@@ -58,6 +62,43 @@ export type HermitSessionSnap = {
 export type HermitSessionList = {
   current?: string;
   sessions?: { id: string; title?: string; messages?: number; mtime?: number }[];
+};
+
+export type HermitProvider = {
+  name: string;
+  api_base?: string;
+  default_api_base?: string;
+  api_base_custom?: boolean;
+  model?: string;
+  has_key?: boolean;
+  key_from?: string;
+  key_env?: string;
+  source?: string;
+  current?: boolean;
+};
+
+export type HermitProviders = {
+  current?: string;
+  providers?: HermitProvider[];
+};
+
+export type HermitModelEntry = {
+  id: string;
+  api?: boolean;
+  label?: string;
+  context?: number;
+};
+
+export type HermitModels = {
+  provider?: string;
+  current?: string;
+  api_base?: string;
+  key_set?: boolean;
+  api_count?: number;
+  error?: string;
+  api_error?: string;
+  auth?: boolean;
+  models?: HermitModelEntry[];
 };
 
 export class ApiError extends Error {
@@ -157,6 +198,23 @@ export const hermitApi = {
   turn: (text: string) => req("POST", "/api/turn", { text }),
   cancel: () => req("POST", "/api/cancel", {}),
   config: (patch: Record<string, unknown>) => req("POST", "/api/config", patch),
+  settings: (patch: Record<string, unknown>) =>
+    req("POST", "/api/settings", patch),
+  providers: () => req<HermitProviders>("GET", "/api/providers"),
+  models: (refresh = false) =>
+    req<HermitModels>("GET", `/api/models${refresh ? "?refresh=1" : ""}`),
+  setProvider: (name: string, key?: string, api_base?: string) =>
+    req<{
+      ok?: boolean;
+      provider?: string;
+      model?: string;
+      api_base?: string;
+      warning?: string;
+    }>("POST", "/api/provider", {
+      name,
+      ...(key ? { key } : {}),
+      ...(api_base !== undefined ? { api_base } : {}),
+    }),
   setKey: (key: string) => req("POST", "/api/key", { key }),
   permission: (id: number, answer: string) =>
     req("POST", "/api/permission", { id, answer }),

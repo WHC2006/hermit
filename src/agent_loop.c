@@ -2292,8 +2292,13 @@ void cst_agent_config_defaults(cst_agent_config_t *cfg) {
     snprintf(cfg->mode, sizeof(cfg->mode), "%s",
              cst_mode_valid(saved.mode) ? cst_mode_name(saved.mode)
                                         : "coding");
-  if (!cfg->api_base[0])
-    snprintf(cfg->api_base, sizeof(cfg->api_base), "%s", prov->api_base);
+  if (!cfg->api_base[0]) {
+    char saved_base[sizeof(cfg->api_base)];
+    if (cst_settings_base(&saved, prov->name, saved_base, sizeof(saved_base)))
+      snprintf(cfg->api_base, sizeof(cfg->api_base), "%s", saved_base);
+    else
+      snprintf(cfg->api_base, sizeof(cfg->api_base), "%s", prov->api_base);
+  }
   if (!cfg->model[0]) {
     const char *m = cst_settings_model(&saved, prov->name);
     snprintf(cfg->model, sizeof(cfg->model), "%s", m && m[0] ? m : prov->model);

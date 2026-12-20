@@ -179,3 +179,20 @@ binary / on `PATH`, else the usual `os_resolve_shell` fallback). Session rows
 in the rail are enterable on phone (drawer + 「进入」 affordance); `/term`
 and the top-bar terminal button open the VT overlay. Long-lived PTY sessions
 reuse the same FGS keep-alive as agent turns.
+
+## Provider setup and hardware keyboards
+
+The WebView is the only console on a phone, so the in-page **提供商与 API key**
+sheet is the way to configure a provider: `/api/state` reports `key_set:false`
+on a fresh install, the page opens the sheet automatically, and it saves the
+provider, API base URL, model and key through the same `POST /api/provider` /
+`POST /api/config` endpoints the desktop uses (`credentials` stays 0600). The
+sheet also carries approval / mode / Plan switches that are otherwise top-bar
+buttons hidden on narrow screens.
+
+The Activity makes the WebView focusable and requests focus after
+`setContentView`. A Bluetooth or dock keyboard's Ctrl+P / Ctrl+K / Ctrl+J /
+Ctrl+` / Shift+Tab shortcuts are then delivered to the page's keydown handler
+instead of being dropped while the WebView has no focus. Touch users reach the
+same actions from the top-bar gear button, the command palette and the setup
+sheet.

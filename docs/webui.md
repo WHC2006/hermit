@@ -134,7 +134,7 @@ GET /api/events?since=<seq>      →  text/event-stream (chunked)
 (`ask|auto|yolo`) `plan_mode` `protocol_tools` `status_busy` `todo`
 `context_tokens` `undo_available` `pending_images[]` `usage{requests,prompt_tokens,
 completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
-`turn_usage{…}`（上一轮，字段同 `usage`）`api_base` `key_set` `key_from`
+`turn_usage{…}`（上一轮，字段同 `usage`）`api_base` `key_set` `need_key` `key_from`
 （`saved` / 环境变量名 / `session` / 空，**从不含 key 本身**）
 `model_info{label,context,vision,reasoning,source,price?}` `effort_applies`
 `sees_images`（1 / 0 / -1 未知）`max_steps` `tool_profile` `perm_timeout`
@@ -189,10 +189,10 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 | POST | `/api/cancel` | `{}` —— 取消当前轮（不会杀进程）；挂起的权限问题按拒绝、提问按忽略处理 |
 | POST | `/api/permission` | `{"id":N,"answer":0\|1\|2\|3}` → deny / once / always-tool / always-prefix |
 | POST | `/api/ask_user` | `{"id":N,"text":"…"}` 或 `{"id":N,"dismiss":true}` |
-| POST | `/api/config` | `{model?,effort?,approval?,plan_mode?,show_thinking?}`；先整体校验再生效，model/effort/approval（`yolo` 除外）写进 `settings.json`；当前模型不吃 effort 时回 `warning`；带 `provider` → 400（改用 `/api/provider`） |
-| GET | `/api/providers` | `{current, providers:[{name,api_base,model,has_key,key_from,key_env,source,current}]}` |
+| POST | `/api/config` | `{model?,effort?,approval?,plan_mode?,show_thinking?,api_base?}`；先整体校验再生效，model/effort/approval（`yolo` 除外）写进 `settings.json`；`api_base` 写进 `settings.json` 的 `api_bases[provider]`（空字符串清除覆盖，回到预设地址；必须 `http(s)://` 且有 host）；有写入在进行时回 409；当前模型不吃 effort 时回 `warning`；带 `provider` → 400（改用 `/api/provider`） |
+| GET | `/api/providers` | `{current, providers:[{name,api_base,default_api_base,api_base_custom,model,has_key,key_from,key_env,source,current}]}`；`api_base` 是生效地址（保存的覆盖优先），`default_api_base` 是预设地址 |
 | GET | `/api/models[?refresh=1]` | 当前提供商的模型：`{provider,current,api_base,key_set,api_count,models:[{id,api,label,context,vision,reasoning,source,price?}]}`；先用缓存，过期/缺失/`refresh=1` 时向 `/v1/models` 拉；key 被拒 → 401（仍带内置模型和 `auth:true`），其它失败放在 `api_error` |
-| POST | `/api/provider` | `{"name":"…","key":"…"?}`：切换提供商。缺 key → 400 `{need_key:true}`；key 被拒 → 401；没这个提供商 → 404；成功 → `{ok,provider,model,warning?}`，key 验证后存进 `credentials`（0600） |
+| POST | `/api/provider` | `{"name":"…","key":"…"?,"api_base":"…"?}`：切换提供商。给了 `api_base` 就先写进 `api_bases[name]` 并按其校验 key（切换失败会回滚，不留半生效的地址）；缺 key → 400 `{need_key:true}`；key 被拒 → 401；没这个提供商 → 404；成功 → `{ok,provider,model,api_base,warning?}`，key 验证后存进 `credentials`（0600） |
 | POST | `/api/key` | `{"key":"…"}`：换当前提供商的 key，验证与回复同上 |
 | POST | `/api/undo` | 回滚最近一轮的文件改动，回 200 + 报告文本 |
 | POST | `/api/compact` | 手动压缩上下文 |

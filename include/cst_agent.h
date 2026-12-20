@@ -576,6 +576,7 @@ int cst_prompt_secret(const char *prompt, char *out, size_t out_sz);
 #define CST_SETTINGS_MAX_MODELS 16
 #define CST_SETTINGS_MAX_TRUSTED 32
 #define CST_SETTINGS_MAX_PARAMS 16
+#define CST_SETTINGS_MAX_BASES 16
 /* Generation parameters remembered per provider ("params" in settings.json):
  * what the user set for that provider's models. 0 = not set, the field is
  * not sent. */
@@ -603,10 +604,24 @@ typedef struct {
   } models[CST_SETTINGS_MAX_MODELS];
   int nparams;
   cst_gen_params_t params[CST_SETTINGS_MAX_PARAMS];
+  /* Per-provider base URL overrides set from the UI ("api_bases" in
+   * settings.json). Absent means the provider preset's api_base. */
+  int nbases;
+  struct {
+    char provider[32];
+    char api_base[512];
+  } bases[CST_SETTINGS_MAX_BASES];
 } cst_settings_t;
 int cst_settings_load(cst_settings_t *s);
 int cst_settings_save(const cst_settings_t *s);
 const char *cst_settings_model(const cst_settings_t *s, const char *provider);
+/* Saved base URL override for a provider. 1 and out filled when present,
+ * 0 when the provider uses its preset. */
+int cst_settings_base(const cst_settings_t *s, const char *provider, char *out,
+                      size_t out_sz);
+/* Set (or clear, with "" / NULL) a provider's base URL override and save
+ * settings.json. 0 or -1. */
+int cst_settings_remember_base(const char *provider, const char *api_base);
 /* The remembered parameters of a provider, or NULL when it has none. */
 const cst_gen_params_t *cst_settings_params(const cst_settings_t *s,
                                             const char *provider);

@@ -1053,9 +1053,18 @@ int main(int argc, char **argv) {
       env_base = getenv("OPENAI_BASE_URL");
     if (!env_base || !env_base[0])
       env_base = getenv("OPENAI_API_BASE");
-    snprintf(cfg.api_base, sizeof(cfg.api_base), "%s",
-             env_base && env_base[0] ? env_base : prov->api_base);
-    cfg.api_base_explicit = env_base && env_base[0] ? 1 : 0;
+    char saved_base[512] = "";
+    if (env_base && env_base[0]) {
+      snprintf(cfg.api_base, sizeof(cfg.api_base), "%s", env_base);
+      cfg.api_base_explicit = 1;
+    } else if (cst_settings_base(&saved, prov->name, saved_base,
+                                 sizeof(saved_base))) {
+      snprintf(cfg.api_base, sizeof(cfg.api_base), "%s", saved_base);
+      cfg.api_base_explicit = 0;
+    } else {
+      snprintf(cfg.api_base, sizeof(cfg.api_base), "%s", prov->api_base);
+      cfg.api_base_explicit = 0;
+    }
   }
   if (!cfg.model[0]) {
     const char *env_model = hermit_getenv("MODEL");

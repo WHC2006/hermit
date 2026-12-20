@@ -116,6 +116,19 @@ int cst_settings_load(cst_settings_t *s) {
       g->max_tokens = (int)v->valuedouble;
     s->nparams++;
   }
+  const cJSON *bases = cJSON_GetObjectItemCaseSensitive(root, "api_bases");
+  const cJSON *b;
+  cJSON_ArrayForEach(b, bases) {
+    if (s->nbases >= CST_SETTINGS_MAX_BASES || !b->string || !cJSON_IsString(b))
+      continue;
+    if (!b->valuestring[0])
+      continue;
+    snprintf(s->bases[s->nbases].provider,
+             sizeof(s->bases[s->nbases].provider), "%s", b->string);
+    copy_str(s->bases[s->nbases].api_base, sizeof(s->bases[s->nbases].api_base),
+             b);
+    s->nbases++;
+  }
   cJSON_Delete(root);
   if (!have_st)
     have_st = stat(path, &st) == 0;
@@ -170,6 +183,15 @@ int cst_settings_save(const cst_settings_t *s) {
         cJSON_AddNumberToObject(o, "top_p", g->top_p);
       if (g->max_tokens > 0)
         cJSON_AddNumberToObject(o, "max_tokens", g->max_tokens);
+    }
+  }
+  if (s->nbases) {
+    cJSON *bases = cJSON_AddObjectToObject(root, "api_bases");
+    for (int i = 0; i < s->nbases; i++) {
+      if (!s->bases[i].provider[0] || !s->bases[i].api_base[0])
+        continue;
+      cJSON_AddStringToObject(bases, s->bases[i].provider,
+                              s->bases[i].api_base);
     }
   }
   char *text = cJSON_Print(root);
@@ -230,6 +252,56 @@ const char *cst_settings_model(const cst_settings_t *s, const char *provider) {
       return s->models[i].model;
   }
   return NULL;
+}
+
+int cst_settings_base(const cst_settings_t *s, const char *provider, char *out,
+                      size_t out_sz) {
+  if (!s || !provider || !provider[0] || !out || !out_sz)
+    return 0;
+  for (int i = 0; i < s->nbases; i++) {
+    if (strcmp(s->bases[i].provider, provider) == 0 &&
+        s->bases[i].api_base[0]) {
+      snprintf(out, out_sz, "%s", s->bases[i].api_base);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int cst_settings_remember_base(const char *provider, const char *api_base) {
+  if (!provider || !provider[0])
+    return -1;
+  cst_settings_t s;
+  if (cst_settings_load(&s) != 0) {
+    /* A missing file is fine (fresh install); a file that exists but cannot
+     * be parsed must not be silently replaced with only this one field. */
+    char path[OS_PATH_MAX];
+    struct stat st;
+    if (settings_path(path, sizeof(path)) == 0 && stat(path, &st) == 0)
+      return -1;
+    memset(&s, 0, sizeof(s));
+  }
+  int i = 0;
+  while (i < s.nbases && strcmp(s.bases[i].provider, provider) != 0)
+    i++;
+  if (!api_base || !api_base[0]) {
+    if (i >= s.nbases)
+      return 0; /* nothing saved: nothing to clear */
+    for (; i + 1 < s.nbases; i++)
+      s.bases[i] = s.bases[i + 1];
+    s.nbases--;
+    memset(&s.bases[s.nbases], 0, sizeof(s.bases[s.nbases]));
+    return cst_settings_save(&s);
+  }
+  if (i == s.nbases) {
+    if (s.nbases >= CST_SETTINGS_MAX_BASES)
+      return -1;
+    memset(&s.bases[i], 0, sizeof(s.bases[i]));
+    snprintf(s.bases[i].provider, sizeof(s.bases[i].provider), "%s", provider);
+    s.nbases++;
+  }
+  snprintf(s.bases[i].api_base, sizeof(s.bases[i].api_base), "%s", api_base);
+  return cst_settings_save(&s);
 }
 
 int cst_settings_remember(const cst_agent_config_t *cfg) {

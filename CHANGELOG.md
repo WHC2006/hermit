@@ -3,6 +3,38 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.10 — 2026-12-21
+
+### Provider / API setup
+
+- UI Next has a provider sheet (gear button, provider chip, Ctrl+, or automatic
+  on a fresh install with no key): choose a provider, edit the API base URL,
+  type or pick a model, enter/replace the API key, and set approval, working
+  mode and Plan mode in the same sheet. It works in a phone-width viewport;
+  the sheet scrolls above the soft keyboard and the save bar stays reachable.
+- `/api/state` now reports `need_key` alongside `key_set`; the page opens the
+  sheet instead of waiting for a failed turn. The old key-only bar is gone.
+- Per-provider API base URLs are persisted in `settings.json` (`api_bases`),
+  with `/api/config {api_base}` to change/clear one and `/api/provider
+  {name,key?,api_base?}` to switch against it (rejected switches roll back the
+  base). CLI, TUI, WebUI and the Android JNI path all honour the override;
+  `/api/providers` exposes `default_api_base` and `api_base_custom`.
+- The model list can be fetched from the sheet after the provider/base/key
+  are saved, and picked by tapping a model id.
+
+### Shortcuts
+
+- UI Next implements the desktop contract on every front end: Ctrl/Cmd+P
+  command palette, Ctrl/Cmd+K/B sidebar, Ctrl/Cmd+J right rail, Ctrl/Cmd+`
+  terminal, Ctrl/Cmd+, setup sheet, Shift+Tab approval cycle, F1/? palette;
+  Esc closes the command palette or setup sheet, and outside a text field
+  closes the terminal or cancels the running turn (inside the terminal Esc is
+  sent to the shell). The palette lists every action for touch users,
+  including terminal, Plan, approval, sidebar/right rail and theme.
+- Android `MainActivity` makes the WebView focusable and requests focus after
+  `setContentView`, so a Bluetooth or dock keyboard's shortcuts reach the
+  page instead of being dropped before the first tap.
+
 ## 1.4.9 — 2026-12-20
 
 Attachment staging, pasting and clipboards got a release-quality pass: paths

@@ -95,6 +95,20 @@ const char *cst_ps_base(const cst_agent_config_t *cfg, const char *provider) {
   return p ? p->api_base : "";
 }
 
+int cst_ps_effective_base(const char *provider, char *out, size_t out_sz) {
+  if (!out || !out_sz)
+    return 0;
+  out[0] = 0;
+  cst_settings_t s;
+  if (provider && cst_settings_load(&s) == 0 &&
+      cst_settings_base(&s, provider, out, out_sz))
+    return 1;
+  const cst_provider_t *p = provider ? cst_provider_find(provider) : NULL;
+  if (p)
+    snprintf(out, out_sz, "%s", p->api_base);
+  return 0;
+}
+
 int cst_ps_models(const cst_agent_config_t *cfg, int refresh,
                   cst_ps_model_t *out, int max, int *api_rc, char *err,
                   size_t err_sz) {
@@ -178,25 +192,38 @@ void cst_ps_apply_provider(cst_agent_config_t *cfg, const cst_provider_t *p,
   cst_settings_t s;
   cst_settings_load(&s);
   const char *model = cst_settings_model(&s, p->name);
+  char saved_base[sizeof(cfg->api_base)];
+  int have_saved =
+      cst_settings_base(&s, p->name, saved_base, sizeof(saved_base));
   snprintf(cfg->provider, sizeof(cfg->provider), "%s", p->name);
-  /* Keep the caller's scheme, take the provider's host and path.
-   *
-   * An explicit base that is plain http means "route me through a local proxy
-   * and let it terminate TLS" -- what the browser demo does, because the
-   * emulated guest has no TLS stack worth running. Pinning the whole URL would
-   * be wrong: each provider has its own host and path, so a switch must keep
-   * those and let only the scheme follow the configured base. Pinning the URL
-   * instead sent every provider to whichever host happened to be pinned. */
-  int want_http = cfg->api_base_explicit &&
-                  strncmp(cfg->api_base, "http://", 7) == 0;
-  if (want_http && strncmp(p->api_base, "https://", 8) == 0)
-    snprintf(cfg->api_base, sizeof(cfg->api_base), "http://%s", p->api_base + 8);
-  else if (!cfg->api_base_explicit ||
-           /* An http target needs no proxy, so a switch to it must move the
-            * base too; before this, a pinned http base sent the request to
-            * whichever server was pinned, whatever provider was selected. */
-           (want_http && strncmp(p->api_base, "http://", 7) == 0))
-    snprintf(cfg->api_base, sizeof(cfg->api_base), "%s", p->api_base);
+  /* A base URL saved from the UI belongs to this provider and wins over the
+   * preset. Without one, keep the caller's scheme and take the provider's
+   * host and path (the browser demo's http-proxy case). */
+  if (have_saved && !cfg->api_base_explicit) {
+    snprintf(cfg->api_base, sizeof(cfg->api_base), "%s", saved_base);
+  } else {
+    /* Keep the caller's scheme, take the provider's host and path.
+     *
+     * An explicit base that is plain http means "route me through a local
+     * proxy and let it terminate TLS" -- what the browser demo does, because
+     * the emulated guest has no TLS stack worth running. Pinning the whole
+     * URL would be wrong: each provider has its own host and path, so a
+     * switch must keep those and let only the scheme follow the configured
+     * base. Pinning the URL instead sent every provider to whichever host
+     * happened to be pinned. */
+    int want_http = cfg->api_base_explicit &&
+                    strncmp(cfg->api_base, "http://", 7) == 0;
+    if (want_http && strncmp(p->api_base, "https://", 8) == 0)
+      snprintf(cfg->api_base, sizeof(cfg->api_base), "http://%s",
+               p->api_base + 8);
+    else if (!cfg->api_base_explicit ||
+             /* An http target needs no proxy, so a switch to it must move
+              * the base too; before this, a pinned http base sent the request
+              * to whichever server was pinned, whatever provider was
+              * selected. */
+             (want_http && strncmp(p->api_base, "http://", 7) == 0))
+      snprintf(cfg->api_base, sizeof(cfg->api_base), "%s", p->api_base);
+  }
   snprintf(cfg->model, sizeof(cfg->model), "%s", model ? model : p->model);
   snprintf(cfg->api_key, sizeof(cfg->api_key), "%s", key);
   cst_settings_remember(cfg);
@@ -218,7 +245,9 @@ int cst_ps_switch_provider(cst_agent_config_t *cfg, const char *name,
   int nids = -1;
   if (key && key[0]) {
     snprintf(k, sizeof(k), "%s", key);
-    flags = cst_ps_verify_save(p->name, p->api_base, k, ids,
+    char base[512];
+    cst_ps_effective_base(p->name, base, sizeof(base));
+    flags = cst_ps_verify_save(p->name, base, k, ids,
                                ids ? CST_PS_MAX_MODELS : 0, &nids, err,
                                err_sz);
     if (flags < 0) {
@@ -227,9 +256,15 @@ int cst_ps_switch_provider(cst_agent_config_t *cfg, const char *name,
       return flags;
     }
   } else if (cst_creds_resolve(p->name, k, sizeof(k), NULL) != 0) {
-    free(ids);
-    snprintf(err, err_sz, "%s needs an API key", p->name);
-    return CST_PS_NEED_KEY;
+    if (strcmp(cfg->provider, p->name) == 0 && cfg->api_key[0]) {
+      /* The key was supplied for this run only (--api-key / session): a base
+       * URL change on the same provider must not demand re-entering it. */
+      snprintf(k, sizeof(k), "%s", cfg->api_key);
+    } else {
+      free(ids);
+      snprintf(err, err_sz, "%s needs an API key", p->name);
+      return CST_PS_NEED_KEY;
+    }
   }
   cst_ps_apply_provider(cfg, p, k);
   memset(k, 0, sizeof(k));
