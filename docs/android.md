@@ -173,9 +173,12 @@ is no second process and no Compose rewrite.
 ## Interactive PTY (WebView)
 
 The shared `web/` UI opens a real terminal via `POST /api/pty/*` (see
-[webui.md](webui.md)). Hermit owns the PTY master (`/dev/ptmx` on Android);
-the slave runs a **spawned** shell (`lazybox sh` when present beside the
-binary / on `PATH`, else the usual `os_resolve_shell` fallback). Session rows
+[webui.md](webui.md)). Hermit owns the PTY master (`/dev/ptmx` on Android).
+With the embedded lazybox (`CST_HAS_LAZYBOX`, as in the APK) the forked child
+runs `lazybox sh` in process — the APK cannot self-exec `hermit --lazybox-sh`,
+so this is the Android equivalent of the desktop single-file PTY slave.
+Without the embed it falls back to `lazybox`/`busybox` beside the binary / on
+`PATH`, then `os_resolve_shell` (`/system/bin/sh`). Session rows
 in the rail are enterable on phone (drawer + 「进入」 affordance); `/term`
 and the top-bar terminal button open the VT overlay. Long-lived PTY sessions
 reuse the same FGS keep-alive as agent turns.

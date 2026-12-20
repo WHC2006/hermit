@@ -9,6 +9,7 @@
 #endif
 
 #include "cst_pty.h"
+#include "cst_lazybox.h"
 #include "os_compat.h"
 
 #include <errno.h>
@@ -127,6 +128,24 @@ static int is_hermit_embed_shell(const char *base) {
                   strncmp(base, "cst-agent", 9) == 0);
 }
 
+#ifdef CST_HAS_LAZYBOX
+/* The APK cannot exec itself: its image is app_process, not hermit. On
+ * Android the PTY child therefore calls the linked lazybox interpreter in
+ * process; desktop single-file builds keep exec'ing self. PTY_EMBED=1 forces
+ * the same in-process path so it can be tested on a desktop host. */
+static int pty_embedded_wanted(void) {
+  const char *env = hermit_getenv("PTY_SHELL");
+  if (env && env[0])
+    return 0;
+#if defined(__ANDROID__)
+  return 1;
+#else
+  const char *force = hermit_getenv("PTY_EMBED");
+  return force && strcmp(force, "1") == 0;
+#endif
+}
+#endif
+
 static const char *path_base(const char *p) {
   const char *s = strrchr(p, '/');
 #ifdef _WIN32
@@ -146,6 +165,12 @@ int cst_pty_resolve_shell(char *out, size_t out_sz) {
     return 0;
   }
 #ifdef CST_HAS_LAZYBOX
+  if (pty_embedded_wanted()) {
+    /* App process image is not hermit; spawn_posix() runs the linked
+     * interpreter in the forked child. Report the shell users expect. */
+    snprintf(out, out_sz, "%s", "lazybox");
+    return 0;
+  }
   /* Single-file: PTY slave is this binary (`hermit --lazybox-sh`). */
   if (os_exe_path(out, out_sz) == 0) {
     const char *base = path_base(out);
@@ -510,6 +535,10 @@ static int spawn_posix(pty_sess_t *s, const char *cwd, char *err,
   ws.ws_row = (unsigned short)(s->rows > 0 ? s->rows : 24);
   ioctl(master, TIOCSWINSZ, &ws);
 
+#ifdef CST_HAS_LAZYBOX
+  int embedded_lazybox =
+      strcmp(s->shell, "lazybox") == 0 && pty_embedded_wanted();
+#endif
   pid_t pid = fork();
   if (pid < 0) {
     if (err && err_sz)
@@ -537,6 +566,16 @@ static int spawn_posix(pty_sess_t *s, const char *cwd, char *err,
       _exit(126);
     setenv("TERM", "xterm-256color", 1);
     setenv("COLORTERM", "truecolor", 0);
+#ifdef CST_HAS_LAZYBOX
+    if (embedded_lazybox) {
+      char *largv[3];
+      largv[0] = (char *)"hermit";
+      largv[1] = (char *)"--lazybox-sh";
+      largv[2] = NULL;
+      hermit_lazybox_dispatch(2, largv);
+      _exit(127);
+    }
+#endif
     const char *base = path_base(s->shell);
     char *argv[4];
     int i = 0;

@@ -622,10 +622,25 @@ body {
   z-index: 1;
 }
 
-/* One composer only while empty. */
+/* One composer only while empty. OpenUI's mobile layout hides its desktop
+ * welcome composer, so its thread-composer slot must stay visible there or a
+ * phone has no input at all; wide layouts keep using the welcome composer. */
 .chat-host.is-empty .openui-agent-thread-composer,
 .chat-host.is-empty .openui-agent-composer-slot {
   display: none !important;
+}
+.chat-host.is-empty .openui-agent-container--mobile .openui-agent-composer-slot {
+  display: flex !important;
+  width: 100% !important;
+  align-self: stretch !important;
+}
+.chat-host.is-empty .openui-agent-container--mobile .openui-agent-thread-composer {
+  display: flex !important;
+  width: 100% !important;
+  max-width: none !important;
+}
+.chat-host.is-empty .openui-agent-container--mobile .openui-agent-thread-composer__input-wrapper {
+  width: 100% !important;
 }
 
 .chat-host.is-empty .openui-agent-thread-container,

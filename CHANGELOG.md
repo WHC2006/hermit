@@ -3,6 +3,26 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.12 — 2026-12-21
+
+Android usability fixes.
+
+- UI Next and the native bridge define a `crypto.randomUUID` polyfill for
+  insecure origins. Android WebView serves `http://hermit.local` (not a secure
+  context), where `crypto.randomUUID` is missing; OpenUI's send path threw
+  `TypeError: crypto.randomUUID is not a function` before `/api/turn`, so
+  sending a message looked completely dead. The fallback uses
+  `crypto.getRandomValues`.
+- The phone-width empty state had no input: OpenUI hides its desktop welcome
+  composer in the mobile layout while Hermit hid the thread composer slot.
+  The mobile thread composer now stays visible, full width, while empty.
+- The Android PTY (the in-page terminal) now runs the statically linked
+  lazybox interpreter in the forked child instead of falling back to
+  `/system/bin/sh`. The APK cannot self-exec, so the child calls
+  `hermit_lazybox_dispatch` in process; `PTY_EMBED=1` exercises the same path
+  on a desktop host. The terminal reports `lazybox` and shares the shell
+  implementation `run_shell` uses.
+
 ## 1.4.11 — 2026-12-21
 
 Release unblock for the static Linux CI checks.

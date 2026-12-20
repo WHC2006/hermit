@@ -1,3 +1,35 @@
+/* Android WebView serves the UI at http://hermit.local, which is not a secure
+ * context: crypto.randomUUID is missing there and OpenUI throws on every send
+ * ("crypto.randomUUID is not a function"). Define a v4 UUID before any page
+ * script can call it. Desktop http://localhost already has the real one. */
+(function () {
+  if (typeof crypto === "undefined" || typeof crypto.randomUUID === "function")
+    return;
+  function uuidv4() {
+    var b = new Uint8Array(16);
+    if (typeof crypto.getRandomValues === "function") crypto.getRandomValues(b);
+    else for (var i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+    b[6] = (b[6] & 15) | 64;
+    b[8] = (b[8] & 63) | 128;
+    var s = "";
+    for (var j = 0; j < 16; j++) s += (b[j] + 256).toString(16).slice(1);
+    return s.slice(0, 8) + "-" + s.slice(8, 12) + "-" + s.slice(12, 16) +
+      "-" + s.slice(16, 20) + "-" + s.slice(20);
+  }
+  try {
+    if (typeof Crypto !== "undefined" && !Crypto.prototype.randomUUID)
+      Object.defineProperty(Crypto.prototype, "randomUUID", {
+        value: uuidv4, configurable: true, writable: true,
+      });
+  } catch (e) {}
+  try {
+    if (typeof crypto.randomUUID !== "function")
+      Object.defineProperty(crypto, "randomUUID", {
+        value: uuidv4, configurable: true, writable: true,
+      });
+  } catch (e) {}
+})();
+
 /* Android / in-process WebView: route /api through window.Engine instead of
  * fetch/EventSource. Classic shell already does this in api.js; UI Next used
  * raw fetch and hit MainActivity's asset interceptor (HTTP 404 / 未连接).
