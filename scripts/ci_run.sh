@@ -17,7 +17,7 @@ trap 'rm -f "$log"' EXIT
 rc=$?
 if [[ "$rc" -ne 0 ]]; then
   echo "--- $* failed with $rc; first errors:"
-  grep -h -m8 -E "error:|Error [0-9]|FAILED|undefined reference|No such file|cannot find|not found" "$log" |
+  grep -h -m8 -E "error:|Error [0-9]|CMake Error|FAILED|undefined reference|No such file|cannot find|not found" "$log" |
     sed 's/^/::error::/' || true
   # Scripts that fail without an "error:" line (cmake, configure) still need
   # something readable: annotate the tail as well.

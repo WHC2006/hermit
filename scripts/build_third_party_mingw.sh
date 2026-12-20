@@ -16,7 +16,7 @@ PDCURSES_TAG=3.9
 NCURSES_VER=6.6
 # lazybox pins a commit, not a version: the full profile (446 applets, shell
 # included) is what the Windows build ships, the same preset `make check` runs.
-LAZYBOX_REV=${LAZYBOX_REV:-4c3e494}
+LAZYBOX_REV=${LAZYBOX_REV:-6eb200b996eee27af1feff9c31db123e73932dbb}
 
 mkdir -p "$TP" "$PREFIX"
 need_cmd() { command -v "$1" >/dev/null || { echo "missing: $1" >&2; exit 1; }; }
@@ -126,7 +126,8 @@ build_ncurses() {
 build_lazybox() {
   # MIT, unlike busybox-w32: no GPL source-availability dance for the release.
   checkout https://github.com/WHC2006/lazybox.git "$TP/lazybox-src" "$LAZYBOX_REV"
-  if ! grep -q 'lb_dispatch_main' "$TP/lazybox-src/include/lazybox.h"; then
+  if ! grep -q 'lb_dispatch_main' "$TP/lazybox-src/include/lazybox.h" ||
+     ! grep -q 'clone_one_stmt' "$TP/lazybox-src/src/shell/exec.c"; then
     git -C "$TP/lazybox-src" apply --whitespace=nowarn \
       "$ROOT/third_party/lazybox/0001-Expose-embed-dispatch-API-for-single-file-hosts.patch"
   fi

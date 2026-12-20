@@ -14,10 +14,9 @@ make hermit   # CST_EMBED_LAZYBOX=auto picks up the archive
 ```
 
 Release packaging always builds the archive (`linux-*` musl, `mingw`,
-`android-*`). The embed dispatch API is applied from
-`0001-Expose-embed-dispatch-API-for-single-file-hosts.patch` on top of
-`LAZYBOX_REV` until that commit lands on
-https://github.com/WHC2006/lazybox.
+`android-*`). `LAZYBOX_REV` points at the commit that exports
+`lb_dispatch_main` and clones background-job ASTs. The patch in this
+directory is the same delta, kept so an older pin still builds.
 
 Windows still builds `lazybox.exe` as a sidecar fallback for the NSIS
 installer; `hermit.exe` itself links `liblazybox-win.a`.

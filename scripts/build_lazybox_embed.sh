@@ -21,7 +21,7 @@ TARGET="${1:?usage: $0 host|linux-ARCH|mingw|android-ABI}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 # Pin to the tree the embed patch applies cleanly to. Bump together with
 # scripts/build_third_party_mingw.sh when upstream moves.
-LAZYBOX_REV="${LAZYBOX_REV:-4c3e494}"
+LAZYBOX_REV="${LAZYBOX_REV:-6eb200b996eee27af1feff9c31db123e73932dbb}"
 
 need() { command -v "$1" >/dev/null || { echo "missing: $1" >&2; exit 1; }; }
 need git
@@ -56,6 +56,7 @@ checkout_lazybox() {
   fi
   if ! git -C "$SRC" rev-parse -q --verify "$LAZYBOX_REV^{commit}" >/dev/null; then
     git -C "$SRC" fetch -q --tags origin || true
+    git -C "$SRC" fetch -q origin main || true
     git -C "$SRC" fetch -q origin "$LAZYBOX_REV" || true
   fi
   git -C "$SRC" checkout -q --detach "$LAZYBOX_REV"
@@ -64,7 +65,8 @@ checkout_lazybox() {
 }
 
 apply_embed_patch() {
-  if grep -q 'lb_dispatch_main' "$SRC/include/lazybox.h"; then
+  if grep -q 'lb_dispatch_main' "$SRC/include/lazybox.h" &&
+     grep -q 'clone_one_stmt' "$SRC/src/shell/exec.c"; then
     echo "  lazybox already exports lb_dispatch_main"
     return 0
   fi
@@ -73,6 +75,10 @@ apply_embed_patch() {
   git -C "$SRC" apply --whitespace=nowarn "$PATCH"
   grep -q 'lb_dispatch_main' "$SRC/include/lazybox.h" || {
     echo "patch applied but lb_dispatch_main is still missing" >&2
+    exit 1
+  }
+  grep -q 'clone_one_stmt' "$SRC/src/shell/exec.c" || {
+    echo "patch applied but background-job AST clone is still missing" >&2
     exit 1
   }
 }
@@ -151,8 +157,10 @@ android-arm64-v8a | android-x86_64)
   need "$prebuilt/bin/${triple}-clang"
   need "$prebuilt/bin/llvm-ar"
   make -C "$SRC" clean >/dev/null 2>&1 || true
+  # libhermit.so is a shared object, so the archive must be PIC.
   make -C "$SRC" -j"$JOBS" PROFILE=full liblazybox-android.a \
-    ANDROID_CC="$prebuilt/bin/${triple}-clang" ANDROID_AR="$prebuilt/bin/llvm-ar"
+    ANDROID_CC="$prebuilt/bin/${triple}-clang" ANDROID_AR="$prebuilt/bin/llvm-ar" \
+    CFLAGS="-std=c11 -Wall -Wextra -O2 -g -fPIC"
   out="$TP/lazybox-lib/$TARGET"
   mkdir -p "$out"
   cp -f "$SRC/liblazybox-android.a" "$out/liblazybox-android.a"

@@ -10,7 +10,9 @@
 
 #ifdef CST_HAS_LAZYBOX
 #include "lazybox.h"
+#include "os_internal.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +20,9 @@
 #ifdef _WIN32
 #include <process.h>
 #else
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -36,7 +41,11 @@ int hermit_lazybox_dispatch(int argc, char **argv) {
     av[i - 1] = argv[i];
   int code = lb_dispatch_main(n, av);
   free(av);
-  return code;
+  /* Background jobs are threads inside this process. Returning would run
+   * lb_shell_free and join them; `_exit` ends the slave the way a finished
+   * `sh -c` should, and the capture parent then reaps leftover writers. */
+  fflush(NULL);
+  _exit(code);
 }
 
 int hermit_lazybox_self_path(char *out, size_t out_sz) {
@@ -49,10 +58,16 @@ int hermit_lazybox_run_c(const char *cwd, const char *cmd, size_t max_out,
     return -1;
   memset(r, 0, sizeof(*r));
 #ifndef _WIN32
-  /* Keep sandbox/isolation: capture in a child so the agent stays out of cage. */
+  /* Keep sandbox/isolation: capture in a child so the agent stays out of
+   * the cage. The parent owns the same timeout / cap / leftover-child
+   * rules as os_run_capture_ex, because the APK cannot self-exec hermit. */
+  if (max_out == 0)
+    max_out = 512 * 1024;
   int pipefd[2];
   if (pipe(pipefd) != 0)
     return -1;
+  (void)fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
+  (void)fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
   pid_t pid = fork();
   if (pid < 0) {
     close(pipefd[0]);
@@ -60,47 +75,109 @@ int hermit_lazybox_run_c(const char *cwd, const char *cmd, size_t max_out,
     return -1;
   }
   if (pid == 0) {
+    setpgid(0, 0);
     close(pipefd[0]);
+    int devnull = open("/dev/null", O_RDONLY);
+    if (devnull >= 0) {
+      dup2(devnull, STDIN_FILENO);
+      close(devnull);
+    }
+    dup2(pipefd[1], STDOUT_FILENO);
+    dup2(pipefd[1], STDERR_FILENO);
+    if (pipefd[1] > 2)
+      close(pipefd[1]);
     if (cwd && cwd[0] && chdir(cwd) != 0) {
       const char *msg = "chdir failed\n";
-      (void)write(pipefd[1], msg, strlen(msg));
+      (void)write(STDERR_FILENO, msg, strlen(msg));
       _exit(127);
     }
     lb_shell_t *sh = lb_shell_new(NULL);
     if (!sh)
       _exit(1);
-    lb_capture_result_t cap;
-    memset(&cap, 0, sizeof(cap));
-    int rc = lb_shell_capture(sh, cmd, NULL, max_out, &cap);
-    if (rc == 0 && cap.text && cap.len)
-      (void)write(pipefd[1], cap.text, cap.len);
-    int code = rc != 0 ? 1 : cap.exit_code;
-    lb_capture_result_free(&cap);
-    lb_shell_free(sh);
-    close(pipefd[1]);
-    _exit(code & 0xff);
+    int code = 1;
+    int rc = lb_shell_run_fds(sh, cmd, STDIN_FILENO, STDOUT_FILENO,
+                              STDERR_FILENO, &code);
+    /* Do not lb_shell_free: that joins in-process background jobs. */
+    fflush(NULL);
+    _exit(rc != 0 ? 1 : (code & 0xff));
   }
+  setpgid(pid, pid);
   close(pipefd[1]);
-  size_t cap = max_out ? max_out : (512 * 1024);
-  char *buf = malloc(cap + 1);
-  size_t n = 0;
-  if (buf) {
-    for (;;) {
-      if (n >= cap)
+  size_t cap = 4096, len = 0;
+  char *buf = malloc(cap);
+  if (!buf) {
+    close(pipefd[0]);
+    kill(-pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    return -1;
+  }
+  buf[0] = 0;
+  int truncated = 0, killed = 0;
+  int status = 0, reaped = 0, bg_killed = 0;
+  double reaped_at = 0, killed_at = 0;
+  int timeout_s = os_run_timeout_effective();
+  double deadline = timeout_s > 0 ? os_now_ms() + timeout_s * 1000.0 : 0;
+  for (;;) {
+    struct pollfd pfd = {pipefd[0], POLLIN, 0};
+    int pr = poll(&pfd, 1, 100);
+    if (pr < 0 && errno != EINTR)
+      break;
+    if (pr > 0) {
+      char tmp[4096];
+      ssize_t n = read(pipefd[0], tmp, sizeof(tmp));
+      if (n == 0)
         break;
-      ssize_t k = read(pipefd[0], buf + n, cap - n);
-      if (k <= 0)
+      if (n > 0) {
+        os_cap_append(&buf, &len, &cap, max_out, tmp, (size_t)n, &truncated);
+        os_observe_output(tmp, (size_t)n);
+      } else if (errno != EINTR && errno != EAGAIN)
         break;
-      n += (size_t)k;
     }
-    buf[n] = 0;
+    double now = os_now_ms();
+    if (!reaped && waitpid(pid, &status, WNOHANG) == pid) {
+      reaped = 1;
+      reaped_at = now;
+    }
+    if (reaped && !killed && !bg_killed && now - reaped_at > 1000) {
+      kill(-pid, SIGKILL);
+      bg_killed = 1;
+      killed_at = now;
+    }
+    if (!reaped && !killed &&
+        (os_cancel_requested() || (deadline > 0 && now > deadline))) {
+      killed = os_cancel_requested() ? 2 : 1;
+      killed_at = now;
+      kill(-pid, SIGTERM);
+    }
+    if (killed && !reaped && now - killed_at > 1000)
+      kill(-pid, SIGKILL);
+    if ((killed || bg_killed) && now - killed_at > 3000)
+      break;
   }
   close(pipefd[0]);
-  int st = 0;
-  waitpid(pid, &st, 0);
+  if (pid > 0 && !reaped) {
+    if (killed)
+      kill(-pid, SIGKILL);
+    waitpid(pid, &status, 0);
+  }
+  if (truncated)
+    os_cap_note(&buf, &len, &cap, "\n...(output truncated)\n");
+  if (bg_killed)
+    os_cap_note(&buf, &len, &cap,
+                "\n[cst: background processes left running were stopped]\n");
   r->out = buf;
-  r->out_len = n;
-  r->exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+  r->out_len = len;
+  r->exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+  if (killed == 1) {
+    char note[96];
+    snprintf(note, sizeof(note), "\n[cst: killed after %ds timeout]\n",
+             os_run_timeout_effective());
+    os_cap_note(&r->out, &r->out_len, &cap, note);
+    r->exit_code = 124;
+  } else if (killed == 2) {
+    os_cap_note(&r->out, &r->out_len, &cap, "\n[cst: cancelled]\n");
+    r->exit_code = 130;
+  }
   return 0;
 #else
   /* Windows: exec self --lazybox-sh -c via the existing capture path. */

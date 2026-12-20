@@ -294,6 +294,11 @@ set_source_files_properties(
   vendor/monocypher/monocypher-ed25519.c
   PROPERTIES COMPILE_OPTIONS "-w")
 target_compile_definitions(cstcore PRIVATE _GNU_SOURCE)
+if(ANDROID)
+  # cstcore.a is linked into libhermit.so; every object in that archive,
+  # including the lazybox embed, has to be PIC.
+  set_property(TARGET cstcore PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
 if(_CST_LAZYBOX_FOUND)
   target_compile_definitions(cstcore PRIVATE CST_HAS_LAZYBOX=1)
   target_include_directories(cstcore PRIVATE
@@ -389,6 +394,8 @@ target_link_libraries(cst-agent PRIVATE cstcore)
 # JNI host) window loads the engine in-process. No subprocess, no loopback
 # HTTP: the host calls cst_webui_request()/cst_webui_poll() directly.
 option(CST_BUILD_JNI "Build libhermit.so (the JNI bridge for native shells)" ON)
+set(CST_CURL_STATIC_DIR "" CACHE PATH
+    "lib/ containing libcurl.a and mbedTLS .a files (Android JNI shared link)")
 # The JNI targets are phone artifacts: the NDK provides jni.h on Android, and
 # on a desktop they are only built when CST_JNI_INCLUDE_DIR names a JDK's
 # include directory explicitly. Probing for jni.h automatically was wrong --
@@ -430,6 +437,14 @@ if(CST_BUILD_JNI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app/android/jni/hermit_
   # static prefix explicitly, since CURL_LIBRARY is set there anyway.
   if(CST_CURL_STATIC_DIR)
     target_link_directories(hermit_jni PRIVATE "${CST_CURL_STATIC_DIR}")
+    # libcurl.a lists mbedTLS as -l flags; a shared libhermit.so link does not
+    # pick those up from an executable-only -L the way cst-agent does.
+    if(ANDROID)
+      target_link_libraries(hermit_jni PRIVATE
+        "${CST_CURL_STATIC_DIR}/libmbedtls.a"
+        "${CST_CURL_STATIC_DIR}/libmbedx509.a"
+        "${CST_CURL_STATIC_DIR}/libmbedcrypto.a")
+    endif()
   elseif(DEFINED CURL_LIBRARY)
     get_filename_component(_CST_CURL_DIR "${CURL_LIBRARY}" DIRECTORY)
     target_link_directories(hermit_jni PRIVATE "${_CST_CURL_DIR}")

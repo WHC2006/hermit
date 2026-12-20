@@ -1,20 +1,19 @@
-From 2e8050bc30eb20f6d0e1378e607c0b09ca9defa5 Mon Sep 17 00:00:00 2001
-From: WHC2006 <whc@users.noreply.github.com>
-Date: Wed, 16 Dec 2026 13:47:58 +0800
-Subject: [PATCH] Expose embed dispatch API for single-file hosts.
+From 2fb072b302b61a8159f7826ee07140c0a7086af9 Mon Sep 17 00:00:00 2001
+From: WHC <90512559+WHC2006@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 20:16:58 +0800
+Subject: [PATCH 1/2] feat: expose embed dispatch API for single-file hosts
 
-Export lb_shell_run_argv/run_file and lb_dispatch_main in the public
-header, move multicall into the static library, and add install-lib so
-hosts like Hermit can link liblazybox without a sidecar binary.
+Export lb_shell_run_argv/run_file and lb_dispatch_main so hosts like
+Hermit can statically link liblazybox and re-exec themselves as a shell.
 
 Co-authored-by: Grok Build <cursoragent@cursor.com>
 ---
  Makefile          |  15 ++-
  README.md         |  13 ++-
  include/lazybox.h |  20 +++-
- src/dispatch.c    | 228 ++++++++++++++++++++++++++++++++++++++++++++++
- src/main.c        | 225 +--------------------------------------------
- 5 files changed, 269 insertions(+), 232 deletions(-)
+ src/dispatch.c    | 245 ++++++++++++++++++++++++++++++++++++++++++++++
+ src/main.c        | 225 +-----------------------------------------
+ 5 files changed, 286 insertions(+), 232 deletions(-)
  create mode 100644 src/dispatch.c
 
 diff --git a/Makefile b/Makefile
@@ -135,16 +134,30 @@ index 842e5c1..3d97a22 100644
  #endif
 diff --git a/src/dispatch.c b/src/dispatch.c
 new file mode 100644
-index 0000000..4efa113
+index 0000000..7ce64da
 --- /dev/null
 +++ b/src/dispatch.c
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,245 @@
 +#include "internal.h"
 +#include "lazybox.h"
 +
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
++#ifdef _WIN32
++#include <process.h>
++#else
++#include <unistd.h>
++#endif
++
++/* -c must return when the foreground list finishes. Background jobs are
++ * in-process threads; waiting for them (or freeing the shell under them)
++ * would hang `sleep 30 & echo started` and can double-free the AST. */
++static int finish_now(int code) {
++    fflush(NULL);
++    _exit(code);
++    return code;
++}
 +
 +static const char *base_name(const char *path) {
 +    const char *s = path;
@@ -222,8 +235,10 @@ index 0000000..4efa113
 +        return 1;
 +    }
 +    lb_shell_run_argv(sh, argc, av, &code);
-+    lb_shell_free(sh);
 +    free(av);
++    if (argc >= 2 && strcmp(argv[1], "-c") == 0)
++        return finish_now(code);
++    lb_shell_free(sh);
 +    return code;
 +}
 +
@@ -314,8 +329,7 @@ index 0000000..4efa113
 +        sh = lb_shell_new(NULL);
 +        if (!sh) return 1;
 +        lb_shell_run_fds(sh, argv[2], 0, 1, 2, &code);
-+        lb_shell_free(sh);
-+        return code;
++        return finish_now(code);
 +    }
 +    if (argc >= 2 && lb_applet_known(argv[1])) {
 +        return lb_applet_run(argv[1], argc - 1, argv + 1, 0, 1, 2);
@@ -341,6 +355,8 @@ index 0000000..4efa113
 +        sh = lb_shell_new(NULL);
 +        if (!sh) return 1;
 +        lb_shell_run_argv(sh, argc - 1, argv + 1, &code);
++        if (argc >= 3 && strcmp(argv[2], "-c") == 0)
++            return finish_now(code);
 +        lb_shell_free(sh);
 +        return code;
 +    }
@@ -601,6 +617,88 @@ index 3388b4e..913ab09 100644
 -    return 2;
 +    return lb_dispatch_main(argc, argv);
  }
+-- 
+2.56.1
+
+
+From 6eb200b996eee27af1feff9c31db123e73932dbb Mon Sep 17 00:00:00 2001
+From: WHC <90512559+WHC2006@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 20:16:58 +0800
+Subject: [PATCH 2/2] fix: keep background jobs off the freed script AST
+
+Clone the statement before starting a background thread, and make
+non-interactive -c return without joining those in-process jobs.
+
+Co-authored-by: Grok Build <cursoragent@cursor.com>
+---
+ src/shell/exec.c | 34 +++++++++++++++++++++++++++++++++-
+ 1 file changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/src/shell/exec.c b/src/shell/exec.c
+index c160c04..f9cd6be 100644
+--- a/src/shell/exec.c
++++ b/src/shell/exec.c
+@@ -1003,9 +1003,26 @@ static int exec_stmt(lb_ctx_t *ctx, lb_stmt_t *st);
+ typedef struct {
+     lb_ctx_t *ctx;
+     lb_stmt_t *st;
++    lb_list_t *owned;
+     int *status;
+ } bg_arg_t;
+ 
++/* The parser frees the script as soon as the foreground list finishes, so a
++ * background job cannot keep a pointer into that tree. */
++static lb_list_t *clone_one_stmt(lb_stmt_t *st) {
++    lb_list_t src;
++    lb_stmt_t *items[1];
++    lb_conn_t conns[1];
++    if (!st) return NULL;
++    memset(&src, 0, sizeof(src));
++    items[0] = st;
++    conns[0] = CONN_SEQ;
++    src.items = items;
++    src.conns = conns;
++    src.n = 1;
++    return lb_list_clone(&src);
++}
++
+ static void bg_thread(void *arg) {
+     bg_arg_t *b = arg;
+     lb_ctx_t *ctx = b->ctx;
+@@ -1056,6 +1073,10 @@ static void bg_thread(void *arg) {
+     (void)have_work;
+     ctx->exit_requested = saved_req;
+     ctx->exit_code = saved_code;
++    if (b->owned) {
++        lb_list_free(b->owned);
++        free(b->owned);
++    }
+     free(b);
+ }
+ 
+@@ -1078,10 +1099,21 @@ static int start_background(lb_ctx_t *ctx, lb_stmt_t *st) {
+     if (nj->cmd) strcpy(nj->cmd, "job");
+     arg = calloc(1, sizeof(*arg));
+     if (!arg) return 1;
++    arg->owned = clone_one_stmt(st);
++    if (!arg->owned || arg->owned->n < 1) {
++        if (arg->owned) {
++            lb_list_free(arg->owned);
++            free(arg->owned);
++        }
++        free(arg);
++        return 1;
++    }
+     arg->ctx = ctx;
+-    arg->st = st;
++    arg->st = arg->owned->items[0];
+     arg->status = &nj->status;
+     if (lb_thread_create(&th, bg_thread, arg) != 0) {
++        lb_list_free(arg->owned);
++        free(arg->owned);
+         free(arg);
+         return 1;
+     }
 -- 
 2.56.1
 

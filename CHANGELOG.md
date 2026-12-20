@@ -20,13 +20,22 @@ link lazybox (`hermit --lazybox-sh`); classic `/classic` assets are gone.
 
 ### Shell
 
-- When `liblazybox` is linked, `run_shell` uses the embedded interpreter
-  and the PTY slave is this binary (`hermit --lazybox-sh`). Release
-  packaging builds the archive for musl, MinGW and Android.
+- When `liblazybox` is linked, desktop `run_shell` execs
+  `hermit --lazybox-sh` and the PTY slave is this binary. The APK cannot
+  self-exec, so Android `run_shell` captures through the embedded
+  interpreter in a child. Release packaging builds the archive for musl,
+  MinGW and Android.
 - Windows still ships `lazybox.exe` as an NSIS sidecar fallback.
 - `scripts/build_lazybox_embed.sh` clones lazybox from GitHub first.
-  Android embed uses the NDK `prebuilt/*/bin` clang wrappers. Release
-  `make check` links `lazybox_embed.c` into the small OS tests.
+  Android embed uses the NDK `prebuilt/*/bin` clang wrappers and builds
+  `liblazybox-android.a` with `-fPIC`. Release `make check` links
+  `lazybox_embed.c` into the small OS tests.
+- `run_shell` keeps the existing timeout / output-cap path and reaches
+  embedded lazybox by exec'ing `hermit --lazybox-sh`. Background jobs in
+  `-c` no longer hang the capture or abort the shell.
+- `scripts/build_apk.sh` prints the CMake configure/build log so a JNI
+  link failure is visible in CI. `hermit_jni` also links the mbedTLS
+  archives beside `libcurl.a` when building `libhermit.so`.
 
 ## 1.4.7 — 2026-12-15
 

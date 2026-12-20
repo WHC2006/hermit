@@ -83,8 +83,8 @@ cmake -S "$ROOT" -B "$WORK/engine" -G Ninja \
   -DCST_CURL_STATIC_DIR="$PREFIX/lib" \
   -DCST_BUILD_JNI=ON \
   -DCST_BUILD_TUI=OFF -DCST_BUILD_WEBUI=ON -DCST_BUNDLE_BUSYBOX=OFF \
-  -DCST_EMBED_LAZYBOX=ON -DCST_LAZYBOX_LIB="$LB_A" >/dev/null
-cmake --build "$WORK/engine" -j"$JOBS" --target hermit_jni >/dev/null
+  -DCST_EMBED_LAZYBOX=ON -DCST_LAZYBOX_LIB="$LB_A"
+cmake --build "$WORK/engine" -j"$JOBS" --target hermit_jni
 SO="$WORK/engine/jni/libhermit.so"
 [[ -f "$SO" ]] || { echo "no libhermit.so from the CMake build" >&2; exit 1; }
 STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
@@ -111,7 +111,7 @@ echo "==> forge shell template"
 SHELL_APK="$ROOT/dist/forge-shell-$ABI.apk"
 if [[ ! -f "$SHELL_APK" ]]; then
   echo "    building $SHELL_APK"
-  bash "$ROOT/scripts/build_shell.sh" "$ABI" >/dev/null
+  bash "$ROOT/scripts/build_shell.sh" "$ABI"
 fi
 mkdir -p "$WORK/assets/forge"
 cp "$SHELL_APK" "$WORK/assets/forge/forge-shell.apk"

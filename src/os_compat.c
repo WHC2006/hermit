@@ -969,9 +969,10 @@ static int shell_argv(char *shell, size_t shell_sz, const char *cmd,
 int os_run_shell_ex(const char *cwd, const char *cmd, size_t max_out,
                     os_run_result_t *r, os_child_hook_fn child_hook,
                     void *ud) {
-#ifdef CST_HAS_LAZYBOX
-  /* Prefer in-process library capture when no child_hook (sandbox hook still
-   * needs a real child — fall through to self-exec). */
+#if defined(CST_HAS_LAZYBOX) && defined(__ANDROID__)
+  /* The APK process image is app_process, so self-exec cannot reach
+   * `hermit --lazybox-sh`. Capture in a child of the embedded interpreter.
+   * hermit_lazybox_run_c owns timeout, cancel, cap, and leftover children. */
   if (!child_hook) {
     extern int hermit_lazybox_run_c(const char *, const char *, size_t,
                                     os_run_result_t *);
@@ -979,6 +980,9 @@ int os_run_shell_ex(const char *cwd, const char *cmd, size_t max_out,
       return 0;
   }
 #endif
+  /* Desktop/unit-test path: os_run_capture_ex owns timeout, cancel, output
+   * cap, and leftover background children. Embed reaches lazybox by
+   * exec'ing `hermit --lazybox-sh -c` via shell_argv(). */
   char shell[OS_PATH_MAX];
   const char *argv[6];
   if (!r || shell_argv(shell, sizeof(shell), cmd, argv) != 0)
