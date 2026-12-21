@@ -24,6 +24,9 @@ import { hermitEvents } from "./hermit/events";
 import { TermPanel } from "./hermit/TermPanel";
 import { SetupSheet } from "./hermit/SetupSheet";
 import { Palette, type PaletteAction } from "./hermit/Palette";
+import { TraceView } from "./hermit/TraceView";
+import { useStickyScroll } from "./hermit/useStickyScroll";
+import { getTraceState, loadTrace, resetTrace, subscribeTrace } from "./hermit/trace";
 import {
   SIDEBAR_DEFAULT,
   SIDEBAR_DRAWER_BREAKPOINT,
@@ -151,6 +154,8 @@ export function App() {
   const sideAskThreadRef = useRef<HTMLDivElement | null>(null);
   const [viewTab, setViewTab] = useState<"chat" | "trace">("chat");
   const [rightW, setRightW] = useState(0);
+  const chatHostRef = useRef<HTMLDivElement | null>(null);
+  const chatSticky = useStickyScroll(chatHostRef);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [chatEpoch, setChatEpoch] = useState(0);
   const [threadEmpty, setThreadEmpty] = useState(true);
@@ -270,6 +275,20 @@ export function App() {
     const t = setInterval(() => void refresh(), 4000);
     return () => clearInterval(t);
   }, [refresh]);
+
+  /* Keep the trajectory store subscribed from app start (not only while the
+   * Trace tab is open), and reload its snapshot when the session changes. */
+  useEffect(() => subscribeTrace(() => {}), []);
+  useEffect(() => {
+    if (!sessionId) return;
+    const st = getTraceState();
+    if (st.session !== sessionId) {
+      resetTrace(sessionId);
+      void loadTrace(sessionId);
+    } else if (!st.loaded && !st.loading) {
+      void loadTrace(sessionId);
+    }
+  }, [sessionId]);
 
   /* Single EventBus fan-out: side-ask + PTY + main turn share one poll/SSE. */
   useEffect(() => {
@@ -812,11 +831,7 @@ export function App() {
               type="button"
               className={viewTab === "trace" ? "is-on" : ""}
               aria-pressed={viewTab === "trace"}
-              onClick={() => {
-                setViewTab("trace");
-                setRightOpen(true);
-                setRightTab("ctx");
-              }}
+              onClick={() => setViewTab("trace")}
             >
               轨迹
             </button>
@@ -962,7 +977,12 @@ export function App() {
       )}
 
       <div className="hermit-main">
-        <div className={`chat-host${threadEmpty ? " is-empty" : ""}`}>
+        <div
+          ref={chatHostRef}
+          className={`chat-host${threadEmpty ? " is-empty" : ""}${
+            viewTab === "trace" ? " is-hidden" : ""
+          }`}
+        >
           <AgentInterface
             key={`${sessionId || "none"}-${chatEpoch}`}
             llm={llm}
@@ -987,7 +1007,25 @@ export function App() {
               starters={[]}
             />
           </AgentInterface>
+          {chatSticky.showJump ? (
+            <button
+              type="button"
+              className="hermit-jump-bottom"
+              onClick={chatSticky.jumpToBottom}
+            >
+              ↓ 回到底部
+            </button>
+          ) : null}
         </div>
+
+        {viewTab === "trace" ? (
+          <div className="trace-host">
+            <TraceView
+              sessionId={sessionId}
+              onBackToChat={() => setViewTab("chat")}
+            />
+          </div>
+        ) : null}
 
         {rightOpen && rightW > 0 ? (
           <aside className="hermit-right" aria-label="右辅栏">

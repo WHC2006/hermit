@@ -30,6 +30,7 @@
 #include "cst_update.h"
 #include "cst_worktree.h"
 #include "cst_tools.h"
+#include "cst_trajectory.h"
 #include "cst_util.h"
 #include "cst_version.h"
 #include "cst_web_md.h"
@@ -113,6 +114,13 @@ typedef struct cst_webui_ctx {
   int busy;
   int op_busy;     /* a session/workspace/undo/compact/attach call runs */
   int turn_live;   /* the turn thread still uses w; cleared as it exits */
+  uint64_t run_id; /* increments at every accepted main turn */
+  int cur_turn, cur_step;
+  double turn_started_ms;
+  struct {
+    char id[CTL_MAX_ID];
+    double started_ms;
+  } tool_times[64];
   uint64_t req_id; /* permission/ask id counter */
   uint64_t perm_id;
   int perm_active, perm_answer;
@@ -222,6 +230,23 @@ static void wui_live_reset(wui_t *w) {
   pthread_mutex_unlock(&w->mu);
 }
 
+/* Trajectory anchors shared by every event of the running turn. */
+static void wui_run_meta(wui_t *w, cJSON *o) {
+  if (!w || !o)
+    return;
+  double now = os_wall_ms();
+  pthread_mutex_lock(&w->mu);
+  uint64_t run = w->run_id;
+  int turn = w->cur_turn;
+  int step = w->cur_step;
+  pthread_mutex_unlock(&w->mu);
+  if (run)
+    cJSON_AddNumberToObject(o, "run_id", (double)run);
+  cJSON_AddNumberToObject(o, "turn", turn);
+  cJSON_AddNumberToObject(o, "step", step);
+  cJSON_AddNumberToObject(o, "ts", now);
+}
+
 static void wui_emit_str(wui_t *w, const char *type, const char *key,
                          const char *val) {
   cJSON *o = cJSON_CreateObject();
@@ -245,6 +270,7 @@ static void wui_emit_text(wui_t *w, const char *type, const char *text,
   s[len] = 0;
   cJSON_AddStringToObject(o, "text", s);
   free(s);
+  wui_run_meta(w, o);
   wui_emit(w, type, o);
 }
 
@@ -343,6 +369,7 @@ static cJSON *wui_state_new(wui_t *w) {
         "assistant_delta", "think_delta", "assistant_html", "status", "tool",
         "tool_result",     "todo",        "permission",     "ask_user",
         "state",           "turn_begin",  "turn_end",       "error",
+        "step",            "trajectory",  "tool_schema",
         "session",         "resync",      "pty_out",        "pty_exit",
         "side_ask_turn_begin", "side_ask_delta", "side_ask_think_delta",
         "side_ask_tool", "side_ask_turn_end", "side_ask_discarded"};
@@ -362,6 +389,7 @@ static cJSON *wui_state_new(wui_t *w) {
   cJSON_AddBoolToObject(o, "plan_mode", cfg->plan_mode);
   cJSON_AddBoolToObject(o, "show_thinking", w->show_thinking);
   cJSON_AddBoolToObject(o, "status_busy", w->busy);
+  cJSON_AddNumberToObject(o, "run_id", (double)w->run_id);
   {
     cJSON *sa = cJSON_AddObjectToObject(o, "side_ask");
     /* Snapshot without w->mu: wui_emit already takes mu, and state may be
@@ -705,6 +733,9 @@ static char *wui_session_json(wui_t *w, int from) {
   cJSON_AddStringToObject(root, "session", sid);
   cJSON_AddNumberToObject(root, "seq", (double)seq);
   cJSON_AddBoolToObject(root, "busy", busy);
+  pthread_mutex_lock(&w->mu);
+  cJSON_AddNumberToObject(root, "run_id", (double)w->run_id);
+  pthread_mutex_unlock(&w->mu);
   /* The step's message was committed after all: the history has it. */
   if (live && n != live_msgs)
     live[0] = 0;
@@ -770,8 +801,12 @@ static void on_turn_begin(const char *user_text, void *ud) {
   w->turn_prompt = p;
   w->live_html.len = 0;
   w->live_msgs = cst_session_count(cst_agent_session(w->agent));
+  w->cur_turn = cst_agent_current_turn(w->agent) + 1;
+  w->cur_step = 0;
+  w->turn_started_ms = os_now_ms();
   pthread_mutex_unlock(&w->mu);
   cJSON_AddStringToObject(o, "text", user_text ? user_text : "");
+  wui_run_meta(w, o);
   wui_emit(w, "turn_begin", o);
 }
 
@@ -788,26 +823,82 @@ static void on_turn_end_hook(int rc, const char *err, void *ud) {
     cst_web_md_free(md);
   }
   wui_live_reset(w);
+  double dur_ms = 0;
   pthread_mutex_lock(&w->mu);
   free(w->turn_prompt);
   w->turn_prompt = NULL;
+  if (w->turn_started_ms > 0)
+    dur_ms = os_now_ms() - w->turn_started_ms;
   pthread_mutex_unlock(&w->mu);
   cJSON *o = cJSON_CreateObject();
   if (o) {
     cJSON_AddNumberToObject(o, "rc", rc);
     cJSON_AddStringToObject(o, "error", err ? err : "");
+    cJSON_AddNumberToObject(o, "duration_ms", dur_ms > 0 ? dur_ms : 0);
+    wui_run_meta(w, o);
     wui_emit(w, "turn_end", o);
   }
   wui_emit_state(w);
 }
 
 static void on_error_hook(const char *kind, const char *message, void *ud) {
+  wui_t *w = ud;
   cJSON *o = cJSON_CreateObject();
   if (!o)
     return;
   cJSON_AddStringToObject(o, "kind", kind ? kind : "");
   cJSON_AddStringToObject(o, "message", message ? message : "");
-  wui_emit((wui_t *)ud, "error", o);
+  wui_run_meta(w, o);
+  wui_emit(w, "error", o);
+}
+
+static void on_step_begin_hook(int turn, int step, void *ud) {
+  wui_t *w = ud;
+  pthread_mutex_lock(&w->mu);
+  w->cur_turn = turn;
+  w->cur_step = step;
+  pthread_mutex_unlock(&w->mu);
+}
+
+static void on_step_hook(const cst_step_info_t *info, void *ud) {
+  wui_t *w = ud;
+  if (!info)
+    return;
+  pthread_mutex_lock(&w->mu);
+  w->cur_turn = info->turn;
+  w->cur_step = info->step;
+  pthread_mutex_unlock(&w->mu);
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return;
+  cJSON_AddNumberToObject(o, "started_at", info->started_at);
+  cJSON_AddNumberToObject(o, "ended_at", info->ended_at);
+  cJSON_AddNumberToObject(o, "duration_ms", info->duration_ms);
+  if (info->ttft_ms >= 0)
+    cJSON_AddNumberToObject(o, "ttft_ms", info->ttft_ms);
+  else
+    cJSON_AddNullToObject(o, "ttft_ms");
+  cJSON_AddStringToObject(o, "model", info->model ? info->model : "");
+  cJSON_AddStringToObject(o, "protocol", info->protocol ? info->protocol : "");
+  cJSON_AddBoolToObject(o, "ok", info->ok);
+  cJSON_AddStringToObject(o, "finish_reason",
+                          info->finish_reason ? info->finish_reason : "");
+  if (info->error)
+    cJSON_AddStringToObject(o, "error", info->error);
+  cJSON *u = cJSON_AddObjectToObject(o, "usage");
+  if (u) {
+    cJSON_AddNumberToObject(u, "prompt", (double)info->prompt_tokens);
+    cJSON_AddNumberToObject(u, "completion", (double)info->completion_tokens);
+    cJSON_AddNumberToObject(u, "cached", (double)info->cached_tokens);
+    cJSON_AddNumberToObject(u, "cache_miss", (double)info->cache_miss_tokens);
+    cJSON_AddNumberToObject(u, "reasoning", (double)info->reasoning_tokens);
+    if (info->has_cost)
+      cJSON_AddNumberToObject(u, "cost", info->cost);
+    else
+      cJSON_AddNullToObject(u, "cost");
+  }
+  wui_run_meta(w, o);
+  wui_emit(w, "step", o);
 }
 
 static void on_assistant_delta(const char *text, size_t len, void *ud) {
@@ -847,6 +938,28 @@ static void on_tool_event(const char *phase, const ctl_tool_call_t *call,
   cJSON_AddStringToObject(o, "phase", phase ? phase : "");
   if (detail)
     cJSON_AddStringToObject(o, "detail", detail);
+  if (call && call->id[0] && phase && strcmp(phase, "run") == 0) {
+    pthread_mutex_lock(&w->mu);
+    int slot = -1;
+    for (int i = 0; i < 64; i++) {
+      if (!w->tool_times[i].id[0]) {
+        if (slot < 0)
+          slot = i;
+        continue;
+      }
+      if (strcmp(w->tool_times[i].id, call->id) == 0) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot >= 0) {
+      snprintf(w->tool_times[slot].id, sizeof(w->tool_times[slot].id), "%s",
+               call->id);
+      w->tool_times[slot].started_ms = os_now_ms();
+    }
+    pthread_mutex_unlock(&w->mu);
+  }
+  wui_run_meta(w, o);
   wui_emit(w, "tool", o);
 }
 
@@ -869,6 +982,24 @@ static void on_tool_result(const ctl_tool_call_t *call, const char *out,
   cJSON_AddNumberToObject(o, "bytes", (double)len);
   free(s);
   cJSON_AddNumberToObject(o, "exit", exit_code);
+  double dur = -1;
+  if (call && call->id[0]) {
+    pthread_mutex_lock(&w->mu);
+    for (int i = 0; i < 64; i++) {
+      if (w->tool_times[i].id[0] &&
+          strcmp(w->tool_times[i].id, call->id) == 0) {
+        dur = os_now_ms() - w->tool_times[i].started_ms;
+        w->tool_times[i].id[0] = 0;
+        break;
+      }
+    }
+    pthread_mutex_unlock(&w->mu);
+  }
+  if (dur >= 0)
+    cJSON_AddNumberToObject(o, "duration_ms", dur);
+  else
+    cJSON_AddNullToObject(o, "duration_ms");
+  wui_run_meta(w, o);
   wui_emit(w, "tool_result", o);
 }
 
@@ -1322,6 +1453,102 @@ static int h_session(cst_http_conn_t *c, void *ud) {
   return rc;
 }
 
+/* GET /api/trajectory?session=<id>: read-only projection of a transcript (and
+ * its optional metrics log). Without `session` (or with the open session's
+ * id) the live session is projected; `seq` is read before the projection so a
+ * client can apply only the SSE events that follow the snapshot. */
+static int h_trajectory(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  const cst_http_req_t *req = cst_http_request(c);
+  const cst_agent_config_t *cfg = cst_agent_config(w->agent);
+  char sid[128] = "";
+  cst_agent_session_id(w->agent, sid, sizeof(sid));
+  char want[160] = "";
+  int have_want = cst_http_query(req, "session", want, sizeof(want)) == 0 &&
+                  want[0];
+  int live = !have_want || strcmp(want, sid) == 0;
+
+  uint64_t seq = 0;
+  int busy = 0;
+  char metrics[OS_PATH_MAX];
+  metrics[0] = 0;
+  if (live) {
+    pthread_mutex_lock(&w->mu);
+    seq = w->seq;
+    busy = w->busy;
+    pthread_mutex_unlock(&w->mu);
+    cst_trajectory_metrics_path(cfg->workspace_root, sid, metrics,
+                                sizeof(metrics));
+  }
+
+  char *json = NULL;
+  if (live) {
+    json = cst_trajectory_json(cst_agent_session(w->agent), sid,
+                               metrics[0] ? metrics : NULL);
+  } else if (strchr(want, '/') || strchr(want, '\\') || strstr(want, "..")) {
+    return cst_http_send_err(c, 400, "invalid session");
+  } else {
+    cst_session_info_t in;
+    if (cst_agent_store_info(cfg->workspace_root, want, &in) != 0)
+      return cst_http_send_err(c, 404, "no such session");
+    char path[OS_PATH_MAX];
+    if (cst_agent_store_path_for_id(cfg->workspace_root, want, path,
+                                    sizeof(path)) != 0)
+      return cst_http_send_err(c, 404, "no such session");
+    if (cst_trajectory_metrics_path(cfg->workspace_root, want, metrics,
+                                    sizeof(metrics)) != 0)
+      metrics[0] = 0;
+    json = cst_trajectory_json_path(path, want,
+                                    metrics[0] ? metrics : NULL);
+    if (!json)
+      return cst_http_send_err(c, 404, "no such session");
+  }
+  if (!json)
+    return cst_http_send_err(c, 500, "out of memory");
+
+  cJSON *root = cJSON_Parse(json);
+  free(json);
+  if (!root)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON_DeleteItemFromObjectCaseSensitive(root, "seq");
+  cJSON_AddNumberToObject(root, "seq", (double)seq);
+  cJSON_DeleteItemFromObjectCaseSensitive(root, "busy");
+  cJSON_AddBoolToObject(root, "busy", live ? busy : 0);
+  json = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (!json)
+    return cst_http_send_err(c, 500, "out of memory");
+  int rc = cst_http_send_json(c, 200, json);
+  free(json);
+  return rc;
+}
+
+/* GET /api/tools: schema + metadata for every registered tool, used by the
+ * trajectory inspector's Schema tab. `active` reflects the current config
+ * (plan mode, /tools off, minimal profile, sub-agent depth). */
+static int h_tools(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  const cst_agent_config_t *cfg = cst_agent_config(w->agent);
+  cJSON *tools = cst_tools_detail_json(cfg);
+  if (!tools)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON *root = cJSON_CreateObject();
+  if (!root) {
+    cJSON_Delete(tools);
+    return cst_http_send_err(c, 500, "out of memory");
+  }
+  cJSON_AddStringToObject(root, "profile",
+                          cst_tool_profile_name(cfg ? cfg->tool_profile : 0));
+  cJSON_AddItemToObject(root, "tools", tools);
+  char *json = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (!json)
+    return cst_http_send_err(c, 500, "out of memory");
+  int rc = cst_http_send_json(c, 200, json);
+  free(json);
+  return rc;
+}
+
 static int h_events(cst_http_conn_t *c, void *ud) {
   wui_t *w = ud;
   const cst_http_req_t *req = cst_http_request(c);
@@ -1434,6 +1661,8 @@ static void *wui_turn_main(void *arg) {
   hooks.on_turn_begin = on_turn_begin;
   hooks.on_turn_end = on_turn_end_hook;
   hooks.on_error = on_error_hook;
+  hooks.on_step_begin = on_step_begin_hook;
+  hooks.on_step = on_step_hook;
   hooks.userdata = w;
   char err[512];
   err[0] = 0;
@@ -1466,6 +1695,11 @@ static int wui_start_turn(wui_t *w, const char *text, int claimed, char *err,
     return -1;
   }
   w->busy = 1;
+  w->run_id++;
+  w->cur_turn = 0;
+  w->cur_step = 0;
+  w->turn_started_ms = 0;
+  memset(w->tool_times, 0, sizeof(w->tool_times));
   if (w->md) {
     cst_web_md_free(w->md);
     w->md = NULL;
@@ -1877,8 +2111,14 @@ static int h_turn(cst_http_conn_t *c, void *ud) {
   cJSON_Delete(body);
   if (rc != 0)
     return cst_http_send_err(c, 409, err);
-  return cst_http_send_str(c, 202, "application/json; charset=utf-8",
-                           "{\"ok\":true}");
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON_AddBoolToObject(o, "ok", 1);
+  pthread_mutex_lock(&w->mu);
+  cJSON_AddNumberToObject(o, "run_id", (double)w->run_id);
+  pthread_mutex_unlock(&w->mu);
+  return wui_send_obj(c, 202, o);
 }
 
 /* The agent is not locked: switching sessions, the workspace, undo, compact
@@ -2287,6 +2527,9 @@ static int h_retry(cst_http_conn_t *c, void *ud) {
     cJSON_Delete(o);
     return cst_http_send_err(c, 500, err);
   }
+  pthread_mutex_lock(&w->mu);
+  cJSON_AddNumberToObject(o, "run_id", (double)w->run_id);
+  pthread_mutex_unlock(&w->mu);
   return wui_send_obj(c, 202, o);
 }
 
@@ -3917,6 +4160,8 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
       {"POST", "/api/jobs/cancel", h_job_cancel, 0},
       {"POST", "/api/worktree", h_worktree, 0},
       {"GET", "/api/session", h_session, 0},
+      {"GET", "/api/trajectory", h_trajectory, 0},
+      {"GET", "/api/tools", h_tools, 0},
       {"GET", "/api/events", h_events, 0},
       {"GET", "/api/sessions", h_sessions, 0},
       {"POST", "/api/sessions/new", h_session_new, 0},

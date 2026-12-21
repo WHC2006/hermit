@@ -23,6 +23,10 @@ typedef struct {
   volatile int cancel;
   unsigned long revision;
   double started_ms, finished_ms;
+  /* Wall-clock ms (Unix epoch) for display/alignment with transcripts; the
+   * monotonic pair above stays for durations and timeouts. Persisted so a
+   * trajectory can show a job's start/end after the process restarts. */
+  double started_wall_ms, ended_wall_ms;
   /* When a cancel found this job running and non-interruptible: see
    * protect_or_cancel_locked. 0 means "no protected cancel pending". */
   double protected_ms;
@@ -137,12 +141,29 @@ static cJSON *job_json(job_t *j) {
   cJSON_AddBoolToObject(o, "interruptible", j->interruptible);
   cJSON_AddNumberToObject(o, "revision", j->revision);
   cJSON_AddNumberToObject(o, "exit_code", j->exit_code);
-  if (j->started_ms > 0 && j->finished_ms >= j->started_ms)
+  if (j->started_wall_ms > 0)
+    cJSON_AddNumberToObject(o, "started_at", j->started_wall_ms);
+  else
+    cJSON_AddNullToObject(o, "started_at");
+  if (j->started_wall_ms > 0 && j->ended_wall_ms >= j->started_wall_ms)
+    cJSON_AddNumberToObject(o, "ended_at", j->ended_wall_ms);
+  else
+    cJSON_AddNullToObject(o, "ended_at");
+  if (j->started_wall_ms > 0 && j->finished &&
+      j->ended_wall_ms >= j->started_wall_ms)
+    cJSON_AddNumberToObject(o, "duration_ms",
+                            j->ended_wall_ms - j->started_wall_ms);
+  else if (j->started_ms > 0 && j->finished_ms >= j->started_ms)
     cJSON_AddNumberToObject(o, "duration_ms",
                             (double)(j->finished_ms - j->started_ms));
   /* A job that is still running has no duration yet, and that is exactly the
    * number someone staring at a stuck job needs. */
-  else if (j->started_ms > 0)
+  else if (!j->finished && j->started_wall_ms > 0)
+    cJSON_AddNumberToObject(o, "running_ms",
+                            os_wall_ms() - j->started_wall_ms > 0
+                                ? os_wall_ms() - j->started_wall_ms
+                                : 0);
+  else if (!j->finished && j->started_ms > 0)
     cJSON_AddNumberToObject(o, "running_ms", os_now_ms() - j->started_ms);
   const char *out = j->output ? j->output : j->live.buf ? j->live.buf : "";
   size_t full = strlen(out);
@@ -250,6 +271,14 @@ cst_runtime_t *cst_runtime_open(const char *session) {
         if (cJSON_IsNumber(v)) job->revision = (unsigned long)v->valuedouble;
         v = cJSON_GetObjectItemCaseSensitive(j, "exit_code");
         if (cJSON_IsNumber(v)) job->exit_code = v->valueint;
+        v = cJSON_GetObjectItemCaseSensitive(j, "started_at");
+        if (cJSON_IsNumber(v)) job->started_wall_ms = v->valuedouble;
+        v = cJSON_GetObjectItemCaseSensitive(j, "ended_at");
+        if (cJSON_IsNumber(v)) job->ended_wall_ms = v->valuedouble;
+        v = cJSON_GetObjectItemCaseSensitive(j, "duration_ms");
+        if (cJSON_IsNumber(v) && job->started_wall_ms > 0 &&
+            job->ended_wall_ms <= 0)
+          job->ended_wall_ms = job->started_wall_ms + v->valuedouble;
         const char *keys[] = {"job_id", "kind", "resource", "output"};
         char *fields[] = {job->id, job->kind, job->resource};
         size_t sizes[] = {sizeof(job->id), sizeof(job->kind), sizeof(job->resource)};
@@ -470,7 +499,10 @@ static void *job_main(void *p) {
   int cancelled = j->cancel || r->closing;
   snprintf(j->status, sizeof(j->status), "%s", cancelled ? "cancelled" : "running");
   j->started_ms = os_now_ms();
-  event_locked(r, "job_started", j->id); pthread_mutex_unlock(&r->mu);
+  j->started_wall_ms = os_wall_ms();
+  event_locked(r, "job_started", j->id);
+  save_locked(r); /* persist start time for trajectory/job_read after reload */
+  pthread_mutex_unlock(&r->mu);
   cst_tool_result_t result = {0};
   int rc = -1;
   os_output_observer_t observer = {job_output, j};
@@ -493,6 +525,9 @@ static void *job_main(void *p) {
   FILE *file = fopen(artifact, "wb"); if (file) { fputs(j->output ? j->output : "", file); fclose(file); }
   j->finished = 1;
   j->finished_ms = os_now_ms();
+  j->ended_wall_ms = os_wall_ms();
+  if (j->ended_wall_ms < j->started_wall_ms)
+    j->ended_wall_ms = j->started_wall_ms;
   if (j->exit_code == 124 && !j->cause[0]) snprintf(j->cause, sizeof(j->cause), "timeout");
   snprintf(j->status, sizeof(j->status), "%s", j->exit_code == 130 ? "cancelled" : j->exit_code ? "failed" : "completed");
   snprintf(artifact, sizeof(artifact), "%s.%s.json", r->path, j->id);

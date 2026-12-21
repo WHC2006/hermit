@@ -3,12 +3,10 @@ import type { ChatLLM, Message, StreamProtocolAdapter } from "@openuidev/react-u
 import { ApiError, hermitApi } from "./api";
 import { hermitEvents, type HermitEvent } from "./events";
 import {
-  appendThink,
-  applyToolResult,
+  ASSISTANT_PLACEHOLDER,
   beginTurn,
-  endThink,
+  bindRun,
   finishTurn,
-  upsertTool,
 } from "./timeline";
 
 /** NDJSON of AG-UI events — our streamProtocol parses line by line. */
@@ -71,14 +69,20 @@ function emitActivity(text: string) {
   }
 }
 
-/** Zero-width space: creates an AG-UI assistant message so our rail can mount
- * before the first prose token, without polluting the visible answer. */
-const PLACEHOLDER = "\u200b";
+/** Invisible marker carrying OpenUI Lang syntax so the streaming assistant
+ * message (and its process chain) mounts before the first prose token.
+ * HermitAssistantMessage strips it before rendering. */
+const PLACEHOLDER = ASSISTANT_PLACEHOLDER;
 
 /**
  * ChatLLM that drives Hermit's cst-webui/1 turn + SSE.
- * Prose → AG-UI TEXT_MESSAGE_*; think/tool → TurnTimeline side store
+ * Prose → AG-UI TEXT_MESSAGE_*; think/tool → unified trace store
  * (rendered by HermitAssistantMessage).
+ *
+ * The SSE subscription is established BEFORE POST /api/turn and events are
+ * buffered until the server returns run_id, then replayed in order. That
+ * closes the race where the first think_delta/tool frames arrived before the
+ * old post-await subscribe() call.
  */
 export function createHermitLLM(): ChatLLM {
   return {
@@ -92,6 +96,7 @@ export function createHermitLLM(): ChatLLM {
         async start(controller) {
           let aguiStarted = false;
           let placeholderSent = false;
+          let closed = false;
 
           const ensureAgui = () => {
             if (aguiStarted) return;
@@ -115,6 +120,17 @@ export function createHermitLLM(): ChatLLM {
             placeholderSent = true;
           };
 
+          const closeStream = () => {
+            if (closed) return;
+            closed = true;
+            try {
+              controller.close();
+            } catch {
+              /* already closed */
+            }
+            emitActivity("");
+          };
+
           const fail = (msg: string) => {
             beginTurn(messageId);
             ensureAgui();
@@ -127,8 +143,7 @@ export function createHermitLLM(): ChatLLM {
               type: EventType.TEXT_MESSAGE_END,
               messageId,
             });
-            controller.close();
-            emitActivity("");
+            closeStream();
           };
 
           if (!text) {
@@ -152,25 +167,20 @@ export function createHermitLLM(): ChatLLM {
             /* fresh connection */
           }
 
-          try {
-            await hermitApi.turn(text);
-          } catch (e) {
-            if (e instanceof ApiError && e.needKey) {
-              try {
-                window.dispatchEvent(new Event("hermit-need-key"));
-              } catch {
-                /* ignore */
-              }
-              fail(
-                "Hermit 需要 API key。请在本页配置，或用 --provider / --api-key 启动。",
-              );
-              return;
-            }
-            fail(e instanceof Error ? e.message : String(e));
-            return;
-          }
+          /* Subscribe first, remember the pre-turn seq boundary, then POST. */
+          const baselineSeq = hermitEvents().currentSeq();
+          let runId: number | null = null;
+          const buffered: HermitEvent[] = [];
+          let ended = false;
 
-          emitActivity("运行中…");
+          const accepted = (ev: HermitEvent): boolean => {
+            const seq = typeof ev.seq === "number" ? ev.seq : null;
+            if (seq != null && seq <= baselineSeq) return false;
+            if (runId != null && ev.run_id != null) {
+              if (Number(ev.run_id) !== runId) return false;
+            }
+            return true;
+          };
 
           const prose = (delta: string) => {
             ensureAgui();
@@ -181,26 +191,20 @@ export function createHermitLLM(): ChatLLM {
             });
           };
 
-          let ended = false;
           const handleEvent = (ev: HermitEvent) => {
             const type = String(ev.type || "");
             if (type === "assistant_delta" && typeof ev.text === "string") {
-              endThink(messageId);
               prose(ev.text);
             } else if (type === "think_delta" && typeof ev.text === "string") {
               ensureMounted();
-              appendThink(messageId, ev.text);
               emitActivity("思考中…");
             } else if (type === "tool") {
               ensureMounted();
-              endThink(messageId);
-              upsertTool(messageId, ev);
               const name = String(ev.name || "tool");
               const phase = String(ev.phase || "…");
               emitActivity(`工具 ${name} · ${phase}`);
             } else if (type === "tool_result") {
               ensureMounted();
-              applyToolResult(messageId, ev);
               emitActivity(`工具 ${String(ev.name || "tool")} 完成`);
             } else if (type === "status" && typeof ev.message === "string") {
               emitActivity(ev.message);
@@ -227,19 +231,56 @@ export function createHermitLLM(): ChatLLM {
                 `\n[error] ${String(ev.message || ev.error || "unknown")}\n`,
               );
             } else if (type === "turn_end") {
-              endThink(messageId);
               finishTurn(messageId);
               ended = true;
             }
           };
 
-          const unsub = hermitEvents().subscribe(handleEvent);
+          const unsub = hermitEvents().subscribe((ev) => {
+            if (runId == null) {
+              buffered.push(ev);
+              return;
+            }
+            if (accepted(ev)) handleEvent(ev);
+          });
           const onAbort = () => {
             void hermitApi.cancel().catch(() => {});
           };
           signal?.addEventListener("abort", onAbort);
 
           try {
+            let resp: { ok?: boolean; run_id?: number };
+            try {
+              resp = await hermitApi.turn(text);
+            } catch (e) {
+              if (e instanceof ApiError && e.needKey) {
+                try {
+                  window.dispatchEvent(new Event("hermit-need-key"));
+                } catch {
+                  /* ignore */
+                }
+                fail(
+                  "Hermit 需要 API key。请在本页配置，或用 --provider / --api-key 启动。",
+                );
+                return;
+              }
+              fail(e instanceof Error ? e.message : String(e));
+              return;
+            }
+
+            runId =
+              typeof resp?.run_id === "number" && Number.isFinite(resp.run_id)
+                ? resp.run_id
+                : null;
+            if (runId != null) bindRun(messageId, runId);
+            emitActivity("运行中…");
+
+            /* Replay everything that arrived between subscribe and POST ack. */
+            for (const ev of buffered.splice(0)) {
+              if (accepted(ev)) handleEvent(ev);
+            }
+            buffered.length = 0;
+
             const deadline = Date.now() + 30 * 60 * 1000;
             while (!ended && !signal?.aborted) {
               if (Date.now() > deadline) throw new Error("turn timeout");
@@ -253,8 +294,7 @@ export function createHermitLLM(): ChatLLM {
                   messageId,
                 });
               }
-              emitActivity("");
-              controller.close();
+              closeStream();
               return;
             }
             finishTurn(messageId);
@@ -263,8 +303,7 @@ export function createHermitLLM(): ChatLLM {
               type: EventType.TEXT_MESSAGE_END,
               messageId,
             });
-            emitActivity("");
-            controller.close();
+            closeStream();
           } catch (e) {
             if (signal?.aborted) {
               finishTurn(messageId);
@@ -274,8 +313,7 @@ export function createHermitLLM(): ChatLLM {
                   messageId,
                 });
               }
-              emitActivity("");
-              controller.close();
+              closeStream();
               return;
             }
             fail(e instanceof Error ? e.message : String(e));

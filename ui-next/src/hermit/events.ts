@@ -74,7 +74,7 @@ class HermitEventBus {
   private listeners = new Set<Listener>();
   private started = false;
   private stopped = false;
-  private lastSeq = 0;
+  private seenSeq = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private ctrl: AbortController | null = null;
   private nativeTail = { v: "" };
@@ -86,6 +86,11 @@ class HermitEventBus {
     return () => {
       this.listeners.delete(fn);
     };
+  }
+
+  /** Highest SSE seq seen so far; used to bound replay windows. */
+  currentSeq(): number {
+    return this.seenSeq;
   }
 
   /** Wait until predicate matches or signal aborts / timeout. */
@@ -121,7 +126,7 @@ class HermitEventBus {
   }
 
   private emit(ev: HermitEvent) {
-    if (typeof ev.seq === "number" && ev.seq > this.lastSeq) this.lastSeq = ev.seq;
+    if (typeof ev.seq === "number" && ev.seq > this.seenSeq) this.seenSeq = ev.seq;
     for (const fn of [...this.listeners]) {
       try {
         fn(ev);
@@ -175,7 +180,7 @@ class HermitEventBus {
     while (!this.stopped) {
       this.ctrl = new AbortController();
       try {
-        const r = await fetch(eventsUrl(this.lastSeq), {
+        const r = await fetch(eventsUrl(this.seenSeq), {
           headers: {
             Accept: "text/event-stream",
             ...(token() ? { Authorization: `Bearer ${token()}` } : {}),

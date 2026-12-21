@@ -56,8 +56,9 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 | `POST /api/settings` | 工作模式（coding/general/math）等运行设置 |
 | `GET /api/providers` / `POST /api/provider` | 提供商列表、切换、API key、API 地址覆盖 |
 | `GET /api/models` | 模型列表与能力（按需 `refresh=1` 拉取） |
-| `POST /api/turn` | 发消息 |
-| `GET /api/events` | SSE → 正文走 AG-UI `TEXT_MESSAGE_*`；`think_delta` / `tool` / `tool_result` → 对话内 TurnTimeline |
+| `POST /api/turn` | 发消息（返回 `run_id`，用于过滤本轮 SSE） |
+| `GET /api/events` | SSE → 正文走 AG-UI `TEXT_MESSAGE_*`；`think_delta` / `tool` / `tool_result` / `step` → 统一轨迹 store 与对话内过程链 |
+| `GET /api/trajectory` | 只读轨迹投影：按轮次/步骤恢复与实时更新轨迹页及对话过程链 |
 | `POST /api/cancel` | 中止（AbortSignal） |
 | `GET /api/sessions` / `POST …/new` / `…/switch` | 线程列表与切换 |
 | `GET /api/session` | 历史消息灌入 OpenUI storage |
@@ -78,18 +79,22 @@ cd ui-next && npm install && npm run build   # 产出 web/ui-next.*
 
 源码对照：`internal/dsh-source-palette.md`、`docs/dsh-layout-breakdown.md`。
 
-## 对话内过程轨（P0）
+## 对话内过程轨与轨迹页（P0）
 
-- `think_delta` / `tool` / `tool_result` → **一条**可展开过程链（`已完成，用时 Ns` / 运行中）
+- 先订阅 `/api/events` 并缓冲，再 `POST /api/turn`，按返回的 `run_id` 回放/过滤，首包 `think_delta`/`tool` 不再丢失
+- `think_delta` / `tool` / `tool_result` / `step` → **一条**可展开过程链（`已完成，用时 Ns` / 运行中）；流式期间思考块保持展开
 - 展开后可见思考与运行命令/工具卡；写文件类另出编辑条；正文只吃 `assistant_delta`
-- 实现：`HermitAssistantMessage` + `hermit/timeline.ts`；OpenUI 原生 `ToolCallTimeline` 关闭
+- 实现：`hermit/trace.ts` 统一轨迹响应式 store（rAF 批处理）、`hermit/timeline.ts` 从 store 派生、`hermit/llm.ts` 订阅回放、`HermitAssistantMessage`；OpenUI 原生 `ToolCallTimeline` 关闭
+- 自管跟随滚动：`hermit/useStickyScroll.ts` 用 `ResizeObserver`/`MutationObserver` 监听真实滚动容器，距底 64px 内吸底；用户上滚/触摸上滑/按键上滚即暂停，暂停时显示「回到底部」按钮；对话与轨迹共用
+- 顶栏「轨迹」页（`TraceView.tsx`）：固定时间概览（三泳道、序列/真实时间、悬停详情、拖选聚焦）、按轮次/步骤分组的可折叠记录表（搜索、类型筛选、虚拟分页）、侧边检查器（概览/输入/输出/思考/原始 JSON、复制、附件、耗时/TTFT/token/退出码）；刷新与会话切换从 `/api/trajectory` 恢复，实时事件按 `seq` 增量应用；窄屏检查器改为抽屉
+- 对话内历史过程链从轨迹快照恢复（消息索引 `a-<i>` 关联）；没有 metrics 的旧会话正常展示记录，计时/用量留空
 - 主题：`useThemeModePreference`（默认深色）→ OpenUI `theme.mode`
 
 ## 仍缺（预览边界）
 
 - permission / ask_user 完整交互（现有简易审批条）
 - `assistant_html` 富文本（现用 Markdown 渲染 delta 文本）
-- 历史重建含 think/tool 结构（今会话快照仍偏扁平）
+- 子代理嵌套轨迹、live-only 原始工具结果订阅、系统提示词/工具 Schema 变更对照（见计划边界）
 - OpenUI Lang / GenUI 组件库（Hermit 编码回复不是 OpenUI Lang）
 - 运行设置 / 权限 / 扩展 / 工作区 / 任务面板（目前以 SetupSheet 的模型服务与运行选项为主）
 

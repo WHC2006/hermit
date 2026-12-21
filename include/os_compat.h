@@ -68,6 +68,9 @@ int os_mkstemp(char *out, size_t out_sz, const char *prefix);
 /* Directory containing the running executable (for bundled busybox).
  * Call os_set_prog_path(argv[0]) early on Unix/Termux as fallback. */
 void os_set_prog_path(const char *argv0);
+/* Wall-clock time as milliseconds since the Unix epoch (for stored/displayed
+ * timestamps). Use os_now_ms() for elapsed-time measurements. */
+double os_wall_ms(void);
 int os_exe_dir(char *out, size_t out_sz);
 /* Full path of the running executable, as the OS reports it. The name comes
  * from the process image, not from a compiled-in guess, so the same code

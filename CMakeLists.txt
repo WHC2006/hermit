@@ -161,6 +161,7 @@ set(CST_CORE_SOURCES
   src/prompt_build.c
   src/request_build.c
   src/agent_store.c
+  src/trajectory.c
   src/json_baseline.c
   src/creds.c
   src/provider_switch.c
@@ -615,7 +616,7 @@ endforeach()
 
 # Tests that link the whole core (no TUI).
 set(_CST_CORE_TESTS test_llm_body test_llm_anthropic test_llm_gemini test_llm_retry test_prefix_stable test_sse_decode
-    test_apply_patch test_session_roundtrip test_store test_attach
+    test_apply_patch test_session_roundtrip test_trajectory test_store test_attach
     test_slash_rule test_artifacts
     test_shell test_diff test_tools_fs test_tools_ext test_exa test_refactor
     test_registry

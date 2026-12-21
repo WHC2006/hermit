@@ -15,16 +15,26 @@ function mapMsg(m: HermitMessage, i: number): Message | null {
       : typeof m.text === "string"
         ? m.text
         : "";
+  /* Internal injected notes (task controls, compaction markers) belong to the
+   * trajectory projection, not the visible conversation. */
+  if (m.note || m.tool_result) return null;
   if (role === "user") {
     return { id: `u-${i}`, role: "user", content } as UserMessage;
   }
   if (role === "assistant" || role === "bot") {
-    /* Skip empty tool-only frames; keep prose. */
-    if (!content.trim() && m.tool_calls) return null;
+    /* Keep tool-only/thinking-only steps: their process chain is restored
+     * from /api/trajectory by message index (`a-${i}`), so dropping the
+     * message here would hide history after refresh. ZWSP keeps the bubble
+     * mounted while HermitAssistantMessage renders no prose for it. */
+    const hasSteps =
+      !!m.reasoning ||
+      !!m.tool_calls ||
+      (Array.isArray(m.tool_calls) && m.tool_calls.length > 0);
+    if (!content.trim() && !hasSteps) return null;
     return {
       id: `a-${i}`,
       role: "assistant",
-      content: content || "(tool call)",
+      content: content || "\u200b",
     } as Message;
   }
   return null;

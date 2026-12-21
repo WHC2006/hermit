@@ -330,6 +330,36 @@ try:
           "ctl: the result is flagged with out/exit (%s)" % r)
     check(r and r[0]["content"] not in prompts(base), "ctl: the result is not a prompt")
     call(base, "/api/settings", {"protocol": "native-eos"})
+
+    # 11. trajectory projection: tool pairing survives reopen, and sessions are isolated
+    cur2 = call(base, "/api/state")[1].get("session")
+    tr = call(base, "/api/trajectory")[1]
+    recs = [r for t in tr.get("turns", []) for r in t.get("records", [])]
+    tools = {r.get("call_id"): r for r in recs if r.get("kind") == "tool"}
+    check("c1" in tools and "t1" in tools, "trajectory pairs both native and ctl tool calls: %s" % list(tools))
+    check(all(r.get("result") and "你好世界" in r.get("result", "") and r.get("exit") == 0
+              for k, r in tools.items() if k in ("c1", "t1")),
+          "trajectory tool results carry the unframed output and exit")
+    check(tr.get("session") == cur2 and isinstance(tr.get("seq"), int)
+          and tr.get("version") == 1, "trajectory snapshot matches the live session")
+    check(all("duration_ms" in r for r in recs if r.get("kind") == "reasoning"),
+          "trajectory records expose timing fields (null when unknown)")
+    check(isinstance(tr.get("jobs"), list), "trajectory carries a jobs array")
+    tools_d = call(base, "/api/tools")[1]
+    tool_map = {t.get("name"): t for t in tools_d.get("tools", [])}
+    check("read_file" in tool_map and "path" in tool_map["read_file"].get("parameters", {}).get("properties", {}),
+          "/api/tools exposes read_file schema")
+    code, d = call(base, "/api/sessions/new", {})
+    other = d.get("id")
+    empty = call(base, "/api/trajectory")[1]
+    old = call(base, "/api/trajectory?session=" + str(cur2))[1]
+    old_recs = [r for t in old.get("turns", []) for r in t.get("records", [])]
+    check(code == 200 and other and empty.get("session") == other and empty.get("turns") == [],
+          "a new session has an empty trajectory")
+    check(old.get("session") == cur2 and any(r.get("kind") == "tool" and r.get("call_id") == "t1"
+                                             for r in old_recs),
+          "the previous session keeps its own trajectory by id")
+    check(call(base, "/api/trajectory?session=nope")[0] == 404, "trajectory of an unknown session: 404")
     sse.close()
 finally:
     proc.terminate()

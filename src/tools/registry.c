@@ -867,6 +867,82 @@ void *cst_tools_schema_cfg(const cst_agent_config_t *cfg) {
 
 void *cst_tools_schema(void) { return cst_tools_schema_cfg(NULL); }
 
+/* JSON Schema object for one tool (static params or dynamic schema_json). */
+static cJSON *tool_parameters_schema(const cst_tool_def_t *t) {
+  cJSON *schema = tool_schema(t);
+  if (schema)
+    return schema;
+  schema = cJSON_CreateObject();
+  if (!schema)
+    return NULL;
+  cJSON_AddStringToObject(schema, "type", "object");
+  cJSON *props = cJSON_AddObjectToObject(schema, "properties");
+  cJSON *req = cJSON_AddArrayToObject(schema, "required");
+  for (int k = 0; k < CST_TOOL_MAX_PARAMS && t->params[k].name; k++) {
+    const cst_tool_param_t *pp = &t->params[k];
+    cJSON *p = cJSON_AddObjectToObject(props, pp->name);
+    if (!p)
+      continue;
+    cJSON_AddStringToObject(p, "type", pp->type ? pp->type : "string");
+    if (pp->desc)
+      cJSON_AddStringToObject(p, "description", pp->desc);
+    if (pp->required)
+      cJSON_AddItemToArray(req, cJSON_CreateString(pp->name));
+  }
+  return schema;
+}
+
+void *cst_tools_detail_json(const cst_agent_config_t *cfg) {
+  cJSON *arr = cJSON_CreateArray();
+  if (!arr)
+    return NULL;
+  int n = cst_tool_count();
+  const cst_tool_def_t **order =
+      calloc((size_t)(n ? n : 1), sizeof(*order));
+  if (!order) {
+    cJSON_Delete(arr);
+    return NULL;
+  }
+  int nb = 0, no = 0;
+  for (int i = 0; i < n; i++) {
+    const cst_tool_def_t *t = cst_tool_at(i);
+    if (t && !is_external(t))
+      order[no++] = t;
+  }
+  nb = no;
+  for (int i = 0; i < n; i++) {
+    const cst_tool_def_t *t = cst_tool_at(i);
+    if (t && is_external(t))
+      order[no++] = t;
+  }
+  qsort(order + nb, (size_t)(no - nb), sizeof(*order), by_name);
+  for (int i = 0; i < no; i++) {
+    const cst_tool_def_t *t = order[i];
+    cJSON *o = cJSON_CreateObject();
+    if (!o)
+      continue;
+    cJSON_AddStringToObject(o, "name", t->name);
+    cJSON_AddStringToObject(o, "desc",
+                            t->desc ? t->desc : (t->min_desc ? t->min_desc : ""));
+    cJSON_AddStringToObject(o, "perm", cst_tool_perm_name(t));
+    cJSON_AddStringToObject(o, "owner", t->owner ? t->owner : "builtin");
+    cJSON_AddStringToObject(o, "source",
+                            is_external(t) ? "external" : "builtin");
+    cJSON_AddBoolToObject(o, "active", cst_tool_active(cfg, t));
+    char why[128] = "";
+    int avail = cst_tool_available(t, why, sizeof(why)) == 0;
+    cJSON_AddBoolToObject(o, "available", avail);
+    if (!avail && why[0])
+      cJSON_AddStringToObject(o, "why", why);
+    cJSON *schema = tool_parameters_schema(t);
+    if (schema)
+      cJSON_AddItemToObject(o, "parameters", schema);
+    cJSON_AddItemToArray(arr, o);
+  }
+  free(order);
+  return arr;
+}
+
 char *cst_tools_prompt(const cst_agent_config_t *cfg) {
   cst_buf_t b = {0};
   cst_buf_puts(&b, "Tools:\n");

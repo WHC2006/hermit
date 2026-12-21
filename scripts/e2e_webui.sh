@@ -95,6 +95,30 @@ curl -fsS --max-time 5 "$BASE/api/state" > "$WORK/state.json" || fail "GET /api/
 grep -q '"protocol":"cst-webui/1"' "$WORK/state.json" || fail "state has no protocol tag"
 grep -q '"capabilities"' "$WORK/state.json" || fail "state has no capabilities"
 grep -q '"session":' "$WORK/state.json" || fail "state has no session id"
+grep -q '"trajectory"' "$WORK/state.json" || fail "capabilities missing trajectory"
+grep -q '"step"' "$WORK/state.json" || fail "capabilities missing step"
+grep -q '"tool_schema"' "$WORK/state.json" || fail "capabilities missing tool_schema"
+
+# 1b. tool schema discovery for the trajectory inspector
+curl -fsS --max-time 5 "$BASE/api/tools" > "$WORK/tools.json" ||
+  fail "GET /api/tools"
+grep -q '"name":"read_file"' "$WORK/tools.json" || fail "/api/tools missing read_file"
+grep -q '"parameters":' "$WORK/tools.json" || fail "/api/tools missing schema parameters"
+if command -v python3 > /dev/null; then
+  python3 - "$WORK/tools.json" <<'PY' || fail "/api/tools payload is malformed"
+import json, sys
+d = json.load(open(sys.argv[1]))
+tools = {t["name"]: t for t in d["tools"]}
+assert d.get("profile") in ("default", "minimal")
+t = tools["read_file"]
+assert t["active"] is True and t["available"] is True
+assert t["perm"] == "read" and isinstance(t["desc"], str) and t["desc"]
+props = t["parameters"]["properties"]
+assert props["path"]["type"] == "string" and props["path"].get("description")
+assert "path" in t["parameters"]["required"]
+assert tools["run_shell"]["parameters"]["properties"]["cmd"]["type"] == "string"
+PY
+fi
 
 # 2. an unknown route is a 404, an oversized body a 413
 code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE/api/does-not-exist")"
@@ -112,6 +136,7 @@ code="$(curl -s -o "$WORK/turn.json" -w '%{http_code}' --max-time 5 \
         -X POST -H 'Content-Type: application/json' \
         --data '{"text":"e2e: what is in the workspace?"}' "$BASE/api/turn")"
 [ "$code" = "202" ] || fail "POST /api/turn returned $code"
+grep -q '"run_id":[0-9]' "$WORK/turn.json" || fail "POST /api/turn has no run_id"
 
 i=0
 while [ $i -lt 450 ]; do
@@ -125,6 +150,13 @@ grep -q "event: turn_begin" "$EVENTS" || fail "no turn_begin event"
 grep -q "event: assistant_html" "$EVENTS" || fail "no assistant markdown was streamed"
 grep -q "event: tool" "$EVENTS" || fail "no tool event was streamed"
 grep -q '"rc":0' "$EVENTS" || fail "the turn did not end with rc=0"
+# SSE trajectory metadata: every turn event is anchored to run/turn/step/ts,
+# and each completed model request emits a `step` event.
+grep -q '"run_id":[0-9]' "$EVENTS" || fail "SSE events have no run_id"
+grep -q '"turn":1' "$EVENTS" || fail "SSE events have no turn anchor"
+grep -q '"step":[0-9]' "$EVENTS" || fail "SSE events have no step anchor"
+grep -q '"ts":[0-9]' "$EVENTS" || fail "SSE events have no ts anchor"
+grep -q '^event: step' "$EVENTS" || fail "no step event was streamed"
 
 # 4. the session on disk matches what the UI would draw
 curl -fsS --max-time 5 "$BASE/api/session" > "$WORK/session.json" || fail "GET /api/session"
@@ -138,6 +170,46 @@ grep -q '"seq":[0-9]' "$WORK/session.json" || fail "the session snapshot has no 
 grep -q '"busy":false' "$WORK/session.json" || fail "the finished turn is still busy in the snapshot"
 [ "$SID" = "$(sid_of "$WORK/state.json")" ] ||
   fail "the snapshot and the state name different sessions"
+
+# 4b. the trajectory projection: one read-only snapshot per session
+curl -fsS --max-time 5 "$BASE/api/trajectory" > "$WORK/trajectory.json" ||
+  fail "GET /api/trajectory"
+grep -q '"version":1' "$WORK/trajectory.json" || fail "trajectory has no version"
+grep -q "\"session\":\"$SID\"" "$WORK/trajectory.json" || fail "trajectory names another session"
+grep -q '"turns":\[' "$WORK/trajectory.json" || fail "trajectory has no turns"
+grep -q '"kind":"user"' "$WORK/trajectory.json" || fail "trajectory has no user record"
+grep -q '"kind":"assistant"' "$WORK/trajectory.json" || fail "trajectory has no assistant record"
+grep -q '"kind":"tool"' "$WORK/trajectory.json" || fail "trajectory has no tool record"
+grep -q '"name":"read_file"' "$WORK/trajectory.json" || fail "trajectory has no read_file tool"
+grep -q '"result":"' "$WORK/trajectory.json" || fail "tool record has no paired result"
+grep -q '"requests":\[' "$WORK/trajectory.json" || fail "trajectory has no requests"
+grep -q '"duration_ms":' "$WORK/trajectory.json" || fail "trajectory has no timing"
+code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE/api/trajectory?session=does-not-exist")"
+[ "$code" = "404" ] || fail "unknown trajectory session returned $code"
+code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE/api/trajectory?session=..%2f..%2fetc")"
+[ "$code" = "400" ] || fail "trajectory path traversal returned $code"
+curl -fsS --max-time 5 "$BASE/api/trajectory?session=$SID" > "$WORK/trajectory2.json" ||
+  fail "GET /api/trajectory?session=<id>"
+if command -v python3 > /dev/null; then
+  python3 - "$WORK/trajectory.json" "$WORK/trajectory2.json" "$SID" <<'PY' || fail "the trajectory projection is malformed"
+import json, sys
+a = json.load(open(sys.argv[1]))
+b = json.load(open(sys.argv[2]))
+assert a["session"] == sys.argv[3] and b["session"] == sys.argv[3]
+assert isinstance(a["seq"], int) and isinstance(a["busy"], bool)
+turns = a["turns"]
+assert turns and isinstance(turns[0]["records"], list)
+assert isinstance(a["jobs"], list), "trajectory has no jobs array"
+recs = [r for t in turns for r in t["records"]]
+ids = [r["id"] for r in recs]
+assert ids == [r["id"] for t in b["turns"] for r in t["records"]], "IDs not stable across refresh"
+tool = next(r for r in recs if r["kind"] == "tool")
+assert tool["name"] == "read_file" and isinstance(tool["args"], dict)
+assert tool["args"].get("path") and isinstance(tool["result"], str)
+assert tool["id"].startswith("tool:")
+assert any(r["kind"] == "assistant" for r in recs)
+PY
+fi
 
 # 5. a second turn while the first is running is refused with 409
 curl -s -o /dev/null -w '' --max-time 5 -X POST -H 'Content-Type: application/json' \

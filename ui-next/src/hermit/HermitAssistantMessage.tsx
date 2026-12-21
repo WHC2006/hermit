@@ -6,11 +6,11 @@ import {
   type UserMessageComponent,
 } from "@openuidev/react-ui";
 import {
+  ASSISTANT_PLACEHOLDER,
   adoptTurn,
   argsSummary,
   chainSummary,
   formatDuration,
-  getLatestTurn,
   getTurn,
   subscribeTimeline,
   turnDurationSec,
@@ -52,7 +52,7 @@ function useTurn(messageId: string, isStreaming: boolean): TurnTimeline | undefi
     const t = setInterval(() => bump((n) => n + 1), 400);
     return () => clearInterval(t);
   }, [isStreaming]);
-  return getTurn(messageId) ?? getLatestTurn();
+  return getTurn(messageId);
 }
 
 function toolLabel(name: string): string {
@@ -109,14 +109,19 @@ function estimateDiff(step: ToolStep): { add: number; del: number } {
 function ThinkBlock({
   step,
   defaultOpen,
+  streaming,
 }: {
   step: Extract<TimelineStep, { kind: "think" }>;
   defaultOpen: boolean;
+  streaming: boolean;
 }): ReactNode {
   const [open, setOpen] = useState(defaultOpen);
   useEffect(() => {
-    if (step.closed) setOpen(false);
-  }, [step.closed]);
+    /* While the turn is streaming, keep the thinking block expanded so the
+     * chain grows visibly; collapse only once the whole turn is finished. */
+    if (!streaming && step.closed) setOpen(false);
+    else if (streaming) setOpen(true);
+  }, [step.closed, streaming]);
   if (!step.text.trim()) return null;
   /* Labels from ui-chat locale: stepProcess.thinking / done.thinking */
   const label = step.closed ? "已完成分析" : "正在分析请求";
@@ -269,7 +274,13 @@ function StepDetail({
   streaming: boolean;
 }): ReactNode {
   if (step.kind === "think") {
-    return <ThinkBlock step={step} defaultOpen={streaming && !step.closed} />;
+    return (
+      <ThinkBlock
+        step={step}
+        defaultOpen={streaming}
+        streaming={streaming}
+      />
+    );
   }
   if (isShell(step.name)) return <RunCommandCard step={step} />;
   return <GenericToolCard step={step} />;
@@ -411,7 +422,7 @@ export const HermitAssistantMessage: AssistantMessageComponent = ({
 }) => {
   const turn = useTurn(message.id, isStreaming);
   const raw = typeof message.content === "string" ? message.content : "";
-  const prose = raw.replaceAll(ZWSP, "");
+  const prose = raw.replaceAll(ASSISTANT_PLACEHOLDER, "").replaceAll(ZWSP, "");
   const toolSteps = (turn?.steps.filter((s) => s.kind === "tool") ??
     []) as ToolStep[];
   return (

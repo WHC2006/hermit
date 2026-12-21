@@ -69,6 +69,7 @@ struct cst_agent {
   read_fp_t writes[FAIL_FP_MAX];
   int nwrites;
   int turn_no;
+  int cur_step; /* step number attached to messages as they are persisted */
   char *notes; /* AGENTS.md text, or NULL */
   char *todo;  /* latest todo_write list, or NULL */
   char undo_tag[64];
@@ -153,6 +154,9 @@ typedef struct {
   unsigned long revision;
   int final_pass;
   double t0;
+  double started_at_ms; /* epoch ms when this step's first request began */
+  double ttft_ms;       /* first byte of the step, -1 until reported */
+  int have_ttft;
   cst_buf_t text; /* confirmed answer text (no tool syntax) */
   cst_buf_t raw;  /* visible stream with tool syntax, think stripped */
   cst_buf_t think; /* reasoning, kept for providers that want it back */

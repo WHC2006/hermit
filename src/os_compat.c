@@ -730,6 +730,21 @@ double os_now_ms(void) {
 #endif
 }
 
+double os_wall_ms(void) {
+#ifdef _WIN32
+  FILETIME ft;
+  GetSystemTimeAsFileTime(&ft);
+  ULARGE_INTEGER u;
+  u.LowPart = ft.dwLowDateTime;
+  u.HighPart = ft.dwHighDateTime;
+  return (double)((u.QuadPart - 116444736000000000ULL) / 10000ULL);
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+#endif
+}
+
 /* Append to capture buffer, keeping at most max_out bytes. */
 int os_cap_append(char **buf, size_t *len, size_t *cap, size_t max_out,
                   const char *data, size_t n, int *truncated) {

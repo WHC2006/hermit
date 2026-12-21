@@ -1,4 +1,23 @@
-/** In-conversation turn timeline (think + tool steps), keyed by AG-UI assistant message id. */
+/** In-conversation turn timeline derived from the unified trace store.
+ *
+ * Nothing is stored twice: live think/tool steps come from trace.ts's live
+ * turn, history comes from the /api/trajectory projection (keyed by message
+ * index `a-<i>` used by storage.ts). Message bindings only remember which AG-UI
+ * message id is streaming the current run.
+ */
+import {
+  displayTurns,
+  getTraceState,
+  subscribeTrace,
+  type TrajectoryRecord,
+  type TrajectoryTurn,
+  type LiveTurn,
+} from "./trace";
+
+/** Prefix injected into the AG-UI assistant stream so OpenUI keeps the
+ *  streaming answer mounted (`hasLangSyntax` gate in InterleavedTurn) before
+ *  the first prose token. Stripped before Markdown rendering. */
+export const ASSISTANT_PLACEHOLDER = "root = \u200b";
 
 export type ThinkStep = {
   kind: "think";
@@ -31,14 +50,23 @@ export type TurnTimeline = {
 };
 
 type Listener = () => void;
+type Binding = {
+  runId?: number;
+  turn?: number;
+  startedAt: number;
+  endedAt?: number;
+  finished?: boolean;
+};
 
-const turns = new Map<string, TurnTimeline>();
 const listeners = new Set<Listener>();
-/** Most recent turn — used while the assistant message first mounts. */
-let latestMessageId = "";
+const bindings = new Map<string, Binding>();
+const derivedCache = new Map<string, TurnTimeline>();
+let activeMessageId = "";
+let active: (Binding & { messageId: string }) | null = null;
+let traceSubscribed = false;
 
 function emit() {
-  for (const l of listeners) {
+  for (const l of [...listeners]) {
     try {
       l();
     } catch {
@@ -47,36 +75,76 @@ function emit() {
   }
 }
 
-function blank(messageId: string): TurnTimeline {
-  return {
-    messageId,
-    steps: [],
-    hadTools: false,
-    startedAt: Date.now(),
-    finishedAt: null,
-  };
+function ensureTraceBridge() {
+  if (traceSubscribed) return;
+  traceSubscribed = true;
+  subscribeTrace(() => {
+    const st = getTraceState();
+    if (st.live) syncBindingsFromLive(st.live);
+    /* Refresh cached finished/derived turns before notifying subscribers. */
+    if (activeMessageId) {
+      const d = deriveForMessage(activeMessageId);
+      if (d && (d.steps.length || derivedCache.has(activeMessageId)))
+        derivedCache.set(activeMessageId, d);
+    }
+    for (const [mid, b] of bindings) {
+      if (mid === activeMessageId) continue;
+      const d = deriveForMessage(mid);
+      if (d && (d.steps.length || derivedCache.has(mid)))
+        derivedCache.set(mid, d);
+      void b;
+    }
+    emit();
+  });
 }
 
-function ensure(messageId: string): TurnTimeline {
-  let t = turns.get(messageId);
-  if (!t) {
-    t = blank(messageId);
-    turns.set(messageId, t);
+function syncBindingsFromLive(live: LiveTurn) {
+  if (!activeMessageId || !active) return;
+  if (active.runId == null && live.runId) {
+    active.runId = live.runId;
+    active.turn = live.turn;
+    bindings.set(activeMessageId, {
+      runId: active.runId,
+      turn: active.turn,
+      startedAt: active.startedAt,
+      endedAt: active.endedAt,
+      finished: active.finished,
+    });
   }
-  latestMessageId = messageId;
-  return t;
-}
-
-/** Writes always hit the active (possibly re-keyed) turn. */
-function active(messageId: string): TurnTimeline {
-  if (latestMessageId && turns.has(latestMessageId))
-    return turns.get(latestMessageId)!;
-  return ensure(messageId);
+  if (active.runId === live.runId && !active.turn) {
+    active.turn = live.turn;
+    const b = bindings.get(activeMessageId);
+    if (b) b.turn = live.turn;
+  }
 }
 
 export function beginTurn(messageId: string): void {
-  turns.set(messageId, blank(messageId));
-  latestMessageId = messageId;
+  ensureTraceBridge();
+  activeMessageId = messageId;
+  active = { messageId, startedAt: Date.now() };
+  bindings.set(messageId, {
+    startedAt: active.startedAt,
+  });
+  derivedCache.delete(messageId);
+  emit();
+}
+
+/** Bind the server run_id (from POST /api/turn) to the streaming message. */
+export function bindRun(messageId: string, runId: number): void {
+  ensureTraceBridge();
+  const now = Date.now();
+  if (active && active.messageId === messageId) {
+    active.runId = runId;
+    bindings.set(messageId, {
+      runId,
+      turn: active.turn,
+      startedAt: active.startedAt,
+      endedAt: active.endedAt,
+      finished: active.finished,
+    });
+  } else if (!bindings.has(messageId)) {
+    bindings.set(messageId, { runId, startedAt: now });
+  }
   emit();
 }
 
@@ -86,158 +154,239 @@ export function beginTurn(messageId: string): void {
  * rendered message when HermitAssistantMessage mounts while streaming.
  */
 export function adoptTurn(openUiMessageId: string): void {
-  if (!openUiMessageId) return;
-  if (latestMessageId === openUiMessageId) return;
-  const prev = latestMessageId ? turns.get(latestMessageId) : undefined;
-  if (prev) {
-    turns.delete(latestMessageId);
-    prev.messageId = openUiMessageId;
-    turns.set(openUiMessageId, prev);
-  } else if (!turns.has(openUiMessageId)) {
-    turns.set(openUiMessageId, blank(openUiMessageId));
+  if (!openUiMessageId || activeMessageId === openUiMessageId) return;
+  ensureTraceBridge();
+  const prevId = activeMessageId;
+  if (prevId) {
+    const b = bindings.get(prevId);
+    if (b) {
+      bindings.delete(prevId);
+      bindings.set(openUiMessageId, b);
+    }
+    const old = derivedCache.get(prevId);
+    if (old) {
+      derivedCache.delete(prevId);
+      derivedCache.set(openUiMessageId, { ...old, messageId: openUiMessageId });
+    }
+    if (active) active.messageId = openUiMessageId;
+  } else if (!bindings.has(openUiMessageId)) {
+    bindings.set(openUiMessageId, { startedAt: Date.now() });
   }
-  latestMessageId = openUiMessageId;
+  activeMessageId = openUiMessageId;
   emit();
 }
 
 export function finishTurn(messageId?: string): void {
-  const t =
-    (messageId ? turns.get(messageId) : undefined) ??
-    (latestMessageId ? turns.get(latestMessageId) : undefined);
-  if (!t) return;
-  t.finishedAt = Date.now();
-  endThink(t.messageId);
-  emit();
-}
-
-export function appendThink(messageId: string, delta: string): void {
-  if (!delta) return;
-  const t = active(messageId);
-  const last = t.steps[t.steps.length - 1];
-  if (last && last.kind === "think" && !last.closed) {
-    last.text += delta;
-  } else {
-    t.steps.push({
-      kind: "think",
-      id: crypto.randomUUID(),
-      text: delta,
-      closed: false,
-    });
+  const mid = messageId || activeMessageId;
+  const b = mid ? bindings.get(mid) : undefined;
+  if (b) {
+    b.finished = true;
+    b.endedAt = b.endedAt ?? Date.now();
+  }
+  if (active && (!mid || active.messageId === mid)) {
+    active.finished = true;
+    active.endedAt = active.endedAt ?? Date.now();
   }
   emit();
 }
 
-export function endThink(messageId: string): void {
-  const t = turns.get(latestMessageId) ?? turns.get(messageId);
-  if (!t) return;
-  const last = t.steps[t.steps.length - 1];
-  if (last && last.kind === "think") last.closed = true;
-  emit();
-}
+/* These used to own the side store; SSE events now update trace.ts directly.
+ * Kept as compatibility no-ops for callers outside this module. */
+export function appendThink(_messageId: string, _delta: string): void {}
+export function endThink(_messageId: string): void {}
+export function upsertTool(_messageId: string, _ev: unknown): void {}
+export function applyToolResult(_messageId: string, _ev: unknown): void {}
 
-function asArgs(raw: unknown): Record<string, unknown> {
+function asArgs(raw: unknown, rawText?: string | null): Record<string, unknown> {
   if (raw && typeof raw === "object" && !Array.isArray(raw))
     return raw as Record<string, unknown>;
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+        return parsed as Record<string, unknown>;
+    } catch {
+      /* not JSON */
+    }
+  }
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+        return parsed as Record<string, unknown>;
+    } catch {
+      /* not JSON */
+    }
+  }
   return {};
 }
 
-export function upsertTool(
+function buildTimeline(
   messageId: string,
-  ev: {
-    id?: unknown;
-    name?: unknown;
-    args?: unknown;
-    phase?: unknown;
-    detail?: unknown;
-  },
-): void {
-  const t = active(messageId);
-  t.hadTools = true;
-  const id = String(ev.id || "");
-  let step = id
-    ? (t.steps.find((s) => s.kind === "tool" && s.id === id) as
-        | ToolStep
-        | undefined)
-    : undefined;
-  if (!step) {
-    step = {
-      kind: "tool",
-      id: id || crypto.randomUUID(),
-      name: String(ev.name || "tool"),
-      args: asArgs(ev.args),
-      phase: String(ev.phase || "run"),
-      out: "",
-      exit: null,
-      done: false,
-    };
-    t.steps.push(step);
+  records: TrajectoryRecord[],
+  startedAt: number,
+  finishedAt: number | null,
+): TurnTimeline {
+  const steps: TimelineStep[] = [];
+  let hadTools = false;
+  for (const r of records) {
+    if (r.kind === "reasoning") {
+      if (!r.text) continue;
+      const id = r.id || `think-${steps.length}`;
+      const open = !!r.running || r.status === "live";
+      const prev = steps[steps.length - 1];
+      if (prev && prev.kind === "think" && prev.id === id) {
+        prev.text = r.text;
+        prev.closed = !open;
+      } else {
+        steps.push({ kind: "think", id, text: r.text, closed: !open });
+      }
+    } else if (r.kind === "tool") {
+      hadTools = true;
+      const id = r.call_id || r.id || `tool-${steps.length}`;
+      const open = !!r.running || r.status === "running" || r.status === "live";
+      const step: ToolStep = {
+        kind: "tool",
+        id,
+        name: r.name || "tool",
+        args: asArgs(r.args, r.args_raw),
+        phase: r.phase || (open ? "run" : "done"),
+        detail: r.detail,
+        out: typeof r.result === "string" ? r.result : "",
+        exit: typeof r.exit === "number" ? r.exit : null,
+        truncated: !!r.truncated,
+        done: !open,
+      };
+      const idx = steps.findIndex((s) => s.kind === "tool" && s.id === id);
+      if (idx >= 0) steps[idx] = step;
+      else steps.push(step);
+    }
   }
-  if (ev.phase) step.phase = String(ev.phase);
-  if (ev.name) step.name = String(ev.name);
-  if (ev.args) step.args = asArgs(ev.args);
-  if (ev.detail) step.detail = String(ev.detail);
-  if (step.phase === "done") step.done = true;
-  endThink(messageId);
-  emit();
+  return {
+    messageId,
+    steps,
+    hadTools,
+    startedAt,
+    finishedAt,
+  };
 }
 
-export function applyToolResult(
-  messageId: string,
-  ev: {
-    id?: unknown;
-    name?: unknown;
-    args?: unknown;
-    out?: unknown;
-    exit?: unknown;
-    truncated?: unknown;
-    bytes?: unknown;
-  },
-): void {
-  const t = active(messageId);
-  t.hadTools = true;
-  const id = String(ev.id || "");
-  let step = id
-    ? (t.steps.find((s) => s.kind === "tool" && s.id === id) as
-        | ToolStep
-        | undefined)
-    : undefined;
-  if (!step) {
-    step = {
-      kind: "tool",
-      id: id || crypto.randomUUID(),
-      name: String(ev.name || "tool"),
-      args: asArgs(ev.args),
-      phase: "done",
-      out: "",
-      exit: null,
-      done: true,
-    };
-    t.steps.push(step);
+function recordsForLive(
+  live: LiveTurn,
+  binding: Binding | null,
+): TrajectoryRecord[] {
+  void binding;
+  return live.records;
+}
+
+function deriveForMessage(messageId: string): TurnTimeline | undefined {
+  const st = getTraceState();
+  const binding = bindings.get(messageId);
+  const isActive = messageId === activeMessageId;
+
+  /* 1. Streaming/just-finished run bound to this message. */
+  const live = st.live;
+  if (live) {
+    const matches =
+      (isActive && (binding?.runId == null || binding.runId === live.runId)) ||
+      (binding?.runId != null && binding.runId === live.runId);
+    if (matches) {
+      const records = recordsForLive(live, binding ?? null);
+      const startedAt =
+        live.startedAt ||
+        binding?.startedAt ||
+        records.find((r) => typeof r.started_at === "number")?.started_at ||
+        Date.now();
+      const finishedAt = live.done
+        ? live.endedAt ?? live.startedAt
+        : binding?.finished && binding.endedAt
+          ? binding.endedAt
+          : null;
+      return buildTimeline(messageId, records, startedAt, finishedAt);
+    }
   }
-  step.out = typeof ev.out === "string" ? ev.out : String(ev.out ?? "");
-  step.exit = typeof ev.exit === "number" ? ev.exit : null;
-  step.truncated = !!ev.truncated;
-  step.done = true;
-  step.phase = "done";
-  if (ev.name) step.name = String(ev.name);
-  endThink(messageId);
-  emit();
+
+  /* 2. Persisted projection keyed by message index (`a-i` / `u-i`). */
+  const m = /^[au]-(\d+)$/.exec(messageId || "");
+  if (m) {
+    const idx = Number(m[1]);
+    const turns = displayTurns(st);
+    let anchor: TrajectoryRecord | undefined;
+    let turn: TrajectoryTurn | undefined;
+    for (const t of turns) {
+      const rec = t.records.find(
+        (r) => r.id === `msg:${idx}` || r.id === `msg:${idx}:reasoning`,
+      );
+      if (rec) {
+        anchor = rec;
+        turn = t;
+        break;
+      }
+    }
+    if (anchor && turn) {
+      /* One process chain covers the whole turn: OpenUI only mounts the last
+       * assistant segment of a run, while earlier steps hold the thinking and
+       * tool records. */
+      const records = turn.records;
+      const startedAt =
+        turn.started_at ??
+        turn.records.find((r) => typeof r.started_at === "number")
+          ?.started_at ??
+        turn.records.find((r) => typeof r.ts === "number")?.ts ??
+        Date.now();
+      const lastTs = [...turn.records]
+        .reverse()
+        .map((r) => r.ended_at ?? r.ts)
+        .find((v): v is number => typeof v === "number");
+      const finishedAt =
+        turn.ended_at ?? lastTs ?? startedAt + (turn.duration_ms ?? 0);
+      return buildTimeline(messageId, records, startedAt, finishedAt);
+    }
+  }
+
+  /* 3. A live turn that has already been replaced by its persisted turn. */
+  if (binding) {
+    const turns = displayTurns(st);
+    const turn =
+      (binding.turn != null
+        ? turns.find((t) => t.turn === binding.turn)
+        : undefined) ??
+      (binding.runId != null && live && live.runId === binding.runId
+        ? turns.find((t) => t.turn === live.turn)
+        : undefined);
+    if (turn) {
+      const records = turn.records.filter(
+        (r) => r.kind === "reasoning" || r.kind === "tool",
+      );
+      const startedAt =
+        turn.started_at ?? binding.startedAt ?? Date.now();
+      const finishedAt =
+        turn.ended_at ??
+        binding.endedAt ??
+        (binding.finished ? (turn.started_at ?? binding.startedAt) : null);
+      return buildTimeline(messageId, records, startedAt, finishedAt);
+    }
+  }
+
+  return derivedCache.get(messageId);
 }
 
 export function getTurn(messageId: string): TurnTimeline | undefined {
-  return (
-    turns.get(messageId) ??
-    (messageId === latestMessageId ? turns.get(latestMessageId) : undefined)
-  );
+  ensureTraceBridge();
+  return derivedCache.get(messageId) ?? deriveForMessage(messageId);
 }
 
 export function getLatestTurn(): TurnTimeline | undefined {
-  return latestMessageId ? turns.get(latestMessageId) : undefined;
+  ensureTraceBridge();
+  return activeMessageId ? deriveForMessage(activeMessageId) : undefined;
 }
 
 export function subscribeTimeline(listener: Listener): () => void {
+  ensureTraceBridge();
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function turnDurationSec(turn: TurnTimeline, now = Date.now()): number {
@@ -273,14 +422,10 @@ const LIVE_LABEL: Record<string, string> = {
 
 function toolKind(name: string): keyof typeof DONE_LABEL {
   const n = name.toLowerCase();
-  if (
-    /^(run_shell|bash|shell|run_command|exec|terminal)$/.test(n)
-  )
+  if (/^(run_shell|bash|shell|run_command|exec|terminal)$/.test(n))
     return "shell";
   if (/^(write|write_file|create_file)$/.test(n)) return "write";
-  if (
-    /^(edit|edit_file|apply_patch|str_replace|search_replace)$/.test(n)
-  )
+  if (/^(edit|edit_file|apply_patch|str_replace|search_replace)$/.test(n))
     return "edit";
   if (/^(read|read_file|cat|open)$/.test(n)) return "read";
   if (/^(grep|search|find|glob|codebase_search)$/.test(n)) return "search";

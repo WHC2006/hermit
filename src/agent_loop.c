@@ -342,6 +342,9 @@ static void emit_call_metrics(turn_t *t, const pcall_t *pc) {
   cJSON_AddNumberToObject(o, "t_exec_end", ms2(pc->t_exec_end));
   cJSON_AddNumberToObject(o, "exit", pc->exit_code);
   cJSON_AddNumberToObject(o, "bytes_out", (double)pc->output_len);
+  if (pc->t_exec_start >= 0 && pc->t_exec_end >= pc->t_exec_start)
+    cJSON_AddNumberToObject(o, "duration_ms",
+                            ms2(pc->t_exec_end - pc->t_exec_start));
   static const char *const st[] = {"ok", "denied", "dup", "unknown",
                                    "invalid_args"};
   cJSON_AddStringToObject(o, "status", st[pc->status]);
@@ -1216,11 +1219,36 @@ static char *meta_json(const char *kind, cst_protocol_t p) {
   return s;
 }
 
+/* Attach the trajectory anchors (turn/step/ts) to every persisted message.
+ * Existing values win, so callers that know better can pre-set them. */
+static void meta_augment(cst_agent_t *a, char **meta) {
+  cJSON *o = *meta && (*meta)[0] ? cJSON_Parse(*meta) : NULL;
+  if (!cJSON_IsObject(o)) {
+    cJSON_Delete(o);
+    o = cJSON_CreateObject();
+  }
+  if (!o)
+    return;
+  if (!cJSON_GetObjectItemCaseSensitive(o, "turn"))
+    cJSON_AddNumberToObject(o, "turn", a ? a->turn_no : 0);
+  if (!cJSON_GetObjectItemCaseSensitive(o, "step"))
+    cJSON_AddNumberToObject(o, "step", a ? a->cur_step : 0);
+  if (!cJSON_GetObjectItemCaseSensitive(o, "ts"))
+    cJSON_AddNumberToObject(o, "ts", os_wall_ms());
+  char *s = cJSON_PrintUnformatted(o);
+  if (s) {
+    free(*meta);
+    *meta = s;
+  }
+  cJSON_Delete(o);
+}
+
 static void append_msg_full(cst_agent_t *a, cst_role_t role,
                             const char *content, const char *tool_id,
                             const char *tool_name, const char *tool_calls_json,
                             char *meta, const cst_attachment_t *attach,
                             int nattach, const char *reasoning) {
+  meta_augment(a, &meta);
   cst_message_t m;
   memset(&m, 0, sizeof(m));
   m.role = role;
@@ -1276,13 +1304,12 @@ static void inject_job_completions(cst_agent_t *a, cst_protocol_t proto) {
   cst_buf_free(&note);
 }
 
-/* An assistant reply, with the turn's reasoning when the provider wants the
- * history to keep it (DeepSeek thinking + tools). */
+/* An assistant reply. Reasoning is always persisted so the history and the
+ * trajectory keep it; whether it goes back to the provider is decided by
+ * reasoning_passback when the next request is built. */
 static void append_reply(turn_t *t, const char *content,
                          const char *tool_calls_json, char *meta) {
-  const char *r = t->a->caps.reasoning_passback && t->think.len
-                      ? t->think.buf
-                      : NULL;
+  const char *r = t->think.len ? t->think.buf : NULL;
   append_msg_full(t->a, CST_ROLE_ASSISTANT, content, NULL, NULL,
                   tool_calls_json, meta, NULL, 0, r);
 }
@@ -1362,6 +1389,35 @@ static void persist_calls(turn_t *t) {
 }
 
 /* --- agent lifecycle ----------------------------------------------------- */
+
+/* How many turns a transcript already holds. Uses meta.turn when present and
+ * falls back to counting plain user messages for sessions from older builds,
+ * so turn numbers stay session-local after switching or restarting. */
+static int session_turn_count(cst_session_t *s) {
+  if (!s)
+    return 0;
+  int max_turn = 0;
+  int plain = 0;
+  int n = cst_session_count(s);
+  for (int i = 0; i < n; i++) {
+    const cst_message_t *m = cst_session_get(s, i);
+    if (!m || m->role == CST_ROLE_SYSTEM)
+      continue;
+    if (m->role == CST_ROLE_USER && !m->tool_call_id[0] &&
+        !cst_message_is_note(m))
+      plain++;
+    if (!m->meta_json || !m->meta_json[0])
+      continue;
+    cJSON *o = cJSON_Parse(m->meta_json);
+    const cJSON *t = o ? cJSON_GetObjectItemCaseSensitive(o, "turn") : NULL;
+    if (cJSON_IsNumber(t) && t->valuedouble > max_turn)
+      max_turn = (int)t->valuedouble;
+    cJSON_Delete(o);
+  }
+  return max_turn > plain ? max_turn : plain;
+}
+
+int cst_agent_current_turn(const cst_agent_t *a) { return a ? a->turn_no : 0; }
 
 void cst_agent_session_id(const cst_agent_t *a, char *out, size_t out_sz) {
   if (!out || !out_sz)
@@ -2369,6 +2425,8 @@ cst_agent_t *cst_agent_create(const cst_agent_config_t *cfg) {
   }
   a->metrics = cst_metrics_open(a->cfg.workspace_root,
                                 cst_session_path(a->session));
+  a->turn_no = session_turn_count(a->session);
+  a->cur_step = 0;
   snprintf(a->cfg.session_path, sizeof(a->cfg.session_path), "%s",
            cst_session_path(a->session));
   a->perms = cst_perms_open(a->cfg.workspace_root);
@@ -2435,6 +2493,19 @@ int cst_agent_run_turn(cst_agent_t *a, const char *user_text, char *err,
 
 static void emit_step_metrics(turn_t *t, const cst_llm_stats_t *st, int lrc,
                               double cost) {
+  double now = os_now_ms();
+  if (t->started_at_ms <= 0)
+    t->started_at_ms = now;
+  if (!t->have_ttft && st->t_first_byte_ms >= 0) {
+    t->ttft_ms = st->t_first_byte_ms;
+    t->have_ttft = 1;
+  }
+  double duration_ms = now - t->started_at_ms;
+  if (duration_ms < 0)
+    duration_ms = 0;
+  /* Stored/displayed timestamps are wall-clock; duration stays monotonic. */
+  double wall_end = os_wall_ms();
+  double wall_start = wall_end - ms2(duration_ms);
   cJSON *o = cJSON_CreateObject();
   cJSON_AddStringToObject(o, "type", "step");
   cJSON_AddNumberToObject(o, "turn", t->a->turn_no);
@@ -2443,6 +2514,13 @@ static void emit_step_metrics(turn_t *t, const cst_llm_stats_t *st, int lrc,
   cJSON_AddStringToObject(o, "model", t->a->cfg.model);
   cJSON_AddBoolToObject(o, "final_pass", t->final_pass);
   cJSON_AddBoolToObject(o, "ok", lrc == 0);
+  cJSON_AddNumberToObject(o, "started_at", wall_start);
+  cJSON_AddNumberToObject(o, "ended_at", wall_end);
+  cJSON_AddNumberToObject(o, "duration_ms", ms2(duration_ms));
+  if (t->have_ttft)
+    cJSON_AddNumberToObject(o, "ttft_ms", ms2(t->ttft_ms));
+  else
+    cJSON_AddNullToObject(o, "ttft_ms");
   cJSON_AddNumberToObject(o, "http", (double)st->http_status);
   cJSON_AddStringToObject(o, "finish_reason", st->finish_reason);
   cJSON_AddNumberToObject(o, "t_first_byte", ms2(st->t_first_byte_ms));
@@ -2490,10 +2568,34 @@ static void emit_step_metrics(turn_t *t, const cst_llm_stats_t *st, int lrc,
   if (lrc != 0 && st->error[0])
     cJSON_AddStringToObject(o, "error", st->error);
   cst_metrics_emit(t->a->metrics, o);
+  if (t->hooks && t->hooks->on_step) {
+    cst_step_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.turn = t->a->turn_no;
+    info.step = t->step;
+    info.started_at = wall_start;
+    info.ended_at = wall_end;
+    info.duration_ms = duration_ms;
+    info.ttft_ms = t->have_ttft ? t->ttft_ms : -1;
+    info.model = t->a->cfg.model;
+    info.protocol = cst_protocol_name(t->proto);
+    info.ok = lrc == 0;
+    info.finish_reason = st->finish_reason;
+    info.prompt_tokens = st->prompt_tokens;
+    info.completion_tokens = st->completion_tokens;
+    info.cached_tokens = st->cached_tokens;
+    info.cache_miss_tokens = st->cache_miss_tokens;
+    info.reasoning_tokens = st->reasoning_reported ? st->reasoning_tokens : 0;
+    info.has_cost = cost >= 0;
+    info.cost = cost;
+    info.error = lrc != 0 && st->error[0] ? st->error : NULL;
+    t->hooks->on_step(&info, t->hooks->userdata);
+  }
 }
 
 static void emit_turn_metrics(cst_agent_t *a, int steps, int rc,
-                              double total_ms, const char *err) {
+                              double total_ms, const char *err,
+                              double started_at) {
   cJSON *o = cJSON_CreateObject();
   cJSON_AddStringToObject(o, "type", "turn");
   cJSON_AddNumberToObject(o, "turn", a->turn_no);
@@ -2501,6 +2603,11 @@ static void emit_turn_metrics(cst_agent_t *a, int steps, int rc,
   cJSON_AddStringToObject(o, "model", a->cfg.model);
   cJSON_AddNumberToObject(o, "steps", steps);
   cJSON_AddNumberToObject(o, "rc", rc);
+  double wall_end = os_wall_ms();
+  (void)started_at;
+  cJSON_AddNumberToObject(o, "started_at", wall_end - total_ms);
+  cJSON_AddNumberToObject(o, "ended_at", wall_end);
+  cJSON_AddNumberToObject(o, "duration_ms", ms2(total_ms));
   cJSON_AddNumberToObject(o, "t_total", ms2(total_ms));
   if (err && err[0])
     cJSON_AddStringToObject(o, "error", err);
@@ -2594,6 +2701,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
   }
   maybe_auto_compact(a, hooks);
   a->turn_no++;
+  a->cur_step = 0;
   a->nreads = 0;
   a->nfails = 0;
   a->nwrites = 0;
@@ -2675,12 +2783,16 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
 
   for (step = 0; step < a->cfg.max_steps; step++) {
     if (step && !a->cancel) maybe_auto_compact(a, hooks);
+    a->cur_step = step;
+    if (hooks && hooks->on_step_begin)
+      hooks->on_step_begin(a->turn_no, step, hooks->userdata);
     turn_t t;
     memset(&t, 0, sizeof(t));
     t.a = a;
     t.hooks = hooks;
     t.proto = proto;
     t.step = step;
+    t.ttft_ms = -1;
     t.revision = a->cfg.depth ? a->cfg.task_revision : cst_runtime_revision(a->cfg.runtime);
     t.final_pass = tools_ran && step == a->cfg.max_steps - 1;
     if (t.final_pass)
@@ -2737,6 +2849,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
     agent_check_prefix(a, &t, &rm, req.tools_json);
 
     t.t0 = os_now_ms();
+    t.started_at_ms = t.t0;
     char lerr[512];
     int lrc = cst_llm_chat_stream(&req, lerr, sizeof(lerr));
     /* The gateway refused the effort level, not the request: drop to what it
@@ -3175,7 +3288,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
   if (rc != 0 && !err[0])
     snprintf(err, err_sz, "step limit (%d) reached", a->cfg.max_steps);
   emit_turn_metrics(a, step + (step < a->cfg.max_steps ? 1 : 0), rc,
-                    os_now_ms() - turn_t0, err);
+                    os_now_ms() - turn_t0, err, turn_t0);
   return rc;
 }
 
@@ -3272,6 +3385,8 @@ static int agent_reopen_session(cst_agent_t *a, const char *path) {
   a->cfg.runtime = runtime;
   cst_session_close(a->session);
   a->session = ns;
+  a->turn_no = session_turn_count(a->session);
+  a->cur_step = 0;
   cst_agent_pending_clear(a); /* images belong to the session that made them */
   snprintf(a->cfg.session_path, sizeof(a->cfg.session_path), "%s", path);
   cst_metrics_close(a->metrics);

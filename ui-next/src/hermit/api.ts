@@ -48,7 +48,124 @@ export type HermitMessage = {
   role?: string;
   content?: string;
   text?: string;
+  reasoning?: string;
   tool_calls?: unknown;
+  tool_call_id?: string;
+  tool_name?: string;
+  out?: string;
+  exit?: number;
+  note?: boolean;
+  tool_result?: boolean;
+};
+
+export type HermitUsageJson = {
+  prompt?: number | null;
+  completion?: number | null;
+  cached?: number | null;
+  cache_miss?: number | null;
+  reasoning?: number | null;
+  cost?: number | null;
+};
+
+export type HermitTrajectoryRecord = {
+  id: string;
+  kind: string;
+  turn?: number;
+  step?: number;
+  text?: string;
+  status?: string;
+  ts?: number | null;
+  started_at?: number | null;
+  ended_at?: number | null;
+  duration_ms?: number | null;
+  ttft_ms?: number | null;
+  model?: string | null;
+  usage?: HermitUsageJson | null;
+  call_id?: string;
+  name?: string;
+  args?: unknown;
+  args_raw?: string | null;
+  result?: string | null;
+  exit?: number | null;
+  error?: boolean | null;
+  truncated?: boolean;
+  attachments?: unknown[];
+  note_kind?: string;
+};
+
+export type HermitTrajectoryTurn = {
+  turn: number;
+  started_at?: number | null;
+  ended_at?: number | null;
+  duration_ms?: number | null;
+  ok?: boolean | null;
+  error?: string;
+  records?: HermitTrajectoryRecord[];
+};
+
+export type HermitTrajectoryRequest = {
+  turn: number;
+  step: number;
+  model?: string;
+  protocol?: string;
+  started_at?: number | null;
+  ended_at?: number | null;
+  duration_ms?: number | null;
+  ttft_ms?: number | null;
+  ok?: boolean | null;
+  finish_reason?: string;
+  error?: string;
+  usage?: HermitUsageJson;
+};
+
+export type HermitTrajectoryJob = {
+  id: string;
+  kind?: string;
+  status?: string;
+  resource?: string;
+  exit_code?: number | null;
+  started_at?: number | null;
+  ended_at?: number | null;
+  duration_ms?: number | null;
+  running_ms?: number | null;
+};
+
+export type HermitToolSchema = {
+  type?: string;
+  properties?: Record<
+    string,
+    { type?: string; description?: string; [key: string]: unknown }
+  >;
+  required?: string[];
+  [key: string]: unknown;
+};
+
+export type HermitToolInfo = {
+  name: string;
+  desc?: string;
+  perm?: string;
+  owner?: string;
+  source?: string;
+  active?: boolean;
+  available?: boolean;
+  why?: string;
+  parameters?: HermitToolSchema;
+};
+
+export type HermitTools = {
+  profile?: string;
+  tools?: HermitToolInfo[];
+};
+
+export type HermitTrajectory = {
+  version?: number;
+  session?: string;
+  seq?: number;
+  busy?: boolean;
+  generated_at?: number;
+  requests?: HermitTrajectoryRequest[];
+  turns?: HermitTrajectoryTurn[];
+  jobs?: HermitTrajectoryJob[];
 };
 
 export type HermitSessionSnap = {
@@ -192,10 +309,19 @@ export { isNativeEngine };
 export const hermitApi = {
   state: () => req<HermitState>("GET", "/api/state"),
   session: (from = 0) => req<HermitSessionSnap>("GET", `/api/session?from=${from}`),
+  trajectory: (session?: string) =>
+    req<HermitTrajectory>(
+      "GET",
+      `/api/trajectory${
+        session ? `?session=${encodeURIComponent(session)}` : ""
+      }`,
+    ),
+  tools: () => req<HermitTools>("GET", "/api/tools"),
   sessions: () => req<HermitSessionList>("GET", "/api/sessions"),
   newSession: () => req<{ session?: string }>("POST", "/api/sessions/new", {}),
   switchSession: (id: string) => req("POST", "/api/sessions/switch", { id }),
-  turn: (text: string) => req("POST", "/api/turn", { text }),
+  turn: (text: string) =>
+    req<{ ok?: boolean; run_id?: number }>("POST", "/api/turn", { text }),
   cancel: () => req("POST", "/api/cancel", {}),
   config: (patch: Record<string, unknown>) => req("POST", "/api/config", patch),
   settings: (patch: Record<string, unknown>) =>

@@ -93,6 +93,7 @@ GET /api/events?since=<seq>      →  text/event-stream (chunked)
 ```
 
 * 每条事件都有 `id: <seq>`（单调递增）与 `data: {"type":…,"seq":…, …}`。
+* 一轮运行期间的事件（`turn_begin`/`think_delta`/`assistant_delta`/`tool`/`tool_result`/`step`/`turn_end`/`error`）还带轨迹锚点 `run_id`（本进程接受的主轮次序号，`POST /api/turn` 与 `POST /api/retry` 的响应也返回同一个值）、`turn`、`step` 与 `ts`（毫秒时间戳）；客户端据此把实时事件归入对应轮次/步骤，并过滤上一轮的残留事件。
 * 断线重连带上 `since=<最后收到的 seq>`（浏览器用 `Last-Event-ID` 也行）。服务端保留
   最近 2000 条；比当前 seq 还大（服务端重启过）就当作新连接。
 * **落后到环外**（`since` 比可用的最老一条还旧）：服务端不静默跳过头，而是先发一条
@@ -117,7 +118,8 @@ GET /api/events?since=<seq>      →  text/event-stream (chunked)
 | `assistant_delta` | `text` | 原始文本增量（逐字节真相，做复制/导出时用） |
 | `think_delta` | `text` | 推理过程增量（Thought） |
 | `tool` | `id`,`name`,`args`,`phase`,`detail` | `phase` = `open`/`ready`/`run`/`progress`/`done`；`progress` 是子代理的最近几步（`detail` 形如 `explore · grep foo · read_file x`），可以出现多次 |
-| `tool_result` | `id`,`name`,`out`,`exit`,`bytes`,`truncated` | 完整输出被截到 32 KiB，`truncated=true` |
+| `tool_result` | `id`,`name`,`out`,`exit`,`bytes`,`truncated`,`duration_ms` | 完整输出被截到 32 KiB，`truncated=true`；`duration_ms` 在未知时为 `null` |
+| `step` | `started_at`,`ended_at`,`duration_ms`,`ttft_ms`,`model`,`protocol`,`ok`,`finish_reason`,`usage{prompt,completion,cached,cache_miss,reasoning,cost?}`,`error?` | 每次模型请求结束时发出；`ttft_ms` 未知时为 `null`，不伪造耗时 |
 | `todo` | `text` | `todo_write` 替换后的清单（一行一项） |
 | `permission` | `id`,`tool`,`detail`,`preview`,`sandbox`,`timeout` | 需要回答（见下）；`timeout` 秒后按拒绝处理 |
 | `permission_done` | `id`,`answer` | 问题已结束（超时/取消也会发） |
@@ -154,6 +156,7 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/state` | 上面那份快照 |
+| GET | `/api/trajectory?session=<id>` | 只读纯投影：`{version,session,seq,busy,requests[],turns[{turn,started_at?,ended_at?,duration_ms?,ok?,records[]}]}`。不带 `session` 或为当前会话时投影实时会话（`seq` 与 `/api/events` 对齐，`busy` 反映运行状态，可据此只应用快照之后的事件）；历史会话从存储文件与 `.agent/metrics/<id>.jsonl` 重建。记录类型为 `user`/`assistant`/`reasoning`/`tool`/`context`/`compacted`/`error`/`note`，`tool` 按 `tool_call_id` 配对参数、输出、`exit` 与计时；缺少 metrics 时耗时/用量/token 字段为 `null`；未知会话 404 |
 | GET | `/api/session?from=N` | 一份可续接的快照：`{session,seq,busy,live?,pending?,messages:[…]}`。`messages` 与转录 `.agent/sessions/<id>/session.jsonl` 的行同形（另加的字段见下）；`session` 是这份快照属于哪个会话，`seq` 是它对应的事件号（客户端从 `seq+1` 接着收事件，就不会缺也不会重复），`busy` 表示有一轮在跑 |
 | GET | `/api/sessions` | `{current, sessions:[{id,title,messages,mtime}]}` |
 | POST | `/api/sessions/new` | `{}` → `{id}` |
@@ -476,7 +479,7 @@ TUI 里打 `/web` 会另起一个 WebUI 进程（`--web --workspace <当前目�
 ## 测试
 
 ```bash
-make check                        # 含 tests/test_webui（HTTP/SSE/鉴权/消毒）
+make check                        # 含 tests/test_webui（HTTP/SSE/鉴权/消毒）、tests/test_trajectory（轨迹投影/工具配对/无 metrics 降级）
 sh scripts/e2e_webui.sh          # 用录制流跑完整轮次 + 权限往返，不需要 API key
                                   # （含 e2e_webui_settings.py：假 /v1/models、换提供商/key、中文思考流；
                                   #  e2e_webui_sessions.py：重新生成/编辑重发/导出/重命名/删除/历史字段；

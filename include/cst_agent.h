@@ -394,6 +394,23 @@ void cst_curl_apply_ca(void *curl);
  * detail is the tail of the sandboxed output. */
 #define CST_PERM_SANDBOX "[sandbox] "
 
+/* One model request/step as reported to on_step and persisted by metrics. */
+typedef struct {
+  int turn, step;
+  double started_at, ended_at; /* epoch ms */
+  double duration_ms;
+  double ttft_ms;      /* -1 when the provider sent no timing */
+  const char *model;
+  const char *protocol;
+  int ok;
+  const char *finish_reason;
+  long prompt_tokens, completion_tokens, cached_tokens, cache_miss_tokens;
+  long reasoning_tokens;
+  int has_cost;
+  double cost;
+  const char *error;
+} cst_step_info_t;
+
 /* Live UI / observability hooks for a turn. Every callback may be NULL.
  * Remote clients prefer the HTTP/SSE mirror (docs/webui.md); embedded
  * clients fill this struct (TUI, FFI). */
@@ -436,6 +453,12 @@ typedef struct {
   /* Structured error while a turn runs. kind is a short stable token
    * (llm | cancel | internal | …); message is human-readable. */
   void (*on_error)(const char *kind, const char *message, void *ud);
+  /* A model step started (before its request is sent), so live UIs can anchor
+   * deltas/tool events to the right step. */
+  void (*on_step_begin)(int turn, int step, void *ud);
+  /* One model step finished (timings and token usage). Called once per
+   * completion, including prefix continuations. */
+  void (*on_step)(const cst_step_info_t *info, void *ud);
   void *userdata;
 } cst_agent_hooks_t;
 
@@ -477,6 +500,8 @@ int cst_agent_set_workspace(cst_agent_t *a, const char *path, char *err,
 int cst_agent_compact(cst_agent_t *a, char *err, size_t err_sz);
 /* Bare id of the current session (file name without .jsonl). */
 void cst_agent_session_id(const cst_agent_t *a, char *out, size_t out_sz);
+/* Session-local turn number of the last (or currently running) turn. */
+int cst_agent_current_turn(const cst_agent_t *a);
 /* Transcript path of the current session (images are stored beside it). */
 const char *cst_agent_session_path(const cst_agent_t *a);
 /* Images picked for the next user message (/attach). They ride along with the

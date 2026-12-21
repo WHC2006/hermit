@@ -3,6 +3,51 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.13 — 2026-12-21
+
+WebUI trajectory projection, realtime process chain fixes, and trace view
+polish.
+
+- Trace view gained a compact single-line mode (persisted per browser): rows
+  drop to 32 px and show the title, argument/output preview, status and
+  duration on one line, so long multi-step runs can be scanned on one screen.
+- Added `GET /api/tools` (`cst_tools_detail_json`) exposing every built-in and
+  dynamically registered tool with its permission class, owner/source,
+  active/availability state and full JSON Schema parameters; the trace
+  inspector shows them in a new Schema tab with a structured argument table
+  and the raw schema.
+- Background jobs now persist wall-clock start/end times in the runtime
+  state file, and the trajectory projection (`GET /api/trajectory`) carries a
+  `jobs` array; the trace view lists background jobs and draws their real
+  spans across steps and turns in the timing overview.
+
+- WebUI now subscribes to `/api/events` before `POST /api/turn`, buffers and
+  replays events by the returned `run_id`, so the first `think_delta` / `tool`
+  events no longer race past a late subscription; the process chain appears
+  before the first assistant prose.
+- Streaming turns are anchored with `run_id`, `turn`, `step` and `ts`; a new
+  `step` event reports each model request's timing (`started_at`, `ended_at`,
+  `duration_ms`, `ttft_ms`), model, finish reason, error and usage, and
+  `tool_result` gains `duration_ms` (null when unknown).
+- The top-bar 「轨迹」 tab is now a real read-only projection view: three-lane
+  timing overview, per-turn record table with search/filter/collapse/paging,
+  and an inspector with I/O, reasoning, raw JSON and attachment details.
+- Added `GET /api/trajectory` and `src/trajectory.c`: the transcript and
+  `.agent/metrics/<session>.jsonl` are projected into turns → steps → records
+  (`user`/`assistant`/`reasoning`/`tool`/`context`/`error`/…), pairing tool
+  calls and results by `tool_call_id`; missing metrics degrade to `null`
+  instead of fabricated timings.
+- Reasoning text is always persisted in session messages (model passback
+  still follows `reasoning_passback`), messages carry `turn`/`step`/`ts`
+  metadata, and metrics record `started_at`/`ended_at`/`ttft_ms` per step.
+- Conversation history reload keeps reasoning/tool-only assistant messages and
+  rebuilds their process chain from the trajectory; sticky auto-scroll follows
+  growing chains, pauses on user scroll-up, and offers a "back to bottom"
+  button shared by the chat and trace views.
+- Added `tests/test_trajectory.c` and extended the WebUI E2E scripts to cover
+  trajectory metadata, tool pairing, refresh-consistent IDs and session
+  isolation.
+
 ## 1.4.12 — 2026-12-21
 
 Android usability fixes.

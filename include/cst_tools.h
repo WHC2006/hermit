@@ -145,6 +145,11 @@ int cst_tool_index(const char *name);
 int cst_tool_active(const cst_agent_config_t *cfg, const cst_tool_def_t *t);
 /* OpenAI tools[] for the active set (cJSON*, caller frees). */
 void *cst_tools_schema_cfg(const cst_agent_config_t *cfg);
+/* Discovery payload for GET /api/tools: every registered tool with its full
+ * description, policy class, owner, availability and JSON Schema parameters;
+ * `active` reflects cfg. Returns a cJSON array (caller frees with
+ * cJSON_Delete). */
+void *cst_tools_detail_json(const cst_agent_config_t *cfg);
 /* "Tools:\n- name(a, b?): ...\n" for the active set (malloc'd). */
 char *cst_tools_prompt(const cst_agent_config_t *cfg);
 /* Comma-separated active tool names (malloc'd). */
