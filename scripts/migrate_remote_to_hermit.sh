@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-NEW_URL="${HERMIT_REMOTE_URL:-https://git.whcself.xyz/WHC/Hermit.git}"
+NEW_URL="${HERMIT_REMOTE_URL:-https://github.com/WHC2006/hermit.git}"
 OLD_HINT="CST-agent"
 
 if [[ ! -d .git ]]; then
@@ -34,7 +34,7 @@ else
       git remote add cst-agent "$cur" || true
       echo "==> saved previous URL as remote 'cst-agent'"
     else
-      git remote add cst-agent "https://git.whcself.xyz/WHC/CST-agent.git" || true
+      git remote add cst-agent "https://github.com/WHC2006/hermit.git" || true
     fi
   fi
 fi

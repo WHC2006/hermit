@@ -2,7 +2,7 @@
 
 **本仓库 `WHC/CST-agent` 保留为兼容入口。** 产品名与规范克隆地址已改为：
 
-**https://git.whcself.xyz/WHC/Hermit**
+**https://github.com/WHC2006/hermit**
 
 二进制、配置与环境变量自 **0.10.0** 起以 Hermit 为准；`CST-agent` 仓库与旧包名仅作过渡。
 
@@ -17,7 +17,7 @@
 ./scripts/migrate_remote_to_hermit.sh
 
 # 或手动
-git remote set-url origin https://git.whcself.xyz/WHC/Hermit.git
+git remote set-url origin https://github.com/WHC2006/hermit.git
 git fetch origin
 git branch -u origin/main
 ```
@@ -25,7 +25,7 @@ git branch -u origin/main
 新克隆：
 
 ```bash
-git clone https://git.whcself.xyz/WHC/Hermit.git
+git clone https://github.com/WHC2006/hermit.git
 cd Hermit
 make -j$(nproc) && make install PREFIX=$HOME/.local
 ```
@@ -33,7 +33,7 @@ make -j$(nproc) && make install PREFIX=$HOME/.local
 旧地址仍可拉代码一段时间：
 
 ```bash
-git clone https://git.whcself.xyz/WHC/CST-agent.git   # 兼容；请改 origin 到 Hermit
+git clone https://github.com/WHC2006/hermit.git
 ```
 
 ---

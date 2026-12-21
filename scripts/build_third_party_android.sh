@@ -67,9 +67,8 @@ unpack() { # file dir
   tar -C "$WORK" -xf "$SRC/$1"
 }
 
-gh() { # path -> GitHub URL candidates (CN proxies first)
-  printf '%s\n' "https://ghfast.top/https://github.com/$1" \
-    "https://ghproxy.net/https://github.com/$1" "https://github.com/$1"
+gh() { # path -> direct GitHub URL
+  printf '%s\n' "https://github.com/$1"
 }
 
 cmake_android() { # src build args...

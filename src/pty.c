@@ -25,6 +25,7 @@
 #endif
 #include <windows.h>
 #else
+#include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -715,6 +716,58 @@ static void *reader_main(void *arg) {
   return NULL;
 }
 
+#ifdef __linux__
+static pid_t pty_session_of(pid_t pid) {
+  char path[64], buf[512];
+  snprintf(path, sizeof(path), "/proc/%ld/stat", (long)pid);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return -1;
+  size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  buf[n] = 0;
+  char *rp = strrchr(buf, ')');
+  if (!rp)
+    return -1;
+  char state = 0;
+  int ppid = 0, pgrp = 0, sess = 0;
+  if (sscanf(rp + 1, " %c %d %d %d", &state, &ppid, &pgrp, &sess) != 4)
+    return -1;
+  (void)state;
+  (void)ppid;
+  (void)pgrp;
+  return (pid_t)sess;
+}
+#endif
+
+/* Signal the whole shell session, not just its process group: interactive
+ * shells with job control put `cmd &` into separate process groups, so
+ * kill(-pid) leaves background children holding the slave open and the
+ * reader never sees EOF. Descendants inherit the session id set by setsid(). */
+static void pty_kill_session(pid_t pid, int sig) {
+  if (pid <= 0)
+    return;
+  kill(-pid, sig);
+  kill(pid, sig);
+#ifdef __linux__
+  DIR *d = opendir("/proc");
+  if (!d)
+    return;
+  struct dirent *e;
+  pid_t self = getpid();
+  while ((e = readdir(d)) != NULL) {
+    if (e->d_name[0] < '0' || e->d_name[0] > '9')
+      continue;
+    pid_t p = (pid_t)atoi(e->d_name);
+    if (p <= 0 || p == self || p == pid)
+      continue;
+    if (pty_session_of(p) == pid)
+      kill(p, sig);
+  }
+  closedir(d);
+#endif
+}
+
 static int spawn_posix(pty_sess_t *s, const char *cwd, char *err,
                        size_t err_sz) {
   int master = posix_openpt(O_RDWR | O_NOCTTY);
@@ -1106,7 +1159,7 @@ int cst_pty_close(const char *id) {
   pthread_mutex_unlock(&g_mu);
 #ifndef _WIN32
   if (alive && pid > 0)
-    kill(-pid, SIGHUP);
+    pty_kill_session(pid, SIGHUP);
   /* Interruptible wait: reader polls with a short timeout, so shutdown never
    * wedges on close/read/pthread_join. Escalate SIGHUP → SIGKILL. */
   for (int waited = 0; started && waited < 1500; waited += 20) {
@@ -1120,7 +1173,7 @@ int cst_pty_close(const char *id) {
     if (!started)
       break;
     if (waited == 500 && alive && pid > 0)
-      kill(-pid, SIGKILL);
+      pty_kill_session(pid, SIGKILL);
   }
   if (started) {
     pthread_mutex_lock(&g_mu);
@@ -1129,7 +1182,7 @@ int cst_pty_close(const char *id) {
     pid = s ? s->pid : 0;
     pthread_mutex_unlock(&g_mu);
     if (alive && pid > 0)
-      kill(-pid, SIGKILL);
+      pty_kill_session(pid, SIGKILL);
     for (int waited = 0; started && waited < 2500; waited += 20) {
       pty_sleep_ms(20);
       pthread_mutex_lock(&g_mu);

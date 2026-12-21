@@ -24,16 +24,12 @@ need_cmd git
 need_cmd make
 need_cmd "${T}gcc"
 
-# Clone a GitHub repo with CN-friendly mirrors; fall back if one proxy 502s.
-github_mirrors() { # https://github.com/org/repo[.git] -> print candidate clone URLs
+# Clone a GitHub repo from its direct URL.
+github_mirrors() { # https://github.com/org/repo[.git] -> print clone URL
   local url="$1" path
   path="${url#https://github.com/}"
   path="${path%.git}"
-  printf '%s\n' \
-    "https://github.com/${path}.git" \
-    "https://ghfast.top/https://github.com/${path}.git" \
-    "https://ghproxy.net/https://github.com/${path}.git" \
-    "https://gitclone.com/github.com/${path}.git"
+  printf '%s\n' "https://github.com/${path}.git"
 }
 
 checkout() { # url dir rev

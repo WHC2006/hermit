@@ -15,11 +15,7 @@ else
   rm -rf "$WORK"
   mkdir -p "$WORK"
   TGZ="$WORK/tinycc.tar.gz"
-  # repo.or.cz is upstream but often unreachable from CN runners; the GitHub
-  # mirror carries the same commits.
   urls=(
-    "https://ghfast.top/https://github.com/TinyCC/tinycc/archive/${COMMIT}.tar.gz"
-    "https://ghproxy.net/https://github.com/TinyCC/tinycc/archive/${COMMIT}.tar.gz"
     "https://github.com/TinyCC/tinycc/archive/${COMMIT}.tar.gz"
     "https://repo.or.cz/tinycc.git/snapshot/${COMMIT}.tar.gz"
   )

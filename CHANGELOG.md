@@ -3,6 +3,20 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.16 — 2026-12-21
+
+CI test fix: PTY close terminates the whole shell session, not just its
+process group.
+
+- Interactive shells with job control (`dash` on CI, busybox) put `cmd &` into
+  separate process groups, so `kill(-pid)` left background children holding
+  the PTY slave open and `cst_pty_close` waited past its deadline. Closing now
+  signals every process in the shell's session (`/proc` session-id scan on
+  Linux) with SIGHUP, escalating to SIGKILL, so the reader sees EOF and the
+  session slot is released promptly.
+- Build/CI/release scripts and migration docs now use direct GitHub URLs
+  instead of `ghfast.top`/`ghproxy.net`/`gitclone.com` relays.
+
 ## 1.4.15 — 2026-12-21
 
 CI and cross-platform fixes for the 1.4.14 terminal/background/trace release.

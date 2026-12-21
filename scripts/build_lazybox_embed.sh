@@ -32,13 +32,7 @@ github_clone_urls() {
   local url="$1" path
   path="${url#https://github.com/}"
   path="${path%.git}"
-  # GitHub first: this repo and CI both live there. Mirrors are only a
-  # fallback for local networks that cannot reach github.com.
-  printf '%s\n' \
-    "https://github.com/${path}.git" \
-    "https://ghfast.top/https://github.com/${path}.git" \
-    "https://ghproxy.net/https://github.com/${path}.git" \
-    "https://gitclone.com/github.com/${path}.git"
+  printf '%s\n' "https://github.com/${path}.git"
 }
 
 checkout_lazybox() {
