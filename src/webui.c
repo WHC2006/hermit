@@ -3226,12 +3226,46 @@ static int h_attach_upload_x(cst_http_conn_t *c, void *ud) {
   const cst_http_req_t *req = cst_http_request(c);
   char name[256] = "pasted.png";
   cst_http_query(req, "name", name, sizeof(name));
-  if (req->body_len == 0)
+  const char *bytes = req->body;
+  size_t blen = req->body ? req->body_len : 0;
+  char *decoded = NULL;
+  /* Raw body (desktop uploads) or JSON {"name":"...","b64":"..."} so the
+   * Android native bridge can carry any file through its string-only
+   * request channel. */
+  if (blen && req->content_type &&
+      strstr(req->content_type, "application/json")) {
+    cJSON *j = cJSON_ParseWithLength(bytes, blen);
+    if (j && cJSON_IsObject(j) &&
+        cJSON_GetObjectItemCaseSensitive(j, "b64")) {
+      const cJSON *b64 = cJSON_GetObjectItemCaseSensitive(j, "b64");
+      const cJSON *jn = cJSON_GetObjectItemCaseSensitive(j, "name");
+      if (!cJSON_IsString(jn))
+        jn = cJSON_GetObjectItemCaseSensitive(j, "filename");
+      if (cJSON_IsString(jn) && jn->valuestring[0])
+        snprintf(name, sizeof(name), "%s", jn->valuestring);
+      if (cJSON_IsString(b64)) {
+        size_t n = 0;
+        char *raw = cst_base64_decode(b64->valuestring, strlen(b64->valuestring),
+                                      &n);
+        if (raw) {
+          decoded = raw;
+          bytes = raw;
+          blen = n;
+        }
+      }
+    }
+    cJSON_Delete(j);
+  }
+  if (!bytes || blen == 0) {
+    free(decoded);
     return cst_http_send_err(c, 400, "empty body");
+  }
   char err[256] = "";
-  if (cst_agent_attach_bytes(w->agent, name, req->body, req->body_len, err,
-                             sizeof(err)) != 0)
-    return cst_http_send_err(c, 400, err[0] ? err : "cannot attach the image");
+  int rc = cst_agent_attach_bytes(w->agent, name, bytes, blen, err,
+                                  sizeof(err));
+  free(decoded);
+  if (rc != 0)
+    return cst_http_send_err(c, 400, err[0] ? err : "cannot attach the file");
   wui_emit_state(w);
   return cst_http_send_str(c, 200, "application/json; charset=utf-8",
                            "{\"ok\":true}");
@@ -3839,6 +3873,98 @@ static int h_pkg_reload_x(cst_http_conn_t *c, void *ud) {
   return wui_send_obj(c, 200, o);
 }
 WUI_EXCLUSIVE(h_pkg_reload)
+
+/* GET /api/packages/commands: commands contributed by loaded packages. */
+static int h_pkg_commands(cst_http_conn_t *c, void *ud) {
+  (void)ud;
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON_AddBoolToObject(o, "ok", 1);
+  cJSON *arr = cJSON_AddArrayToObject(o, "commands");
+  int n = cst_pkg_command_count();
+  for (int i = 0; arr && i < n; i++) {
+    const char *pid = NULL, *name = NULL, *desc = NULL;
+    if (!cst_pkg_command_at(i, &pid, &name, &desc))
+      continue;
+    cJSON *e = cJSON_CreateObject();
+    if (!e)
+      continue;
+    cJSON_AddStringToObject(e, "package", pid ? pid : "");
+    cJSON_AddStringToObject(e, "name", name ? name : "");
+    cJSON_AddStringToObject(e, "description", desc ? desc : "");
+    cJSON_AddItemToArray(arr, e);
+  }
+  return wui_send_obj(c, 200, o);
+}
+
+/* POST /api/packages/run {"package"?: "...", "id"?: "...", "command": "...",
+ * "args"?: ["..."]}. Runs a package-contributed command and returns its text
+ * output; nothing changes in the session. */
+static int h_pkg_run_x(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  (void)w;
+  cJSON *j = wui_body(c);
+  const cJSON *cmd = j ? cJSON_GetObjectItemCaseSensitive(j, "command") : NULL;
+  const cJSON *id = j ? cJSON_GetObjectItemCaseSensitive(j, "id") : NULL;
+  const cJSON *pk = j ? cJSON_GetObjectItemCaseSensitive(j, "package") : NULL;
+  const cJSON *args = j ? cJSON_GetObjectItemCaseSensitive(j, "args") : NULL;
+  const char *pid = NULL;
+  if (cJSON_IsString(id) && id->valuestring[0])
+    pid = id->valuestring;
+  else if (cJSON_IsString(pk) && pk->valuestring[0])
+    pid = pk->valuestring;
+  if (!cJSON_IsString(cmd) || !cmd->valuestring[0] ||
+      (args && !cJSON_IsArray(args))) {
+    cJSON_Delete(j);
+    return cst_http_send_err(
+        c, 400, "expected {\"command\": \"...\", \"args\": [\"...\"]}");
+  }
+  int argc = cJSON_IsArray(args) ? cJSON_GetArraySize(args) : 0;
+  if (argc < 0 || argc > 64) {
+    cJSON_Delete(j);
+    return cst_http_send_err(c, 400, "too many arguments");
+  }
+  char **argv = argc ? calloc((size_t)argc, sizeof(*argv)) : NULL;
+  if (argc && !argv) {
+    cJSON_Delete(j);
+    return cst_http_send_err(c, 500, "out of memory");
+  }
+  int bad = 0;
+  for (int i = 0; i < argc; i++) {
+    const cJSON *v = cJSON_GetArrayItem(args, i);
+    if (!cJSON_IsString(v)) {
+      bad = 1;
+      break;
+    }
+    argv[i] = (char *)v->valuestring;
+  }
+  if (bad) {
+    free(argv);
+    cJSON_Delete(j);
+    return cst_http_send_err(c, 400, "args must be strings");
+  }
+  char *out = NULL;
+  char err[CST_PKG_ERR_LEN] = "";
+  int rc = cst_pkg_run_command(pid, cmd->valuestring, argc, argv, &out, err,
+                               sizeof(err));
+  free(argv);
+  cJSON_Delete(j);
+  if (rc != 0) {
+    free(out);
+    return cst_http_send_err(c, 400, err[0] ? err : "package command failed");
+  }
+  cJSON *o = cJSON_CreateObject();
+  if (!o) {
+    free(out);
+    return cst_http_send_err(c, 500, "out of memory");
+  }
+  cJSON_AddBoolToObject(o, "ok", 1);
+  cJSON_AddStringToObject(o, "output", out ? out : "");
+  free(out);
+  return wui_send_obj(c, 200, o);
+}
+WUI_EXCLUSIVE(h_pkg_run)
 
 WUI_EXCLUSIVE(h_session_new)
 WUI_EXCLUSIVE(h_workspace)
@@ -4703,6 +4829,8 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
       {"POST", "/api/packages/disable", h_pkg_enable, 0},
       {"POST", "/api/packages/remove", h_pkg_remove, 0},
       {"POST", "/api/packages/reload", h_pkg_reload, 0},
+      {"GET", "/api/packages/commands", h_pkg_commands, 0},
+      {"POST", "/api/packages/run", h_pkg_run, 0},
       {"POST", "/api/workspace", h_workspace, 0},
       {"POST", "/api/turn", h_turn, 0},
       {"POST", "/api/side_ask/start", h_side_ask_start, 0},

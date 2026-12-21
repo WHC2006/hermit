@@ -105,6 +105,13 @@ cst_attachment_t *cst_attach_import_bytes_io(const char *session_path,
                                              const char *data, size_t n,
                                              const cst_attach_io_t *io,
                                              char *err, size_t err_sz);
+/* Like cst_attach_import_bytes, but accepts every kind of file an upload
+ * picker can produce: an image as it is, a PDF reduced to its text layer, or
+ * UTF-8 text. Content decides, not the extension. */
+cst_attachment_t *cst_attach_import_bytes_auto(const char *session_path,
+                                               const char *name,
+                                               const char *data, size_t n,
+                                               char *err, size_t err_sz);
 /* Copy src_path into the session's store as a finished file for the user:
  * any bytes up to CST_ARTIFACT_MAX_BYTES, mime from the name's extension, and
  * `for_user` set so it stays out of every request. title (optional) is the

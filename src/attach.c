@@ -768,6 +768,39 @@ cst_attachment_t *cst_attach_import_bytes(const char *session_path,
                                     err_sz);
 }
 
+cst_attachment_t *cst_attach_import_bytes_auto(const char *session_path,
+                                               const char *name,
+                                               const char *data, size_t n,
+                                               char *err, size_t err_sz) {
+  char dummy[8];
+  if (!err || !err_sz) {
+    err = dummy;
+    err_sz = sizeof(dummy);
+  }
+  err[0] = 0;
+  if (!session_path || !session_path[0]) {
+    snprintf(err, err_sz, "no session to store the file in");
+    return NULL;
+  }
+  if (!data || !n) {
+    snprintf(err, err_sz, "the file is empty");
+    return NULL;
+  }
+  char mime[32];
+  int pages = 0;
+  size_t pn = 0;
+  char *payload =
+      prepare(data, n, mime, sizeof(mime), &pages, &pn, err, err_sz);
+  if (!payload)
+    return NULL;
+  cst_attachment_t *a =
+      store_io(session_path, name && name[0] ? name : "file", payload, pn, mime,
+               pages, "user", 0, "img", NULL, NULL, (long long)n,
+               (long long)n + (long long)pn, err, err_sz);
+  free(payload);
+  return a;
+}
+
 cst_attachment_t *cst_attach_import_file_io(const char *session_path,
                                             const char *src_path,
                                             const cst_attach_io_t *io,

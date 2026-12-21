@@ -3,6 +3,24 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.5.3 — 2026-12-21
+
+WebUI composer and package-contribution improvements.
+
+- WebUI chat composer now has an attach button that opens the system file
+  picker for images, PDFs and text files. Uploaded files become pending
+  attachments with preview chips and a clear action; `/api/attach` accepts both
+  raw bodies and base64 JSON, and auto-detects image/PDF/UTF-8 text content.
+  The Android picker accepts any document type for the same flow.
+- Added the `ask` / `auto` / `yolo` approval-mode segmented switch to the
+  bottom-left of both composer surfaces, backed by `POST /api/config`.
+- Added a header mode selector that lists built-in and package-contributed
+  modes, refreshing whenever installed packages change.
+- WebUI package manager now shows contribution details (modes, tools, skills,
+  prompts, commands, hooks and permissions), lists registered skills and can
+  run package commands through `GET /api/packages/commands` and
+  `POST /api/packages/run`.
+
 ## 1.4.17 — 2026-12-21
 
 CI e2e fix: PTY WebUI checks accept the system-shell fallback.

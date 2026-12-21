@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   hermitApi,
+  type HermitPackageCommand,
   type HermitPackageInspect,
   type HermitPackageSummary,
+  type HermitSkillInfo,
 } from "./api";
 
 type PackagesSheetProps = {
@@ -23,6 +25,52 @@ function contribSummary(p: HermitPackageSummary): string {
   return parts.join(" · ");
 }
 
+function skillName(s: unknown, i: number): string {
+  if (typeof s === "string") {
+    const clean = s.replace(/\/+$/, "");
+    const cut = clean.lastIndexOf("/");
+    return cut >= 0 ? clean.slice(cut + 1) : clean;
+  }
+  if (s && typeof s === "object") {
+    const o = s as { name?: string; path?: string; file?: string };
+    return o.name || o.path || `skill-${i + 1}`;
+  }
+  return `skill-${i + 1}`;
+}
+
+function splitArgs(input: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quote = "";
+  let has = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quote) {
+      if (ch === quote) quote = "";
+      else cur += ch;
+      has = true;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      has = true;
+    } else if (/\s/.test(ch)) {
+      if (has) {
+        out.push(cur);
+        cur = "";
+        has = false;
+      }
+    } else {
+      cur += ch;
+      has = true;
+    }
+  }
+  if (has) out.push(cur);
+  return out;
+}
+
+function commandKey(c: HermitPackageCommand): string {
+  return `${c.package || ""}\u0000${c.name}`;
+}
+
 /** `.hmpk` package manager: upload/drag-drop, permission preview, install,
  *  enable/disable, remove and diagnostics. Scripts never run before install
  *  and explicit confirmation. */
@@ -34,6 +82,13 @@ export function PackagesSheet({ open, onClose, onChanged }: PackagesSheetProps) 
   const [note, setNote] = useState("");
   const [preview, setPreview] = useState<HermitPackageInspect | null>(null);
   const [drag, setDrag] = useState(false);
+  const [commands, setCommands] = useState<HermitPackageCommand[]>([]);
+  const [skills, setSkills] = useState<HermitSkillInfo[]>([]);
+  const [cmdPick, setCmdPick] = useState("");
+  const [cmdArgs, setCmdArgs] = useState("");
+  const [cmdBusy, setCmdBusy] = useState(false);
+  const [cmdErr, setCmdErr] = useState("");
+  const [cmdOut, setCmdOut] = useState("");
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const load = useCallback(async () => {
@@ -42,6 +97,28 @@ export function PackagesSheet({ open, onClose, onChanged }: PackagesSheetProps) 
     try {
       const r = await hermitApi.packages();
       setPackages(r.packages || []);
+      try {
+        const list = await hermitApi.packageCommands();
+        const cmds = list.commands || [];
+        setCommands(cmds);
+        setCmdPick((prev) => {
+          if (prev && cmds.some((c) => commandKey(c) === prev)) return prev;
+          return cmds.length ? commandKey(cmds[0]) : "";
+        });
+      } catch {
+        setCommands([]);
+        setCmdPick("");
+      }
+      try {
+        const ext = await hermitApi.extensions();
+        setSkills(
+          (ext.skills || []).filter(
+            (x) => x.name && (!x.source || x.source.includes("package")),
+          ),
+        );
+      } catch {
+        setSkills([]);
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -53,6 +130,9 @@ export function PackagesSheet({ open, onClose, onChanged }: PackagesSheetProps) 
     if (!open) return;
     setPreview(null);
     setNote("");
+    setCmdErr("");
+    setCmdOut("");
+    setCmdArgs("");
     void load();
   }, [open, load]);
 
@@ -67,6 +147,29 @@ export function PackagesSheet({ open, onClose, onChanged }: PackagesSheetProps) 
   }, [open, load]);
 
   if (!open) return null;
+
+  const picked =
+    commands.find((c) => commandKey(c) === cmdPick) || commands[0] || null;
+
+  const runCommand = async () => {
+    if (!picked || cmdBusy) return;
+    setCmdBusy(true);
+    setCmdErr("");
+    setCmdOut("");
+    try {
+      const args = splitArgs(cmdArgs.trim());
+      const out = await hermitApi.runPackageCommand(
+        picked.name,
+        args,
+        picked.package,
+      );
+      setCmdOut(out.output || "(无输出)");
+    } catch (e) {
+      setCmdErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCmdBusy(false);
+    }
+  };
 
   const pickFile = async (file: File | null | undefined) => {
     if (!file) return;
@@ -330,6 +433,29 @@ export function PackagesSheet({ open, onClose, onChanged }: PackagesSheetProps) 
                         : ""}
                       {p.enabled ? " · 已启用" : " · 已停用"}
                     </div>
+                    {p.contributes?.modes?.length ||
+                    p.contributes?.tools?.length ||
+                    p.contributes?.skills?.length ||
+                    p.contributes?.commands?.length ? (
+                      <div className="pkg-item__contrib">
+                        {p.contributes?.modes?.map((m) => (
+                          <code key={`mode:${m.id}`}>
+                            模式 {m.label || m.id}
+                          </code>
+                        ))}
+                        {p.contributes?.tools?.map((t) => (
+                          <code key={`tool:${t.name}`}>工具 {t.name}</code>
+                        ))}
+                        {p.contributes?.skills?.map((sk, i) => (
+                          <code key={`skill:${i}`}>
+                            技能 {skillName(sk, i)}
+                          </code>
+                        ))}
+                        {p.contributes?.commands?.map((c) => (
+                          <code key={`cmd:${c.name}`}>/{c.name}</code>
+                        ))}
+                      </div>
+                    ) : null}
                     {p.permissions?.length ? (
                       <div className="pkg-item__perms">
                         {p.permissions.map((x) => (
@@ -372,6 +498,86 @@ export function PackagesSheet({ open, onClose, onChanged }: PackagesSheetProps) 
               <code>hermit package install &lt;file.hmpk&gt;</code>
             </div>
           )}
+
+          <div className="setup-section-title">扩展命令</div>
+          {commands.length && picked ? (
+            <div className="pkg-cmd">
+              <div className="pkg-cmd__row">
+                <select
+                  aria-label="选择扩展命令"
+                  value={commandKey(picked)}
+                  onChange={(e) => {
+                    setCmdPick(e.target.value);
+                    setCmdOut("");
+                    setCmdErr("");
+                  }}
+                >
+                  {commands.map((c) => (
+                    <option key={commandKey(c)} value={commandKey(c)}>
+                      {c.package ? `${c.package} / ` : ""}/{c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {picked.description ? (
+                <div className="setup-hint">{picked.description}</div>
+              ) : null}
+              <div className="pkg-cmd__row">
+                <input
+                  type="text"
+                  value={cmdArgs}
+                  placeholder="参数（空格分隔，支持引号）"
+                  aria-label="扩展命令参数"
+                  onChange={(e) => setCmdArgs(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void runCommand();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="pkg-btn pkg-btn--primary"
+                  disabled={cmdBusy}
+                  onClick={() => void runCommand()}
+                >
+                  {cmdBusy ? "运行中…" : "运行"}
+                </button>
+              </div>
+              {cmdErr ? (
+                <div className="setup-err" role="alert">
+                  {cmdErr}
+                </div>
+              ) : null}
+              {cmdOut ? (
+                <pre className="pkg-cmd__out" aria-label="命令输出">
+                  {cmdOut}
+                </pre>
+              ) : null}
+            </div>
+          ) : (
+            <div className="setup-hint">没有加载的扩展命令。</div>
+          )}
+
+          {skills.length ? (
+            <>
+              <div className="setup-section-title">已注册技能</div>
+              <ul className="pkg-perms pkg-skills">
+                {skills.map((sk) => (
+                  <li key={`${sk.source || ""}:${sk.name}`}>
+                    <code>{sk.name}</code>
+                    {sk.source ? (
+                      <span className="pkg-item__meta"> {sk.source}</span>
+                    ) : null}
+                    {sk.desc ? (
+                      <div className="pkg-item__desc">{sk.desc}</div>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
 
           {err ? (
             <div className="setup-err" role="alert">

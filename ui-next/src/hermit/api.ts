@@ -68,6 +68,26 @@ export type HermitPackages = {
   modes?: HermitMode[];
 };
 
+export type HermitPackageCommand = {
+  package?: string;
+  name: string;
+  description?: string;
+};
+
+export type HermitSkillInfo = {
+  name?: string;
+  source?: string;
+  desc?: string;
+};
+
+export type HermitExtensions = {
+  enabled?: boolean;
+  trusted?: boolean;
+  skills?: HermitSkillInfo[];
+  plugins?: unknown[];
+  mcp?: unknown[];
+};
+
 export type HermitPackageInspect = HermitPackageSummary & {
   ok?: boolean;
   staged?: boolean;
@@ -81,6 +101,11 @@ export type HermitSideAsk = {
   id?: string | null;
   busy?: boolean;
   has_answer?: boolean;
+};
+
+export type HermitPendingAttachment = {
+  label?: string;
+  rel?: string;
 };
 
 export type HermitState = {
@@ -106,6 +131,7 @@ export type HermitState = {
   model_info?: { label?: string; context?: number };
   version?: string;
   side_ask?: HermitSideAsk;
+  pending_images?: (string | HermitPendingAttachment)[];
 };
 
 export type HermitMessage = {
@@ -472,6 +498,17 @@ function fileToBase64(file: File): Promise<string> {
 
 export { isNativeEngine };
 
+/** Authorization query token for URLs loaded by <img> (which cannot send an
+ *  Authorization header). Empty when the UI has no token (in-process engine). */
+export function attachUrl(rel: string): string {
+  const clean = rel
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  const t = token();
+  return `/api/attach/${clean}${t ? `?token=${encodeURIComponent(t)}` : ""}`;
+}
+
 export const hermitApi = {
   state: () => req<HermitState>("GET", "/api/state"),
   session: (from = 0) => req<HermitSessionSnap>("GET", `/api/session?from=${from}`),
@@ -524,6 +561,53 @@ export const hermitApi = {
       "/api/packages/reload",
       {},
     ),
+  packageCommands: () =>
+    req<{ ok?: boolean; commands?: HermitPackageCommand[] }>(
+      "GET",
+      "/api/packages/commands",
+    ),
+  runPackageCommand: (
+    command: string,
+    args: string[] = [],
+    pkg?: string,
+  ) =>
+    req<{ ok?: boolean; output?: string }>("POST", "/api/packages/run", {
+      command,
+      args,
+      ...(pkg ? { package: pkg } : {}),
+    }),
+  extensions: () => req<HermitExtensions>("GET", "/api/extensions"),
+  attach: async (file: File): Promise<{ ok?: boolean }> => {
+    const name = file.name || "file";
+    if (nativeEngine()) {
+      return req<{ ok?: boolean }>(
+        "POST",
+        `/api/attach?name=${encodeURIComponent(name)}`,
+        { name, b64: await fileToBase64(file) },
+      );
+    }
+    const r = await fetch(`/api/attach?name=${encodeURIComponent(name)}`, {
+      method: "POST",
+      headers: headers({ "Content-Type": "application/octet-stream" }),
+      credentials: "same-origin",
+      body: file,
+    });
+    const text = await r.text();
+    let data: unknown = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { raw: text };
+    }
+    if (!r.ok) throw new ApiError(r.status, data);
+    return data as { ok?: boolean };
+  },
+  clearAttachments: () => req("DELETE", "/api/attach"),
+  runSkill: (name: string, task?: string) =>
+    req<{ ok?: boolean; text?: string }>("POST", "/api/skill", {
+      name,
+      ...(task ? { task } : {}),
+    }),
   providers: () => req<HermitProviders>("GET", "/api/providers"),
   models: (refresh = false) =>
     req<HermitModels>("GET", `/api/models${refresh ? "?refresh=1" : ""}`),

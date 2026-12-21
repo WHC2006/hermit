@@ -177,14 +177,13 @@ public class MainActivity extends Activity {
                     ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (filePathCallback != null) filePathCallback.onReceiveValue(null);
                 filePathCallback = callback;
-                Intent pick = params.createIntent();
-                if (pick == null) {
-                    pick = new Intent(Intent.ACTION_GET_CONTENT).setType("image/*");
-                }
+                // Accept both images and documents: the page's attach button
+                // lets the kernel validate what arrived (image / PDF / text).
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT).setType("*/*");
                 pick.addCategory(Intent.CATEGORY_OPENABLE);
                 pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 try {
-                    startActivityForResult(Intent.createChooser(pick, "选择图片"),
+                    startActivityForResult(Intent.createChooser(pick, "选择文件或图片"),
                             FILE_CHOOSER_REQUEST);
                 } catch (Exception e) {
                     filePathCallback.onReceiveValue(null);

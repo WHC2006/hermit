@@ -19,12 +19,13 @@ import { HermitSidebar } from "./hermit/HermitSidebar";
 import { ThreadBridge } from "./hermit/ThreadBridge";
 import { createHermitLLM } from "./hermit/llm";
 import { createHermitStorage } from "./hermit/storage";
-import { hermitApi, type HermitState } from "./hermit/api";
+import { hermitApi, type HermitMode, type HermitState } from "./hermit/api";
 import { hermitEvents } from "./hermit/events";
 import { TermPanel } from "./hermit/TermPanel";
 import { TasksPanel } from "./hermit/TasksPanel";
 import { SetupSheet } from "./hermit/SetupSheet";
 import { PackagesSheet } from "./hermit/PackagesSheet";
+import { HermitComposer, type HermitPending } from "./hermit/HermitComposer";
 import { Palette, type PaletteAction } from "./hermit/Palette";
 import { TraceView } from "./hermit/TraceView";
 import { useStickyScroll } from "./hermit/useStickyScroll";
@@ -174,11 +175,14 @@ export function App() {
   const [setupReason, setSetupReason] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toast, setToast] = useState("");
+  const [modes, setModes] = useState<HermitMode[]>([]);
+  const [uploading, setUploading] = useState(false);
   const setupAutoRef = useRef(false);
   const setupOpenRef = useRef(false);
   const paletteOpenRef = useRef(false);
   const approvalBusyRef = useRef(false);
   const approvalRef = useRef("auto");
+  const stateRef = useRef<HermitState | null>(null);
   const termOpenRef = useRef(false);
   const busyRef = useRef(false);
   const [sideOpen, setSideOpen] = useState(() => {
@@ -278,14 +282,28 @@ export function App() {
     setPackagesOpen(true);
   }, []);
 
+  const loadModes = useCallback(async () => {
+    try {
+      const list = await hermitApi.modes();
+      setModes(Array.isArray(list) ? list : []);
+    } catch {
+      /* mode list is optional chrome; keep the last good copy */
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadModes();
+  }, [loadModes]);
+
   useEffect(() => {
     const onPkgs = () => {
       void refresh();
+      void loadModes();
       setPackagesOpen(true);
     };
     window.addEventListener("hermit:packages-changed", onPkgs);
     return () => window.removeEventListener("hermit:packages-changed", onPkgs);
-  }, [refresh]);
+  }, [refresh, loadModes]);
 
   useEffect(() => {
     if (!toast) return;
@@ -570,17 +588,34 @@ export function App() {
 
   const planMode = !!state?.plan_mode;
   const busy = !!(state?.status_busy || state?.busy);
+  const pending = useMemo<HermitPending[]>(() => {
+    const raw = state?.pending_images || [];
+    const out: HermitPending[] = [];
+    for (const item of raw) {
+      if (typeof item === "string") {
+        out.push({ label: item });
+        continue;
+      }
+      const rel = item?.rel || "";
+      const isImage = /\.(png|jpe?g|gif|webp|bmp)$/i.test(rel);
+      out.push({
+        label: item?.label || rel || "附件",
+        rel: rel || undefined,
+        isImage,
+      });
+    }
+    return out;
+  }, [state?.pending_images]);
+  const modeInfo = modes.find((m) => m.id === state?.mode);
   approvalRef.current = state?.approval || "auto";
+  stateRef.current = state;
   termOpenRef.current = termOpen;
   busyRef.current = busy;
   setupOpenRef.current = setupOpen;
   paletteOpenRef.current = paletteOpen;
 
-  const cycleApproval = useCallback(async () => {
-    if (approvalBusyRef.current) return;
-    const order = ["ask", "auto", "yolo"];
-    const cur = approvalRef.current;
-    const next = order[(Math.max(0, order.indexOf(cur)) + 1) % order.length];
+  const setApproval = useCallback(async (next: string) => {
+    if (approvalBusyRef.current || next === approvalRef.current) return;
     approvalBusyRef.current = true;
     try {
       await hermitApi.config({ approval: next });
@@ -592,6 +627,13 @@ export function App() {
       approvalBusyRef.current = false;
     }
   }, []);
+
+  const cycleApproval = useCallback(async () => {
+    const order = ["ask", "auto", "yolo"];
+    const cur = approvalRef.current;
+    const next = order[(Math.max(0, order.indexOf(cur)) + 1) % order.length];
+    await setApproval(next);
+  }, [setApproval]);
 
   /* One global shortcut handler. Capture phase so Ctrl+P/K/B/J/` work from
    * the composer and from any focused element; the terminal owns its own
@@ -683,6 +725,61 @@ export function App() {
     ctxUsed != null && ctxMax
       ? Math.min(100, Math.round((ctxUsed / ctxMax) * 100))
       : null;
+
+  const changeMode = useCallback(
+    async (next: string) => {
+      if (!next || next === (stateRef.current?.mode || "")) return;
+      try {
+        await hermitApi.settings({ mode: next });
+        await refresh();
+        setToast(`工作模式 → ${next}`);
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : String(e));
+      }
+    },
+    [refresh],
+  );
+
+  const uploadFiles = useCallback(
+    async (files: File[]) => {
+      if (!files.length) return;
+      setUploading(true);
+      setErr("");
+      let ok = 0;
+      let firstErr = "";
+      for (const f of files) {
+        try {
+          await hermitApi.attach(f);
+          ok += 1;
+        } catch (e) {
+          if (!firstErr) {
+            firstErr = `${f.name || "文件"}：${
+              e instanceof Error ? e.message : String(e)
+            }`;
+          }
+        }
+      }
+      try {
+        await refresh();
+      } catch {
+        /* refresh best effort; the next poll catches up */
+      }
+      setUploading(false);
+      if (ok) setToast(ok === 1 ? "已添加附件" : `已添加 ${ok} 个附件`);
+      if (firstErr) setErr(firstErr);
+    },
+    [refresh],
+  );
+
+  const clearAttachments = useCallback(async () => {
+    try {
+      await hermitApi.clearAttachments();
+      await refresh();
+      setToast("已清空附件");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  }, [refresh]);
 
   const setPlan = async (want: boolean) => {
     if (busyToggle || want === planMode) return;
@@ -916,7 +1013,33 @@ export function App() {
               Build
             </button>
           </div>
-          <span className="hermit-chip">{state?.mode || "coding"}</span>
+          {modes.length && state?.mode ? (
+            <select
+              className="hermit-chip hermit-chip--mode"
+              aria-label="工作模式"
+              title={
+                modeInfo?.description ||
+                "切换工作模式（含扩展包提供的模式）"
+              }
+              value={state.mode}
+              onChange={(e) => void changeMode(e.target.value)}
+            >
+              {modes.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id}
+                  {m.label && m.label !== m.id ? ` — ${m.label}` : ""}
+                  {m.source && m.source !== "builtin" && !m.builtin
+                    ? " (包)"
+                    : ""}
+                </option>
+              ))}
+              {!modes.some((m) => m.id === state.mode) ? (
+                <option value={state.mode}>{state.mode}</option>
+              ) : null}
+            </select>
+          ) : (
+            <span className="hermit-chip">{state?.mode || "coding"}</span>
+          )}
           <button
             type="button"
             className="hermit-chip hermit-chip--model hermit-chip--btn"
@@ -1091,13 +1214,34 @@ export function App() {
             }}
           >
             <ThreadBridge sessionId={sessionId} />
-            <AgentInterface.Welcome
-              title="Hermit"
-              description="需要我帮你做什么？"
-              starterVariant="short"
-              glowAnimation={false}
-              starters={[]}
-            />
+            <AgentInterface.Welcome glowAnimation={false}>
+              <div className="hermit-welcome">
+                <h2 className="hermit-welcome__title">Hermit</h2>
+                <p className="hermit-welcome__desc">需要我帮你做什么？</p>
+                <HermitComposer
+                  variant="welcome"
+                  pending={pending}
+                  uploading={uploading}
+                  busy={busy}
+                  approval={state?.approval || "auto"}
+                  onSetApproval={(next) => void setApproval(next)}
+                  onUpload={(files) => void uploadFiles(files)}
+                  onClearAttachments={() => void clearAttachments()}
+                />
+              </div>
+            </AgentInterface.Welcome>
+            <AgentInterface.Composer>
+              <HermitComposer
+                variant="thread"
+                pending={pending}
+                uploading={uploading}
+                busy={busy}
+                approval={state?.approval || "auto"}
+                onSetApproval={(next) => void setApproval(next)}
+                onUpload={(files) => void uploadFiles(files)}
+                onClearAttachments={() => void clearAttachments()}
+              />
+            </AgentInterface.Composer>
           </AgentInterface>
           {chatSticky.showJump ? (
             <button
@@ -1391,6 +1535,7 @@ export function App() {
         onClose={() => setPackagesOpen(false)}
         onChanged={async () => {
           await refresh();
+          await loadModes();
           setToast("扩展包已更新");
         }}
       />

@@ -1578,8 +1578,8 @@ int cst_agent_attach_bytes(cst_agent_t *a, const char *name, const char *data,
   if (!session)
     return -1;
   return pending_add(
-      a, cst_attach_import_bytes(session, name, data, n, err, err_sz), total,
-      err, err_sz);
+      a, cst_attach_import_bytes_auto(session, name, data, n, err, err_sz),
+      total, err, err_sz);
 }
 
 int cst_agent_defer_file(cst_agent_t *a, const char *path, char *err,

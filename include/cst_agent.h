@@ -527,7 +527,8 @@ int cst_agent_defer_bytes(cst_agent_t *a, const char *name, const char *data,
  * file is removed, deferred paths stay queued, and err explains why. */
 int cst_agent_prepare_pending(cst_agent_t *a, const cst_agent_hooks_t *hooks,
                               char *err, size_t err_sz);
-/* Same for bytes already in memory (clipboard); name is display-only. */
+/* Same for bytes already in memory (file picker / clipboard); accepts an
+ * image, PDF or UTF-8 text; name is display-only. */
 int cst_agent_attach_bytes(cst_agent_t *a, const char *name, const char *data,
                            size_t n, char *err, size_t err_sz);
 /* Whether the current model is shown images: 1 yes, -1 unknown (tried; a

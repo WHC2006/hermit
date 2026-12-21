@@ -4035,3 +4035,308 @@ body {
   line-height: 1.4;
   word-break: break-word;
 }
+
+/* --- Custom Hermit composer: attach + ask/auto/yolo in the bottom-left --- */
+.hermit-chip--mode {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--h-fg);
+  cursor: pointer;
+  max-width: 14rem;
+}
+.hermit-chip--mode:focus {
+  outline: 1px solid color-mix(in srgb, var(--h-accent) 55%, var(--h-line));
+  outline-offset: 1px;
+}
+
+.hermit-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  width: 100%;
+}
+.hermit-welcome__title {
+  margin: 0;
+  font: 600 1.65rem / 1.2 var(--h-font);
+  letter-spacing: -0.02em;
+  text-align: center;
+  color: var(--h-fg);
+}
+.hermit-welcome__desc {
+  margin: 0 0 0.65rem;
+  font: 400 0.95rem / 1.4 var(--h-font);
+  text-align: center;
+  color: var(--h-muted);
+  max-width: 22rem;
+}
+.hermit-welcome .hermit-composer {
+  width: 100%;
+  margin-top: 2px;
+}
+
+.hermit-composer {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.hermit-composer__card {
+  gap: 10px !important;
+}
+.hermit-composer__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.hermit-composer__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.hermit-composer__attach {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--h-line);
+  border-radius: 8px;
+  background: var(--h-bg-soft);
+  color: var(--h-muted);
+  font: 11.5px/1 var(--h-font);
+  cursor: pointer;
+}
+.hermit-composer__attach:hover:not(:disabled) {
+  color: var(--h-fg);
+  border-color: color-mix(in srgb, var(--h-accent) 35%, var(--h-line));
+}
+.hermit-composer__attach:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.hermit-composer__attach.is-busy svg {
+  animation: hermit-spin 1s linear infinite;
+}
+@keyframes hermit-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hermit-approval {
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  height: 30px;
+  border: 1px solid var(--h-line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--h-bg-soft);
+}
+.hermit-approval button {
+  border: 0;
+  background: transparent;
+  color: var(--h-muted);
+  padding: 0 8px;
+  font: 600 11px/1 var(--h-mono);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.hermit-approval button + button {
+  border-left: 1px solid var(--h-line);
+}
+.hermit-approval button:hover:not(.is-on) {
+  color: var(--h-fg);
+  background: var(--h-accent-soft);
+}
+.hermit-approval button.is-on {
+  background: var(--h-accent);
+  color: var(--h-accent-ink);
+}
+
+.hermit-composer .hermit-composer__send-wrap {
+  align-self: center !important;
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  width: auto !important;
+}
+.hermit-composer__send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  min-width: 30px;
+  max-width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--h-accent) !important;
+  color: var(--h-accent-ink) !important;
+  cursor: pointer;
+}
+.hermit-composer__send:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.hermit-pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.hermit-pending__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--h-line);
+  border-radius: 999px;
+  background: var(--h-bg-soft);
+  color: var(--h-muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.hermit-pending__chip img {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.hermit-pending__ico {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--h-muted);
+}
+.hermit-pending__label {
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hermit-pending__clear {
+  border: 0;
+  background: transparent;
+  color: var(--h-muted);
+  font: 11.5px/1.3 var(--h-font);
+  text-decoration: underline;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+.hermit-pending__clear:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Only one composer while the thread is empty: the welcome one owns it even
+ * on the Android/mobile layout, where OpenUI normally fell back to the slot. */
+.chat-host.is-empty .openui-agent-composer-slot,
+.chat-host.is-empty .openui-agent-container--mobile .openui-agent-composer-slot {
+  display: none !important;
+}
+.chat-host.is-empty .hermit-composer--thread {
+  display: none !important;
+}
+
+/* --- Packages sheet: contribution details + package command runner --- */
+.pkg-item__contrib {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.pkg-item__contrib code {
+  padding: 2px 6px;
+  border: 1px solid var(--h-line);
+  border-radius: 6px;
+  background: var(--h-bg);
+  color: var(--h-muted);
+  font: 11px/1.35 var(--h-mono);
+}
+.pkg-cmd {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--h-line);
+  border-radius: 12px;
+  background: var(--h-bg-soft);
+}
+.pkg-cmd__row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+.pkg-cmd__row select,
+.pkg-cmd__row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--h-line);
+  border-radius: 8px;
+  background: var(--h-bg);
+  color: var(--h-fg);
+  font: 13px/1.35 var(--h-font);
+  outline: none;
+}
+.pkg-cmd__row select {
+  width: 100%;
+}
+.pkg-cmd__row select:focus,
+.pkg-cmd__row input:focus {
+  border-color: color-mix(in srgb, var(--h-accent) 45%, var(--h-line));
+}
+.pkg-cmd__out {
+  margin: 0;
+  padding: 10px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--h-line);
+  border-radius: 8px;
+  background: var(--h-bg);
+  color: var(--h-fg);
+  font: 12px/1.5 var(--h-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.pkg-skills {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pkg-skills li {
+  padding: 8px 10px;
+  border: 1px solid var(--h-line);
+  border-radius: 8px;
+  background: var(--h-bg-soft);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.pkg-skills code {
+  color: var(--h-fg);
+  font-family: var(--h-mono);
+}
+.pkg-skills .pkg-item__desc {
+  margin-top: 2px;
+}
