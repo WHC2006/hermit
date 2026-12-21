@@ -253,12 +253,13 @@ try:
                                 for e in sse.events()), 5)),
           "SSE job_finished delivered for the cancelled job")
 
-    # --- interactive PTY connected to the embedded lazybox shell ------------
+    # --- interactive PTY (embedded lazybox when linked, system shell otherwise)
     code, pty = call(base, "/api/pty/open", {"cols": 80, "rows": 24})
     check(code == 200 and bool(pty.get("id")), "POST /api/pty/open returns a session")
     pid = pty.get("id", "")
-    check(pty.get("interpreter") == "lazybox" and "embedded" in pty,
-          "PTY reports interpreter=lazybox embedded=%s" % pty.get("embedded"))
+    interp = pty.get("interpreter") or ""
+    check(bool(interp) and "embedded" in pty,
+          "PTY reports interpreter=%s embedded=%s" % (interp, pty.get("embedded")))
     check(pty.get("cwd") == ws, "PTY starts in the workspace")
     time.sleep(0.5)
     cmd = "printf 'PTY_E2E_%s\\n' OK\n"
@@ -289,7 +290,7 @@ try:
     code, att = call(base, "/api/pty/attach", {"id": pid})
     replay = base64.b64decode(att.get("replay", ""))
     check(code == 200 and b"PTY_E2E_OK" in replay and att.get("reset") is True and
-          att.get("interpreter") == "lazybox",
+          att.get("interpreter") == interp,
           "POST /api/pty/attach replays the session output and metadata")
     check(att.get("replay_offset", -1) == 0 and
           att.get("offset") == pty.get("total_bytes", 0) + len(replay) or
@@ -303,8 +304,8 @@ try:
     code, plist = call(base, "/api/pty")
     rows = [s for s in plist.get("sessions", []) if s.get("id") == pid]
     check(code == 200 and plist.get("count", 0) >= 1 and bool(rows) and
-          rows[0].get("interpreter") == "lazybox" and rows[0].get("alive") is True,
-          "GET /api/pty lists the live lazybox session")
+          rows[0].get("interpreter") == interp and rows[0].get("alive") is True,
+          "GET /api/pty lists the live %s session" % interp)
 
     code, _ = call(base, "/api/pty/input", {"id": pid, "data": "exit\n"})
     check(code == 200, "PTY input accepts plain data")

@@ -3,6 +3,16 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.17 — 2026-12-21
+
+CI e2e fix: PTY WebUI checks accept the system-shell fallback.
+
+- `scripts/e2e_webui_pty_jobs.py` required `interpreter == "lazybox"`, so the
+  `build` job (which links without embedded lazybox) failed the three PTY
+  metadata assertions even though shell input/output, attach replay and close
+  all worked. The checks now assert a resolved interpreter kind and compare
+  attach/list metadata against the session's own interpreter.
+
 ## 1.4.16 — 2026-12-21
 
 CI test fix: PTY close terminates the whole shell session, not just its
