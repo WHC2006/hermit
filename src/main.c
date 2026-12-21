@@ -8,6 +8,7 @@
 #include "cst_realm.h"
 #include "cst_tools.h"
 #include "cst_version.h"
+#include "cst_pkg.h"
 #include "cst_webui.h"
 #include "os_compat.h"
 #include "cst_hermit_glyph.h"
@@ -363,6 +364,9 @@ int main(int argc, char **argv) {
                     "1903 or later is required); non-ASCII text may break\n");
   os_set_prog_path(argv[0]);
   os_temp_dir_export();
+  if (argc >= 2 &&
+      (strcmp(argv[1], "package") == 0 || strcmp(argv[1], "pkg") == 0))
+    return cst_pkg_cli_main(argc - 2, argv + 2);
 
   cst_agent_config_t cfg = {0};
   char cwd[4096];

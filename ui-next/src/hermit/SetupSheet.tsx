@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   hermitApi,
+  type HermitMode,
   type HermitModelEntry,
   type HermitModels,
   type HermitProvider,
@@ -42,6 +43,7 @@ export function SetupSheet({
   const [modelsErr, setModelsErr] = useState("");
   const [approval, setApproval] = useState("auto");
   const [mode, setMode] = useState("coding");
+  const [modes, setModes] = useState<HermitMode[]>([]);
   const [plan, setPlan] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -65,6 +67,14 @@ export function SetupSheet({
     setMode(state?.mode || "coding");
     setPlan(!!state?.plan_mode);
     setLoading(true);
+    void hermitApi
+      .modes()
+      .then((list) => {
+        if (!cancelled) setModes(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (!cancelled) setModes([]);
+      });
 
     const pick = (p: HermitProvider) => {
       const b = (p.api_base || p.default_api_base || "").replace(/\/+$/, "");
@@ -438,9 +448,25 @@ export function SetupSheet({
                   value={mode}
                   onChange={(e) => setMode(e.target.value)}
                 >
-                  <option value="coding">coding</option>
-                  <option value="general">general</option>
-                  <option value="math">math</option>
+                  {(modes.length
+                    ? modes
+                    : [
+                        { id: "coding", label: "Coding" },
+                        { id: "general", label: "General" },
+                        { id: "math", label: "Math" },
+                      ]
+                  ).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.id}
+                      {m.label && m.label !== m.id ? ` — ${m.label}` : ""}
+                      {m.source && m.source !== "builtin" && !m.builtin
+                        ? " (包)"
+                        : ""}
+                    </option>
+                  ))}
+                  {modes.length && !modes.some((m) => m.id === mode) ? (
+                    <option value={mode}>{mode}</option>
+                  ) : null}
                 </select>
               </label>
             </div>
@@ -453,7 +479,7 @@ export function SetupSheet({
               <span>Plan 模式（只读规划，不写文件）</span>
             </label>
             <div className="setup-hint">
-              换工作形态（coding / general / math）建议新开会话。
+              换工作形态（含包提供的自定义模式）建议新开会话。
             </div>
 
             {err ? (

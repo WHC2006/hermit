@@ -24,6 +24,7 @@ import { hermitEvents } from "./hermit/events";
 import { TermPanel } from "./hermit/TermPanel";
 import { TasksPanel } from "./hermit/TasksPanel";
 import { SetupSheet } from "./hermit/SetupSheet";
+import { PackagesSheet } from "./hermit/PackagesSheet";
 import { Palette, type PaletteAction } from "./hermit/Palette";
 import { TraceView } from "./hermit/TraceView";
 import { useStickyScroll } from "./hermit/useStickyScroll";
@@ -169,6 +170,7 @@ export function App() {
   const [threadEmpty, setThreadEmpty] = useState(true);
   const [termOpen, setTermOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [packagesOpen, setPackagesOpen] = useState(false);
   const [setupReason, setSetupReason] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toast, setToast] = useState("");
@@ -271,6 +273,19 @@ export function App() {
     setSetupReason(reason);
     setSetupOpen(true);
   }, []);
+
+  const openPackages = useCallback(() => {
+    setPackagesOpen(true);
+  }, []);
+
+  useEffect(() => {
+    const onPkgs = () => {
+      void refresh();
+      setPackagesOpen(true);
+    };
+    window.addEventListener("hermit:packages-changed", onPkgs);
+    return () => window.removeEventListener("hermit:packages-changed", onPkgs);
+  }, [refresh]);
 
   useEffect(() => {
     if (!toast) return;
@@ -715,6 +730,12 @@ export function App() {
       run: () => openSetup(""),
     },
     {
+      id: "packages",
+      label: "扩展包管理 (.hmpk)",
+      hint: "上传 · 权限预览 · 启停 · 卸载",
+      run: () => openPackages(),
+    },
+    {
       id: "new",
       label: "新建会话",
       run: () => void newSession(),
@@ -963,6 +984,19 @@ export function App() {
                 <path d="M21 14.5A8.5 8.5 0 1 1 9.5 3a7 7 0 0 0 11.5 11.5z" />
               </svg>
             )}
+          </button>
+          <button
+            type="button"
+            className={`theme-toggle${packagesOpen ? " is-on" : ""}`}
+            aria-label="扩展包管理"
+            title="扩展包管理 (.hmpk)"
+            onClick={() => openPackages()}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+              <path d="M21 8l-9-5-9 5 9 5 9-5z" />
+              <path d="M3 8v8l9 5 9-5V8" />
+              <path d="M12 13v8" />
+            </svg>
           </button>
           <button
             type="button"
@@ -1350,6 +1384,14 @@ export function App() {
         onSaved={async () => {
           await refresh();
           setToast("设置已保存");
+        }}
+      />
+      <PackagesSheet
+        open={packagesOpen}
+        onClose={() => setPackagesOpen(false)}
+        onChanged={async () => {
+          await refresh();
+          setToast("扩展包已更新");
         }}
       />
       <Palette

@@ -78,6 +78,31 @@ hermit --forge --forge-shell dist/forge-shell-arm64-v8a.apk \
 hermit --forge-list
 ```
 
+## Extension packages (`.hmpk`)
+
+Hermit 1.5.0 adds `.hmpk` extension packages: one ZIP carrying a `hmpk.json`
+manifest plus tools, skills, lifecycle hooks, prompt sections, modes, commands
+and settings backed by an embedded sandboxed Lua 5.4 runtime (or another
+registered script engine adapter). The same core package manager serves the
+CLI, TUI, WebUI and Android app; opening a `.hmpk` on Android or uploading it
+in the WebUI validates it and shows a permission/conflict preview before
+anything is installed.
+
+```bash
+hermit package build examples/packages/hello -o hello.hmpk
+hermit package inspect hello.hmpk
+hermit package install hello.hmpk --yes --sha256 <hex>
+hermit package modes
+hermit package run hello world
+```
+
+The complete format specification — archive layout, manifest schema,
+permission scopes, contribution contracts, Lua host API, install lifecycle and
+CLI/TUI/WebUI/Android entry points — is in
+[docs/hmpk.md](docs/hmpk.md), with a machine-readable JSON Schema in
+[docs/hmpk.schema.json](docs/hmpk.schema.json). A minimal reference package is
+in [examples/packages/hello/](examples/packages/hello/).
+
 ## Build
 
 ```bash
@@ -145,14 +170,16 @@ fixtures/           end-to-end tasks with an independent check.sh
 scripts/            bootstrap, packaging, CI, e2e, benchmarks
 docs/               contracts and platform notes
 examples/forge/     ready-to-forge specs
-third_party/lua/    Lua 5.4.7, used only by forged apps
+third_party/lua/    Lua 5.4.7, embedded for .hmpk packages and forged apps
 vendor/             cJSON, Monocypher, sashidown, tre-regex
 ```
 
 ## Docs
 
 [docs/design.md](docs/design.md) explains the trade-offs;
-[docs/webui.md](docs/webui.md) is the front-end contract; platform details in
+[docs/webui.md](docs/webui.md) is the front-end contract;
+[docs/hmpk.md](docs/hmpk.md) is the `.hmpk` package format specification
+(schema: [docs/hmpk.schema.json](docs/hmpk.schema.json)); platform details in
 [docs/compat.md](docs/compat.md), [docs/android.md](docs/android.md) and
 [docs/README-windows.md](docs/README-windows.md); known gaps are tracked in
 [docs/review-2026-11.md](docs/review-2026-11.md).

@@ -75,6 +75,9 @@ PKG_LIBS := $(CURL_LIBS) $(CURSES_LIBS)
 $(MONO_DIR)/monocypher.o $(MONO_DIR)/monocypher-ed25519.o: %.o: %.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) -w -c -o $@ $<
 
+third_party/lua/src/%.o: third_party/lua/src/%.c
+	$(CC) $(CFLAGS) $(CPPFLAGS) -w -c -o $@ $<
+
 # tcc writes no rpath of its own, so shared libs found via pkg-config -L
 # (Nix store, /opt prefixes) would not load at run time.
 RPATH_LIBS :=
@@ -96,8 +99,11 @@ LUA_SRC = $(addprefix $(LUA_DIR)/, \
 	loadlib.c loslib.c lstrlib.c ltablib.c lutf8lib.c linit.c)
 
 # Keep POSIX declarations visible for shared test helpers (notably symlink()).
-CPPFLAGS += -Iinclude -I.gen -I$(SD_DIR)/include -I$(CJSON_DIR) -I$(MONO_DIR) \
+CPPFLAGS += -Iinclude -I.gen -I$(SD_DIR)/include -I$(CJSON_DIR) -I$(MONO_DIR) -I$(LUA_DIR) \
 	-D_POSIX_C_SOURCE=200809L -D_XOPEN_SOURCE_EXTENDED $(PKG_CFLAGS)
+ifneq ($(OS),Windows_NT)
+CPPFLAGS += -DLUA_USE_POSIX
+endif
 LDFLAGS += -L$(SD_DIR)
 LDLIBS += -lsashidown -lm $(PKG_LIBS) $(PTHREAD_LIBS) $(RPATH_LIBS)
 
@@ -142,6 +148,7 @@ CORE_SRC = \
 	src/skills_pack.c \
 	src/skill_builtin.c \
 	src/extensions.c src/plugins.c src/mcp.c src/subagent.c src/side_ask.c src/attach.c src/clipboard.c \
+	src/modes.c src/packages.c src/ext_runtime_lua.c $(LUA_SRC) \
 	src/slash_rule.c \
 	src/pdf_text.c \
 	src/session.c src/trajectory.c src/runtime.c src/worktree.c src/realm.c src/discover.c \
@@ -218,7 +225,7 @@ endif
 CFLAGS += $(APP_CFLAGS)
 LDLIBS += $(APP_LIBS)
 
-SRC = $(CORE_SRC) src/textsel.c src/tui.c src/tui_cmd.c src/tui_draw.c src/main.c $(APP_SRC)
+SRC = $(CORE_SRC) src/textsel.c src/tui.c src/tui_cmd.c src/tui_draw.c src/pkg_cli.c src/main.c $(APP_SRC)
 OBJ = $(SRC:.c=.o)
 # The core as a static library: what the Qt app embeds in-process (app/), so
 # the GUI links the same engine the CLI/TUI/WebUI run. No TUI, no main.
@@ -279,6 +286,8 @@ TESTS = \
 	tests/test_skills \
 	tests/test_plugins \
 	tests/test_plugin_hooks \
+	tests/test_packages \
+	tests/test_package_lua \
 	tests/test_mcp \
 	tests/test_subagent \
 	tests/test_runtime \

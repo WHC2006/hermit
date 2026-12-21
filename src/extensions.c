@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "cst_mcp.h"
+#include "cst_pkg.h"
 #include "cst_plugins.h"
 #include "cst_skills.h"
 #include "cst_subagent.h"
@@ -70,6 +71,7 @@ void cst_extensions_load(const cst_agent_config_t *cfg, char *report,
   if (cfg->depth == 0)
     cst_subagent_register_tool(ws);
   cst_mcp_start_all(ws);
+  cst_packages_load(ws, trusted);
 
   cst_buf_t b = {0};
   if (ns > 0)
@@ -90,6 +92,17 @@ void cst_extensions_load(const cst_agent_config_t *cfg, char *report,
   if (total > 0)
     cst_buf_printf(&b, "%s%d MCP server%s", b.len ? " · " : "", total,
                    total == 1 ? "" : "s");
+  {
+    int npkg = 0;
+    cst_pkg_info_t pk[CST_PKG_MAX];
+    int npi = cst_pkg_list(pk, CST_PKG_MAX);
+    for (int i = 0; i < npi; i++)
+      if (pk[i].enabled)
+        npkg++;
+    if (npkg > 0)
+      cst_buf_printf(&b, "%s%d package%s", b.len ? " · " : "", npkg,
+                     npkg == 1 ? "" : "s");
+  }
   if (mcp_untrusted + plugin_untrusted > 0)
     cst_buf_printf(&b, "%suntrusted workspace: /plugins trust",
                    b.len ? " · " : "");
@@ -102,6 +115,7 @@ void cst_extensions_load(const cst_agent_config_t *cfg, char *report,
 void cst_extensions_unload(void) {
   cst_mcp_stop_all();
   cst_plugins_unload();
+  cst_packages_unload();
   cst_tool_unregister_owner("builtin:skills");
   cst_tool_unregister_owner("builtin:task");
   cst_tool_unregister_owner("builtin:forge");

@@ -1,0 +1,62 @@
+{
+  "format": "hermit-package/1",
+  "id": "com.example.hello",
+  "name": "Hello Package",
+  "version": "1.0.0",
+  "description": "Minimal Hermit package: tool, skill, prompt snippet, mode and command.",
+  "author": "Hermit Examples",
+  "license": "MIT",
+  "min_hermit_version": "1.5.0",
+  "platforms": ["desktop", "android"],
+  "hermit_api": 1,
+  "runtime": {
+    "engine": "lua",
+    "api_version": 1,
+    "entry": "scripts/main.lua",
+    "timeout_ms": 5000,
+    "memory_mb": 32,
+    "instruction_budget": 20000000
+  },
+  "permissions": ["tools.invoke", "fs.read:workspace"],
+  "contributes": {
+    "tools": [
+      {
+        "name": "hello_greet",
+        "description": "Say hello using the package greeting setting.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {"type": "string", "description": "Who to greet"}
+          },
+          "required": ["name"]
+        },
+        "perm": "read",
+        "handler": "scripts/main.lua:greet"
+      }
+    ],
+    "skills": ["skills/hello-skill"],
+    "hooks": [
+      {"event": "before_tool", "handler": "scripts/main.lua:before_tool"}
+    ],
+    "prompts": [
+      {"id": "hello-note", "file": "prompts/note.md", "order": 10}
+    ],
+    "modes": [
+      {
+        "id": "hello-mode",
+        "label": "Hello Mode",
+        "description": "Demonstrates a package-defined working mode.",
+        "prompt_file": "modes/hello.md",
+        "max_steps": 60,
+        "tools_allow": "read_file,list_dir,grep,hello_greet",
+        "tools_deny": "run_shell"
+      }
+    ],
+    "commands": [
+      {"name": "hello", "description": "Print a greeting", "handler": "scripts/main.lua:run"}
+    ],
+    "settings": [
+      {"key": "greeting", "type": "string", "default": "Hello", "description": "Greeting word"}
+    ]
+  }
+}

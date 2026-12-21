@@ -1,4 +1,5 @@
 #include "cst_agent.h"
+#include "cst_modes.h"
 #include "cst_util.h"
 #include "os_compat.h"
 
@@ -231,16 +232,7 @@ int cst_approval_parse(const char *s, int *out) {
   return -1;
 }
 
-static const char *const MODE_NAMES[] = {"coding", "general", "math"};
-
-int cst_mode_valid(const char *m) {
-  for (size_t i = 0; m && m[0] && i < sizeof(MODE_NAMES) / sizeof(*MODE_NAMES);
-       i++) {
-    if (strcmp(m, MODE_NAMES[i]) == 0)
-      return 1;
-  }
-  return 0;
-}
+int cst_mode_valid(const char *m) { return cst_modes_find(m) != NULL; }
 
 const char *cst_mode_name(const char *m) {
   return cst_mode_valid(m) ? m : CST_DEFAULT_MODE;

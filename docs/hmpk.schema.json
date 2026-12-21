@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/WHC2006/hermit/raw/main/docs/hmpk.schema.json",
+  "title": "Hermit Package manifest (hmpk.json)",
+  "description": "Machine-readable schema for the hmpk.json manifest of Hermit Package format hermit-package/1 (Hermit 1.5.0). See docs/hmpk.md for semantics, archive rules and runtime API.",
+  "type": "object",
+  "required": ["format", "id", "name", "version"],
+  "additionalProperties": true,
+  "properties": {
+    "format": {
+      "const": "hermit-package/1",
+      "description": "Archive format identifier."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+      "description": "Stable package identifier; also the install directory name."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "description": { "type": "string", "maxLength": 400 },
+    "author": { "type": "string", "maxLength": 96 },
+    "homepage": { "type": "string", "maxLength": 256 },
+    "license": { "type": "string" },
+    "min_hermit_version": {
+      "type": "string",
+      "description": "Informational in 1.5.0; not enforced by the installer."
+    },
+    "platforms": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Informational in 1.5.0 (for example desktop, android)."
+    },
+    "hermit_api": {
+      "const": 1,
+      "description": "Manifest API version; defaults to 1 when omitted."
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "engine": {
+          "type": "string",
+          "default": "lua",
+          "description": "Registered runtime adapter name."
+        },
+        "api_version": { "const": 1, "default": 1 },
+        "entry": {
+          "type": "string",
+          "description": "Safe relative path inside the archive; default script for handlers without file:."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 600000,
+          "default": 5000
+        },
+        "memory_mb": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512,
+          "default": 32
+        },
+        "instruction_budget": {
+          "type": "integer",
+          "minimum": 1000,
+          "default": 20000000
+        }
+      }
+    },
+    "permissions": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "maxLength": 160,
+        "pattern": "^(fs\\.read:.+|fs\\.write:.+|net:.+|env\\.read:.+|proc\\.exec|tools\\.invoke|prompt\\.override|mode\\.override|tool\\.override|settings|session)$"
+      }
+    },
+    "contributes": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "tools": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/tool" }
+        },
+        "skills": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 800 }
+        },
+        "hooks": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/hook" }
+        },
+        "prompts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/prompt" }
+        },
+        "modes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/mode" }
+        },
+        "commands": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/command" }
+        },
+        "settings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/setting" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "handler": {
+      "type": "string",
+      "minLength": 1,
+      "description": "\"file:function\" or \"function\" (uses runtime.entry)."
+    },
+    "contribName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,63}$"
+    },
+    "modeId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,31}$"
+    },
+    "tool": {
+      "type": "object",
+      "required": ["name", "handler"],
+      "additionalProperties": true,
+      "properties": {
+        "name": { "$ref": "#/$defs/contribName" },
+        "description": { "type": "string" },
+        "parameters": { "type": "object" },
+        "schema": { "type": "object" },
+        "perm": { "enum": ["read", "write", "shell", "net"], "default": "shell" },
+        "perm_name": { "type": "string" },
+        "handler": { "$ref": "#/$defs/handler" },
+        "override": { "type": "boolean", "description": "Reserved in 1.5.0." }
+      }
+    },
+    "hook": {
+      "type": "object",
+      "required": ["event", "handler"],
+      "additionalProperties": true,
+      "properties": {
+        "event": {
+          "enum": ["before_tool", "after_tool", "turn_begin", "turn_end", "prompt", "compact"]
+        },
+        "handler": { "$ref": "#/$defs/handler" },
+        "priority": { "type": "integer", "default": 0 }
+      }
+    },
+    "prompt": {
+      "type": "object",
+      "additionalProperties": true,
+      "anyOf": [
+        { "required": ["text"] },
+        { "required": ["file"] }
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "text": { "type": "string", "minLength": 1 },
+        "file": { "type": "string", "minLength": 1 },
+        "mode": { "type": "string" },
+        "order": { "type": "integer", "default": 100 },
+        "position": { "enum": ["append", "prepend"], "default": "append" }
+      }
+    },
+    "mode": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": true,
+      "properties": {
+        "id": { "$ref": "#/$defs/modeId" },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "prompt": { "type": "string" },
+        "prompt_file": { "type": "string" },
+        "max_steps": { "type": "integer", "minimum": 0 },
+        "tools_allow": { "type": "string" },
+        "tools_deny": { "type": "string" },
+        "override": { "type": "boolean", "description": "Reserved in 1.5.0." }
+      }
+    },
+    "command": {
+      "type": "object",
+      "required": ["name", "handler"],
+      "additionalProperties": true,
+      "properties": {
+        "name": { "$ref": "#/$defs/contribName" },
+        "description": { "type": "string" },
+        "handler": { "$ref": "#/$defs/handler" }
+      }
+    },
+    "setting": {
+      "type": "object",
+      "required": ["key"],
+      "additionalProperties": true,
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "type": { "type": "string" },
+        "default": {},
+        "description": { "type": "string" }
+      }
+    }
+  }
+}

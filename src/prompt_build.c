@@ -11,6 +11,8 @@
 
 #include "cJSON.h"
 #include "cst_agent.h"
+#include "cst_modes.h"
+#include "cst_pkg.h"
 #include "cst_parliament.h"
 #include "cst_sandbox.h"
 #include "cst_skills.h"
@@ -694,12 +696,61 @@ static void put_env(cst_buf_t *b, const cst_agent_config_t *cfg) {
  * agent_build_request_msgs / NUDGE_* (never persist into session history).
  * Documented in docs/design.md ("System prompt sections & prefix-cache").
  */
+
+/* Expand a package-provided mode prompt template: {{workspace}}, {{mode}},
+ * {{tools}}. Unknown placeholders stay as-is. */
+static char *expand_mode_prompt(const cst_agent_config_t *cfg, const char *tmpl) {
+  cst_buf_t b = {0};
+  if (!tmpl)
+    return NULL;
+  for (const char *p = tmpl; *p;) {
+    const char *open = strstr(p, "{{");
+    if (!open) {
+      cst_buf_puts(&b, p);
+      break;
+    }
+    cst_buf_append(&b, p, (size_t)(open - p));
+    const char *close = strstr(open + 2, "}}");
+    if (!close) {
+      cst_buf_puts(&b, open);
+      break;
+    }
+    size_t n = (size_t)(close - (open + 2));
+    if (n == 9 && strncmp(open + 2, "workspace", 9) == 0) {
+      cst_buf_puts(&b, cfg && cfg->workspace_root[0] ? cfg->workspace_root : ".");
+    } else if (n == 4 && strncmp(open + 2, "mode", 4) == 0) {
+      cst_buf_puts(&b, cfg ? cst_mode_name(cfg->mode) : CST_DEFAULT_MODE);
+    } else if (n == 5 && strncmp(open + 2, "tools", 5) == 0) {
+      char *tp = cfg ? cst_tools_prompt(cfg) : NULL;
+      if (tp)
+        cst_buf_puts(&b, tp);
+      free(tp);
+    } else {
+      cst_buf_append(&b, open, (size_t)(close + 2 - open));
+    }
+    p = close + 2;
+  }
+  return cst_buf_steal(&b);
+}
+
 char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
                              const char *project_notes) {
   int minimal = !cfg || cfg->tool_profile == CST_TOOLS_MINIMAL;
   cst_buf_t b = {0};
   /* --- S1 intro / principles (mode-dependent static blob) --- */
   const char *intro = DEF_INTRO;
+  char *mode_prompt = NULL;
+  int custom_mode = 0;
+  if (!minimal && cfg && cfg->mode[0]) {
+    const cst_mode_info_t *mi = cst_modes_find(cst_mode_name(cfg->mode));
+    if (mi && !mi->builtin && mi->prompt && mi->prompt[0]) {
+      mode_prompt = expand_mode_prompt(cfg, mi->prompt);
+      if (mode_prompt && mode_prompt[0]) {
+        intro = mode_prompt;
+        custom_mode = 1;
+      }
+    }
+  }
   if (minimal)
     intro = PROMPT_BASE;
   else if (general_mode(cfg))
@@ -707,6 +758,15 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
   else if (agent_math_mode(cfg))
     intro = DEF_INTRO_MATH;
   cst_buf_puts(&b, intro);
+  free(mode_prompt);
+  (void)custom_mode;
+  if (!minimal) {
+    char *pre = cst_pkg_prompt_blocks(cfg ? cst_mode_name(cfg->mode) : NULL, 1);
+    if (pre) {
+      cst_buf_puts(&b, pre);
+      free(pre);
+    }
+  }
   /* --- S2 native function-calling one-liner --- */
   if (cst_protocol_is_native(p))
     cst_buf_puts(&b, minimal ? SEC_NATIVE
@@ -862,6 +922,14 @@ char *cst_agent_build_prompt(const cst_agent_config_t *cfg, cst_protocol_t p,
   /* --- S15 environment (variable: date, branch, approval, parliament) --- */
   if (!minimal)
     put_env(&b, cfg);
+  /* --- S15b package prompt blocks (append position) --- */
+  if (!minimal) {
+    char *post = cst_pkg_prompt_blocks(cfg ? cst_mode_name(cfg->mode) : NULL, 0);
+    if (post) {
+      cst_buf_puts(&b, post);
+      free(post);
+    }
+  }
   /* --- S16 plan-mode block (variable: toggled per turn) --- */
   if (cfg && cfg->plan_mode)
     cst_buf_puts(&b, "\nPLAN MODE: you may only read and research (no file "

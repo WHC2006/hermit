@@ -2,11 +2,15 @@ package xyz.whcself.hermit;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.net.Uri;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,11 +25,17 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Toast;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
 
 /**
@@ -200,6 +210,7 @@ public class MainActivity extends Activity {
         HermitService.ensureRunning(this);
         applySessionIntent(getIntent());
         web.loadUrl(ORIGIN);
+        handleHmpkIntent(getIntent());
     }
 
     @Override
@@ -207,6 +218,7 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         applySessionIntent(intent);
+        if (handleHmpkIntent(intent)) return;
         // Page already up: nudge it to refetch the open session after a
         // notification tap that switched transcripts under it.
         if (web != null && Engine.isStarted()) {
@@ -214,6 +226,266 @@ public class MainActivity extends Activity {
                     "(function(){try{if(window.__hermitResume)window.__hermitResume();"
                             + "else if(window.location)window.location.reload();}catch(e){}})()",
                     null);
+        }
+    }
+
+    /** Largest `.hmpk` we accept from an intent/SAF picker (matches the core
+     *  package limit; base64 of 32 MiB stays well inside a Java string). */
+    private static final int HMPK_MAX = 32 * 1024 * 1024;
+
+    private static byte[] readLimited(InputStream in, int limit) throws IOException {
+        if (in == null) return null;
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16 * 1024];
+            int n, total = 0;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > limit) return null;
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } finally {
+            try { in.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    private static boolean containsAscii(byte[] hay, byte[] needle) {
+        outer:
+        for (int i = 0; i + needle.length <= hay.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (hay[i + j] != needle[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** Sniff ZIP magic + hmpk.json even when the incoming MIME is wrong. */
+    private static boolean looksLikeHmpk(byte[] b) {
+        if (b == null || b.length < 22) return false;
+        if (b[0] != 'P' || b[1] != 'K' || b[2] != 3 || b[3] != 4) return false;
+        return containsAscii(b, "hmpk.json".getBytes(StandardCharsets.US_ASCII));
+    }
+
+    private String displayName(Uri uri) {
+        try {
+            android.database.Cursor cur = getContentResolver().query(
+                    uri, new String[] { OpenableColumns.DISPLAY_NAME },
+                    null, null, null);
+            if (cur != null) {
+                try {
+                    if (cur.moveToFirst()) {
+                        String n = cur.getString(0);
+                        if (n != null && !n.isEmpty()) return n;
+                    }
+                } finally {
+                    cur.close();
+                }
+            }
+        } catch (Exception ignored) {}
+        String seg = uri.getLastPathSegment();
+        return seg != null && !seg.isEmpty() ? seg : "upload.hmpk";
+    }
+
+    private static String jsonError(String raw) {
+        try {
+            JSONObject o = new JSONObject(raw);
+            if (o.has("error")) return o.optString("error");
+            JSONObject body = new JSONObject(o.optString("body", "{}"));
+            if (body.has("error")) return body.optString("error");
+        } catch (Exception ignored) {}
+        return "无效的 .hmpk 包";
+    }
+
+    /** Parse ACTION_VIEW / ACTION_SEND, stage via the engine, and show a
+     *  permission-confirmation sheet. Returns true if the intent carried a
+     *  package URI (handled or rejected with a dialog). */
+    private boolean handleHmpkIntent(Intent intent) {
+        if (intent == null || !Engine.isStarted()) return false;
+        String action = intent.getAction();
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(action)) {
+            uri = intent.getData();
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (uri == null) {
+                ClipData clip = intent.getClipData();
+                if (clip != null && clip.getItemCount() > 0)
+                    uri = clip.getItemAt(0).getUri();
+            }
+        }
+        if (uri == null) return false;
+        final String name = displayName(uri);
+        byte[] bytes;
+        try {
+            bytes = readLimited(getContentResolver().openInputStream(uri), HMPK_MAX);
+        } catch (Exception e) {
+            Log.w(TAG, "read hmpk failed: " + e.getMessage());
+            bytes = null;
+        }
+        if (bytes == null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("无法读取扩展包")
+                    .setMessage("读取失败，或文件超过 32 MiB 限制。")
+                    .setPositiveButton("好", null)
+                    .show();
+            return true;
+        }
+        if (!looksLikeHmpk(bytes)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("无法识别")
+                    .setMessage("这不是有效的 Hermit 扩展包（需要 ZIP 根目录包含 hmpk.json）。")
+                    .setPositiveButton("好", null)
+                    .show();
+            return true;
+        }
+        String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+        String req = "{\"b64\":\"" + b64 + "\"}";
+        final String raw;
+        try {
+            raw = Engine.nativeRequest("POST",
+                    "/api/packages/inspect?name=" + Uri.encode(name), req);
+        } catch (Throwable t) {
+            Log.e(TAG, "inspect hmpk failed", t);
+            new AlertDialog.Builder(this)
+                    .setTitle("无法检查扩展包")
+                    .setMessage(String.valueOf(t.getMessage()))
+                    .setPositiveButton("好", null)
+                    .show();
+            return true;
+        }
+        final JSONObject preview;
+        final String token;
+        try {
+            JSONObject outer = new JSONObject(raw);
+            int status = outer.optInt("status", 500);
+            JSONObject body = new JSONObject(outer.optString("body", "{}"));
+            if (status < 200 || status >= 300) {
+                new AlertDialog.Builder(this)
+                        .setTitle("扩展包无效")
+                        .setMessage(body.optString("error", "校验失败"))
+                        .setPositiveButton("好", null)
+                        .show();
+                return true;
+            }
+            preview = body;
+            token = body.optString("token", "");
+            if (!body.optBoolean("staged", false) || token.isEmpty()) {
+                new AlertDialog.Builder(this)
+                        .setTitle("扩展包无效")
+                        .setMessage("未能暂存该扩展包。")
+                        .setPositiveButton("好", null)
+                        .show();
+                return true;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "bad inspect reply: " + e.getMessage());
+            new AlertDialog.Builder(this)
+                    .setTitle("扩展包无效")
+                    .setMessage(jsonError(raw))
+                    .setPositiveButton("好", null)
+                    .show();
+            return true;
+        }
+        showInstallSheet(preview, token);
+        return true;
+    }
+
+    private void showInstallSheet(final JSONObject p, final String token) {
+        StringBuilder msg = new StringBuilder();
+        String id = p.optString("id", "");
+        String pname = p.optString("name", id);
+        String ver = p.optString("version", "");
+        msg.append(pname).append("  v").append(ver).append("\n");
+        msg.append("ID: ").append(id).append("\n");
+        String author = p.optString("author", "");
+        if (!author.isEmpty()) msg.append("作者: ").append(author).append("\n");
+        String license = p.optString("license", "");
+        if (!license.isEmpty()) msg.append("许可: ").append(license).append("\n");
+        String desc = p.optString("description", "");
+        if (!desc.isEmpty()) msg.append("\n").append(desc).append("\n");
+        JSONObject c = p.optJSONObject("contributes");
+        if (c != null) {
+            StringBuilder cs = new StringBuilder();
+            int n;
+            if ((n = count(c, "tools")) > 0) cs.append(" · ").append(n).append(" 工具");
+            if ((n = count(c, "skills")) > 0) cs.append(" · ").append(n).append(" 技能");
+            if ((n = count(c, "hooks")) > 0) cs.append(" · ").append(n).append(" 钩子");
+            if ((n = count(c, "prompts")) > 0) cs.append(" · ").append(n).append(" 提示词");
+            if ((n = count(c, "modes")) > 0) cs.append(" · ").append(n).append(" 模式");
+            if ((n = count(c, "commands")) > 0) cs.append(" · ").append(n).append(" 命令");
+            if (cs.length() > 0) msg.append("包含:").append(cs).append("\n");
+        }
+        JSONObject rt = p.optJSONObject("runtime");
+        if (rt != null && rt.has("engine")) {
+            msg.append("运行时: ").append(rt.optString("engine", "lua"));
+            if (rt.has("available") && !rt.optBoolean("available", true))
+                msg.append("（当前不可用）");
+            msg.append("\n");
+        }
+        JSONArray perms = p.optJSONArray("permissions");
+        msg.append("\n权限:\n");
+        if (perms != null && perms.length() > 0) {
+            for (int i = 0; i < perms.length(); i++) {
+                msg.append("  • ").append(perms.optString(i, "")).append("\n");
+            }
+        } else {
+            msg.append("  （未声明额外权限，默认沙箱）\n");
+        }
+        JSONArray conflicts = p.optJSONArray("conflicts");
+        if (conflicts != null && conflicts.length() > 0) {
+            msg.append("\n冲突:\n");
+            for (int i = 0; i < conflicts.length(); i++) {
+                msg.append("  ⚠ ").append(conflicts.optString(i, "")).append("\n");
+            }
+        }
+        msg.append("\n确认前不会执行任何脚本。");
+        new AlertDialog.Builder(this)
+                .setTitle("安装扩展包？")
+                .setMessage(msg.toString())
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认安装", (d, which) -> doInstall(token, id))
+                .show();
+    }
+
+    private static int count(JSONObject o, String key) {
+        JSONArray a = o.optJSONArray(key);
+        return a != null ? a.length() : 0;
+    }
+
+    private void doInstall(String token, String id) {
+        try {
+            String raw = Engine.nativeRequest("POST", "/api/packages/install",
+                    "{\"token\":\"" + token + "\",\"yes\":true}");
+            JSONObject outer = new JSONObject(raw);
+            int status = outer.optInt("status", 500);
+            if (status < 200 || status >= 300) {
+                String err = "安装失败";
+                try {
+                    JSONObject body = new JSONObject(outer.optString("body", "{}"));
+                    err = body.optString("error", err);
+                } catch (Exception ignored) {}
+                new AlertDialog.Builder(this)
+                        .setTitle("安装失败")
+                        .setMessage(err)
+                        .setPositiveButton("好", null)
+                        .show();
+                return;
+            }
+            Toast.makeText(this, "已安装扩展包 " + id, Toast.LENGTH_LONG).show();
+            if (web != null) {
+                web.evaluateJavascript(
+                        "(function(){try{window.dispatchEvent(new Event('hermit:packages-changed'));}catch(e){}})()",
+                        null);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "install hmpk failed", e);
+            new AlertDialog.Builder(this)
+                    .setTitle("安装失败")
+                    .setMessage(String.valueOf(e.getMessage()))
+                    .setPositiveButton("好", null)
+                    .show();
         }
     }
 

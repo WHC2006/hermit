@@ -13,6 +13,70 @@ export type HermitUsage = {
   currency?: string;
 };
 
+export type HermitMode = {
+  id: string;
+  label?: string;
+  description?: string;
+  source?: string;
+  builtin?: boolean;
+  max_steps?: number;
+  tools_allow?: string;
+  tools_deny?: string;
+};
+
+export type HermitPackageContrib = {
+  tools?: { name?: string; description?: string; handler?: string }[];
+  skills?: unknown[];
+  hooks?: { event?: string; handler?: string }[];
+  prompts?: { id?: string; file?: string; text?: string; position?: string }[];
+  modes?: { id?: string; label?: string; description?: string }[];
+  commands?: { name?: string; description?: string }[];
+  settings?: unknown[];
+};
+
+export type HermitPackageSummary = {
+  id: string;
+  name?: string;
+  version?: string;
+  description?: string;
+  author?: string;
+  license?: string;
+  homepage?: string;
+  installed?: boolean;
+  enabled?: boolean;
+  loaded?: boolean;
+  error?: string;
+  load_error?: string;
+  hook_error?: string;
+  permissions?: string[];
+  contributes?: HermitPackageContrib;
+  runtime?: {
+    engine?: string;
+    api_version?: number;
+    entry?: string;
+    available?: boolean;
+  };
+  origin?: string;
+  sha256?: string;
+  installed_at?: string;
+  dir?: string;
+};
+
+export type HermitPackages = {
+  ok?: boolean;
+  packages: HermitPackageSummary[];
+  modes?: HermitMode[];
+};
+
+export type HermitPackageInspect = HermitPackageSummary & {
+  ok?: boolean;
+  staged?: boolean;
+  token?: string;
+  sha256?: string;
+  size?: number;
+  conflicts?: string[];
+};
+
 export type HermitSideAsk = {
   id?: string | null;
   busy?: boolean;
@@ -393,6 +457,19 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   return data as T;
 }
 
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onerror = () => reject(new Error("无法读取文件"));
+    r.onload = () => {
+      const s = String(r.result || "");
+      const i = s.indexOf(",");
+      resolve(i >= 0 ? s.slice(i + 1) : s);
+    };
+    r.readAsDataURL(file);
+  });
+}
+
 export { isNativeEngine };
 
 export const hermitApi = {
@@ -415,6 +492,38 @@ export const hermitApi = {
   config: (patch: Record<string, unknown>) => req("POST", "/api/config", patch),
   settings: (patch: Record<string, unknown>) =>
     req("POST", "/api/settings", patch),
+  modes: () => req<HermitMode[]>("GET", "/api/modes"),
+  packages: () => req<HermitPackages>("GET", "/api/packages"),
+  inspectPackage: async (file: File) =>
+    req<HermitPackageInspect>(
+      "POST",
+      `/api/packages/inspect?name=${encodeURIComponent(file.name || "upload.hmpk")}`,
+      { b64: await fileToBase64(file) },
+    ),
+  installPackage: (token: string) =>
+    req<{ ok?: boolean; packages?: HermitPackageSummary[] }>(
+      "POST",
+      "/api/packages/install",
+      { token, yes: true },
+    ),
+  enablePackage: (id: string, on: boolean) =>
+    req<{ ok?: boolean; packages?: HermitPackageSummary[] }>(
+      "POST",
+      on ? "/api/packages/enable" : "/api/packages/disable",
+      { id, on },
+    ),
+  removePackage: (id: string, purge = false) =>
+    req<{ ok?: boolean; packages?: HermitPackageSummary[] }>(
+      "POST",
+      "/api/packages/remove",
+      { id, purge },
+    ),
+  reloadPackages: () =>
+    req<{ ok?: boolean; packages?: HermitPackageSummary[] }>(
+      "POST",
+      "/api/packages/reload",
+      {},
+    ),
   providers: () => req<HermitProviders>("GET", "/api/providers"),
   models: (refresh = false) =>
     req<HermitModels>("GET", `/api/models${refresh ? "?refresh=1" : ""}`),

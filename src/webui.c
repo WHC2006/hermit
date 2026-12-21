@@ -20,6 +20,8 @@
 #include "cst_forge.h"
 #include "cst_models.h"
 #include "cst_perms.h"
+#include "cst_modes.h"
+#include "cst_pkg.h"
 #include "cst_plugins.h"
 #include "cst_provider_switch.h"
 #include "cst_sandbox.h"
@@ -2769,10 +2771,16 @@ static int h_settings_get(cst_http_conn_t *c, void *ud) {
     cJSON_AddItemToArray(pr, cJSON_CreateString(cst_tool_profile_name(p)));
   cJSON_AddStringToObject(o, "mode", cst_mode_name(cfg->mode));
   cJSON *md = cJSON_AddArrayToObject(o, "modes");
-  if (md) {
-    cJSON_AddItemToArray(md, cJSON_CreateString("coding"));
-    cJSON_AddItemToArray(md, cJSON_CreateString("general"));
-    cJSON_AddItemToArray(md, cJSON_CreateString("math"));
+  {
+    char *mj = cst_modes_json();
+    cJSON *ma = mj ? cJSON_Parse(mj) : NULL;
+    free(mj);
+    for (const cJSON *m = ma ? ma->child : NULL; md && m; m = m->next) {
+      const cJSON *id = cJSON_GetObjectItemCaseSensitive(m, "id");
+      if (cJSON_IsString(id))
+        cJSON_AddItemToArray(md, cJSON_CreateString(id->valuestring));
+    }
+    cJSON_Delete(ma);
   }
   cJSON *cf = cJSON_AddObjectToObject(o, "confirm");
   if (cf) {
@@ -2872,7 +2880,7 @@ static int h_settings_x(cst_http_conn_t *c, void *ud) {
     snprintf(bad, sizeof(bad), "未知的工具集（default 或 minimal）");
   else if (mode && (!cJSON_IsString(mode) ||
                     !cst_mode_valid(mode->valuestring)))
-    snprintf(bad, sizeof(bad), "工作模式只能是 coding / general / math");
+    snprintf(bad, sizeof(bad), "未知的工作模式");
   else if (tools && !cJSON_IsObject(tools))
     snprintf(bad, sizeof(bad), "tools 要是 {\"名字\": true/false}");
   else if (conf && !cJSON_IsObject(conf))
@@ -3627,6 +3635,210 @@ static int h_ext_trust_x(cst_http_conn_t *c, void *ud) {
     return cst_http_send_err(c, 500, "cannot save the settings");
   return wui_ext_reply(w, c);
 }
+
+/* --- packages (.hmpk) --------------------------------------------------- */
+
+static cJSON *pkg_list_array(void) {
+  char *pj = cst_pkg_list_json();
+  cJSON *pa = pj ? cJSON_Parse(pj) : NULL;
+  free(pj);
+  return pa ? pa : cJSON_CreateArray();
+}
+
+static cJSON *pkg_modes_array(void) {
+  char *mj = cst_modes_json();
+  cJSON *ma = mj ? cJSON_Parse(mj) : NULL;
+  free(mj);
+  return ma ? ma : cJSON_CreateArray();
+}
+
+static int h_modes(cst_http_conn_t *c, void *ud) {
+  (void)ud;
+  char *js = cst_modes_json();
+  if (!js)
+    return cst_http_send_err(c, 500, "out of memory");
+  int rc = cst_http_send_json(c, 200, js);
+  free(js);
+  return rc;
+}
+
+static int h_packages_get(cst_http_conn_t *c, void *ud) {
+  (void)ud;
+  char *pj = cst_pkg_list_json();
+  cJSON *pa = pj ? cJSON_Parse(pj) : NULL;
+  free(pj);
+  cJSON *o = cJSON_CreateObject();
+  if (!o) {
+    cJSON_Delete(pa);
+    return cst_http_send_err(c, 500, "out of memory");
+  }
+  cJSON_AddBoolToObject(o, "ok", 1);
+  cJSON_AddItemToObject(o, "packages", pa ? pa : cJSON_CreateArray());
+  cJSON_AddItemToObject(o, "modes", pkg_modes_array());
+  return wui_send_obj(c, 200, o);
+}
+
+/* Raw `.hmpk` body (or JSON {"b64":"..."} from the Android bridge);
+ * validates, stages by SHA-256 and returns a preview with an install token.
+ * Never installs or runs scripts. */
+static int h_pkg_inspect_x(cst_http_conn_t *c, void *ud) {
+  const cst_http_req_t *req = cst_http_request(c);
+  (void)ud;
+  unsigned char *decoded = NULL;
+  const unsigned char *bytes = (const unsigned char *)req->body;
+  size_t blen = req->body ? req->body_len : 0;
+  if (req->body && req->body_len &&
+      ((req->content_type && strstr(req->content_type, "application/json")) ||
+       req->body[0] == '{')) {
+    cJSON *j = cJSON_ParseWithLength(req->body, req->body_len);
+    const cJSON *b64 = j ? cJSON_GetObjectItemCaseSensitive(j, "b64") : NULL;
+    if (cJSON_IsString(b64)) {
+      size_t n = 0;
+      char *raw = cst_base64_decode(b64->valuestring, strlen(b64->valuestring),
+                                    &n);
+      if (raw) {
+        decoded = (unsigned char *)raw;
+        bytes = decoded;
+        blen = n;
+      }
+    }
+    cJSON_Delete(j);
+  }
+  if (!bytes || blen < 4) {
+    free(decoded);
+    return cst_http_send_err(c, 400, "empty .hmpk upload");
+  }
+  char name[256] = "upload.hmpk";
+  cst_http_query(req, "name", name, sizeof(name));
+  char err[CST_PKG_ERR_LEN] = "";
+  char sha[65] = "";
+  if (cst_pkg_stage_upload(bytes, blen, name, sha, err, sizeof(err)) != 0) {
+    free(decoded);
+    return cst_http_send_err(c, 400, err[0] ? err : "invalid .hmpk");
+  }
+  char *js = cst_pkg_inspect_json(bytes, blen, err, sizeof(err));
+  free(decoded);
+  cJSON *o = js ? cJSON_Parse(js) : NULL;
+  free(js);
+  if (!o)
+    return cst_http_send_err(c, 400, err[0] ? err : "invalid .hmpk");
+  cJSON_AddBoolToObject(o, "staged", 1);
+  cJSON_AddStringToObject(o, "token", sha);
+  return wui_send_obj(c, 200, o);
+}
+WUI_EXCLUSIVE(h_pkg_inspect)
+
+/* POST /api/packages/install {"token": "<sha256>", "yes": true}. */
+static int h_pkg_install_x(cst_http_conn_t *c, void *ud) {
+  const cst_http_req_t *req = cst_http_request(c);
+  wui_t *w = ud;
+  cJSON *j = wui_body(c);
+  const cJSON *tok = j ? cJSON_GetObjectItemCaseSensitive(j, "token") : NULL;
+  const cJSON *token = j ? cJSON_GetObjectItemCaseSensitive(j, "sha256") : NULL;
+  if (!cJSON_IsString(tok) && cJSON_IsString(token))
+    tok = token;
+  const cJSON *yes = j ? cJSON_GetObjectItemCaseSensitive(j, "yes") : NULL;
+  if (!j || !cJSON_IsString(tok) || !cJSON_IsTrue(yes)) {
+    cJSON_Delete(j);
+    return cst_http_send_err(c, 400,
+                             "需要 {\"token\": \"<sha256>\", \"yes\": true}");
+  }
+  char err[CST_PKG_ERR_LEN] = "";
+  int rc = cst_pkg_install_staged(tok->valuestring, 1, err, sizeof(err));
+  cJSON_Delete(j);
+  if (rc != 0)
+    return cst_http_send_err(c, 400, err[0] ? err : "install failed");
+  (void)req;
+  cst_pkg_reload();
+  cst_agent_config_t *cfg = cst_agent_config_mut(w->agent);
+  if (!cst_mode_valid(cfg->mode))
+    snprintf(cfg->mode, sizeof(cfg->mode), "%s", CST_DEFAULT_MODE);
+  wui_emit_state(w);
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return cst_http_send_err(c, 500, "out of memory");
+  cJSON_AddBoolToObject(o, "ok", 1);
+  cJSON_AddItemToObject(o, "packages", pkg_list_array());
+  return wui_send_obj(c, 200, o);
+}
+WUI_EXCLUSIVE(h_pkg_install)
+
+static int h_pkg_enable_x(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  cJSON *j = wui_body(c);
+  const cJSON *id = j ? cJSON_GetObjectItemCaseSensitive(j, "id") : NULL;
+  const cJSON *on = j ? cJSON_GetObjectItemCaseSensitive(j, "on") : NULL;
+  char idbuf[128] = "";
+  if (cJSON_IsString(id))
+    snprintf(idbuf, sizeof(idbuf), "%s", id->valuestring);
+  if (!idbuf[0] && j) {
+    const cJSON *en = cJSON_GetObjectItemCaseSensitive(j, "enable");
+    if (cJSON_IsString(en))
+      snprintf(idbuf, sizeof(idbuf), "%s", en->valuestring);
+  }
+  int enable = on ? cJSON_IsTrue(on) : 1;
+  const cst_http_req_t *req = cst_http_request(c);
+  size_t rl = strlen(req->path);
+  if (rl >= 8 && strcmp(req->path + rl - 8, "/disable") == 0)
+    enable = 0;
+  cJSON_Delete(j);
+  if (!idbuf[0])
+    return cst_http_send_err(c, 400, "expected {\"id\": \"...\"}");
+  char err[CST_PKG_ERR_LEN] = "";
+  if (cst_pkg_enable(idbuf, enable, err, sizeof(err)) != 0)
+    return cst_http_send_err(c, 400, err[0] ? err : "enable/disable failed");
+  cst_pkg_reload();
+  cst_agent_config_t *cfg = cst_agent_config_mut(w->agent);
+  if (!cst_mode_valid(cfg->mode))
+    snprintf(cfg->mode, sizeof(cfg->mode), "%s", CST_DEFAULT_MODE);
+  wui_emit_state(w);
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddBoolToObject(o, "ok", 1);
+  cJSON_AddItemToObject(o, "packages", pkg_list_array());
+  return wui_send_obj(c, 200, o);
+}
+WUI_EXCLUSIVE(h_pkg_enable)
+
+static int h_pkg_remove_x(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  cJSON *j = wui_body(c);
+  const cJSON *id = j ? cJSON_GetObjectItemCaseSensitive(j, "id") : NULL;
+  const cJSON *purge = j ? cJSON_GetObjectItemCaseSensitive(j, "purge") : NULL;
+  char idbuf[128] = "";
+  if (cJSON_IsString(id))
+    snprintf(idbuf, sizeof(idbuf), "%s", id->valuestring);
+  int do_purge = cJSON_IsTrue(purge);
+  cJSON_Delete(j);
+  if (!idbuf[0])
+    return cst_http_send_err(c, 400, "expected {\"id\": \"...\"}");
+  char err[CST_PKG_ERR_LEN] = "";
+  if (cst_pkg_remove(idbuf, do_purge, err, sizeof(err)) != 0)
+    return cst_http_send_err(c, 400, err[0] ? err : "remove failed");
+  cst_pkg_reload();
+  cst_agent_config_t *cfg = cst_agent_config_mut(w->agent);
+  if (!cst_mode_valid(cfg->mode))
+    snprintf(cfg->mode, sizeof(cfg->mode), "%s", CST_DEFAULT_MODE);
+  wui_emit_state(w);
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddBoolToObject(o, "ok", 1);
+  cJSON_AddItemToObject(o, "packages", pkg_list_array());
+  return wui_send_obj(c, 200, o);
+}
+WUI_EXCLUSIVE(h_pkg_remove)
+
+static int h_pkg_reload_x(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  cst_pkg_reload();
+  cst_agent_config_t *cfg = cst_agent_config_mut(w->agent);
+  if (!cst_mode_valid(cfg->mode))
+    snprintf(cfg->mode, sizeof(cfg->mode), "%s", CST_DEFAULT_MODE);
+  wui_emit_state(w);
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddBoolToObject(o, "ok", 1);
+  cJSON_AddItemToObject(o, "packages", pkg_list_array());
+  return wui_send_obj(c, 200, o);
+}
+WUI_EXCLUSIVE(h_pkg_reload)
 
 WUI_EXCLUSIVE(h_session_new)
 WUI_EXCLUSIVE(h_workspace)
@@ -4482,6 +4694,15 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
       {"GET", "/api/extensions", h_extensions, 0},
       {"POST", "/api/extensions/reload", h_ext_reload, 0},
       {"POST", "/api/extensions/trust", h_ext_trust, 0},
+      {"GET", "/api/modes", h_modes, 0},
+      {"GET", "/api/packages", h_packages_get, 0},
+      {"POST", "/api/packages/inspect", h_pkg_inspect, 48u * 1024u * 1024u},
+      {"POST", "/api/packages/upload", h_pkg_inspect, 48u * 1024u * 1024u},
+      {"POST", "/api/packages/install", h_pkg_install, 0},
+      {"POST", "/api/packages/enable", h_pkg_enable, 0},
+      {"POST", "/api/packages/disable", h_pkg_enable, 0},
+      {"POST", "/api/packages/remove", h_pkg_remove, 0},
+      {"POST", "/api/packages/reload", h_pkg_reload, 0},
       {"POST", "/api/workspace", h_workspace, 0},
       {"POST", "/api/turn", h_turn, 0},
       {"POST", "/api/side_ask/start", h_side_ask_start, 0},
@@ -4620,7 +4841,7 @@ static void wui_free(wui_t *w) {
  * loads; nothing here installs signal handlers or blocks. */
 static int wui_listen(wui_t *w, const cst_webui_opts_t *opts, char *url,
                       size_t url_sz, char *err, size_t err_sz) {
-  static cst_http_route_t routes[64];
+  static cst_http_route_t routes[96];
   int nroutes =
       wui_make_routes(w, routes, (int)(sizeof(routes) / sizeof(routes[0])));
   if (nroutes < 0) {
@@ -4913,7 +5134,7 @@ cst_webui_ctx_t *cst_webui_open(cst_agent_t *agent,
   if (!w)
     return NULL;
 
-  static cst_http_route_t routes[64];
+  static cst_http_route_t routes[96];
   int nroutes = wui_make_routes(w, routes, (int)(sizeof(routes) / sizeof(routes[0])));
   if (nroutes < 0) {
     wui_free(w);

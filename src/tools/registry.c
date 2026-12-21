@@ -13,6 +13,7 @@
 #include "cJSON.h"
 #include "cst_clipboard.h"
 #include "cst_lsp.h"
+#include "cst_modes.h"
 #include "cst_parliament.h"
 #include "cst_runtime.h"
 #include "cst_tools.h"
@@ -726,6 +727,9 @@ int cst_tool_active(const cst_agent_config_t *cfg, const cst_tool_def_t *t) {
     if (!strstr(cfg->tools_only, key))
       return 0;
   }
+  const cst_mode_info_t *mi = cfg->mode[0] ? cst_modes_find(cfg->mode) : NULL;
+  if (mi && !cst_modes_tool_allowed(mi, t->name))
+    return 0;
   return !cst_tool_disabled(cfg, t->name);
 }
 

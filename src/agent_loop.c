@@ -5,6 +5,8 @@
 #include "cJSON.h"
 #include "cst_attach.h"
 #include "cst_agent.h"
+#include "cst_pkg.h"
+#include "cst_modes.h"
 #include "cst_models.h"
 #include "cst_mcp.h"
 #include "cst_metrics.h"
@@ -514,7 +516,7 @@ typedef struct {
  * rewritten call replaces pc->call in place, so validation, approval and the
  * executed command all see what the hook approved. */
 static int plugin_before_tool(turn_t *t, pcall_t *pc) {
-  if (!cst_plugin_hook_armed(CST_PLUGIN_HOOK_BEFORE_TOOL))
+  if (!cst_pkg_hooks_armed(CST_PLUGIN_HOOK_BEFORE_TOOL))
     return 0;
   const cst_tool_def_t *def = cst_tool_find(pc->call.name);
   char *args = cst_tool_args_json(def, &pc->call);
@@ -524,7 +526,7 @@ static int plugin_before_tool(turn_t *t, pcall_t *pc) {
   in.tool = pc->call.name;
   in.args = args;
   cst_plugin_hook_out_t out;
-  int ran = cst_plugin_hook_run(CST_PLUGIN_HOOK_BEFORE_TOOL, &in, &out);
+  int ran = cst_pkg_hooks_run(CST_PLUGIN_HOOK_BEFORE_TOOL, &in, &out);
   free(args);
   if (ran <= 0) {
     cst_plugin_hook_out_free(&out);
@@ -558,7 +560,7 @@ static int plugin_before_tool(turn_t *t, pcall_t *pc) {
 
 /* after_tool: a plugin may replace the result the model reads. */
 static void plugin_after_tool(turn_t *t, pcall_t *pc) {
-  if (!cst_plugin_hook_armed(CST_PLUGIN_HOOK_AFTER_TOOL))
+  if (!cst_pkg_hooks_armed(CST_PLUGIN_HOOK_AFTER_TOOL))
     return;
   cst_plugin_hook_in_t in;
   memset(&in, 0, sizeof(in));
@@ -567,7 +569,7 @@ static void plugin_after_tool(turn_t *t, pcall_t *pc) {
   in.output = pc->output ? pc->output : "";
   in.exit_code = pc->exit_code;
   cst_plugin_hook_out_t out;
-  cst_plugin_hook_run(CST_PLUGIN_HOOK_AFTER_TOOL, &in, &out);
+  cst_pkg_hooks_run(CST_PLUGIN_HOOK_AFTER_TOOL, &in, &out);
   if (out.output && pc->status != PC_DENIED) {
     size_t n = strlen(out.output);
     set_output(pc, out.output, n, pc->exit_code);
@@ -2149,14 +2151,14 @@ char *agent_system_meta(const cst_agent_t *a, const pstate_t *s) {
  * prefix, so this only happens where the prompt is written (once per
  * session, or at a rebase); a plugin's text is capped like the notes are. */
 static char *plugin_prompt(cst_agent_t *a, char *prompt) {
-  if (!prompt || !cst_plugin_hook_armed(CST_PLUGIN_HOOK_PROMPT))
+  if (!prompt || !cst_pkg_hooks_armed(CST_PLUGIN_HOOK_PROMPT))
     return prompt;
   cst_plugin_hook_in_t in;
   memset(&in, 0, sizeof(in));
   in.workspace = a->cfg.workspace_root;
   in.output = prompt;
   cst_plugin_hook_out_t out;
-  if (cst_plugin_hook_run(CST_PLUGIN_HOOK_PROMPT, &in, &out) <= 0) {
+  if (cst_pkg_hooks_run(CST_PLUGIN_HOOK_PROMPT, &in, &out) <= 0) {
     cst_plugin_hook_out_free(&out);
     return prompt;
   }
@@ -2390,6 +2392,13 @@ cst_agent_t *cst_agent_create(const cst_agent_config_t *cfg) {
   }
   if (a->cfg.max_steps <= 0)
     a->cfg.max_steps = CST_DEFAULT_MAX_STEPS;
+  /* A package-defined mode can lower the step budget for this agent. */
+  if (a->cfg.mode[0]) {
+    const cst_mode_info_t *mi = cst_modes_find(cst_mode_name(a->cfg.mode));
+    if (mi && !mi->builtin && mi->max_steps > 0 &&
+        mi->max_steps < a->cfg.max_steps)
+      a->cfg.max_steps = (int)mi->max_steps;
+  }
   if (a->cfg.tool_out_cap == 0)
     a->cfg.tool_out_cap = a->cfg.tool_profile == CST_TOOLS_MINIMAL ? CST_DEFAULT_TOOL_OUT_CAP : 12288;
   /* The generation parameters the user saved for this provider (Settings ->
@@ -3301,13 +3310,13 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *text,
     hooks->on_turn_begin(text, hooks->userdata);
   /* turn_begin is observation only: the user message is already the turn's
    * input, so a plugin cannot rewrite it (it can answer with nothing). */
-  if (cst_plugin_hook_armed(CST_PLUGIN_HOOK_TURN_BEGIN)) {
+  if (cst_pkg_hooks_armed(CST_PLUGIN_HOOK_TURN_BEGIN)) {
     cst_plugin_hook_in_t in;
     memset(&in, 0, sizeof(in));
     in.workspace = a->cfg.workspace_root;
     in.text = text;
     cst_plugin_hook_out_t out;
-    cst_plugin_hook_run(CST_PLUGIN_HOOK_TURN_BEGIN, &in, &out);
+    cst_pkg_hooks_run(CST_PLUGIN_HOOK_TURN_BEGIN, &in, &out);
     cst_plugin_hook_out_free(&out);
   }
   if (!a->cfg.depth) cst_runtime_begin(a->cfg.runtime, text);
@@ -3352,14 +3361,14 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *text,
   }
   if (hooks && hooks->on_turn_end)
     hooks->on_turn_end(rc, (err && err[0]) ? err : NULL, hooks->userdata);
-  if (cst_plugin_hook_armed(CST_PLUGIN_HOOK_TURN_END)) {
+  if (cst_pkg_hooks_armed(CST_PLUGIN_HOOK_TURN_END)) {
     cst_plugin_hook_in_t in;
     memset(&in, 0, sizeof(in));
     in.workspace = a->cfg.workspace_root;
     in.rc = rc;
     in.output = (err && err[0]) ? err : NULL;
     cst_plugin_hook_out_t out;
-    cst_plugin_hook_run(CST_PLUGIN_HOOK_TURN_END, &in, &out);
+    cst_pkg_hooks_run(CST_PLUGIN_HOOK_TURN_END, &in, &out);
     /* Queue a short next-turn CoT nudge when the hook suggests one. Core
      * still owns priority: it is only used if no FINAL/EMPTY/IDLE/repair
      * nudge fires first on the next turn. Fail-open: absent/empty is fine. */

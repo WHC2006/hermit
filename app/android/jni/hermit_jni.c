@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "cst_agent.h"
+#include "cst_ext.h"
 #include "cst_forge.h"
 #include "cst_http.h"
 #include "cst_webui.h"
@@ -282,6 +283,9 @@ Java_xyz_whcself_hermit_Engine_nativeStart(JNIEnv *env, jclass cls,
    * api_base, effort all come from settings.json + providers.toml, so the
    * phone behaves exactly like the desktop for the same account. */
   cst_agent_config_defaults(&cfg);
+  /* Load installed `.hmpk` packages/modes and legacy extensions before the
+   * agent is created so package tools/hooks/modes are available at startup. */
+  cst_extensions_load(&cfg, NULL, 0);
 
   g_agent = cst_agent_create(&cfg);
   free(ws);

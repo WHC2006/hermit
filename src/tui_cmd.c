@@ -9,6 +9,8 @@
 #include "cst_hermit_glyph.h"
 #include "cst_ext.h"
 #include "cst_forge.h"
+#include "cst_modes.h"
+#include "cst_pkg.h"
 #include "cst_mcp.h"
 #include "cst_models.h"
 #include "cst_plugins.h"
@@ -505,31 +507,44 @@ static void cmd_effort(tui_t *t, char *arg, int *quit) {
 static void cmd_mode(tui_t *t, char *arg, int *quit) {
   (void)quit;
   cst_agent_config_t *cfg = cst_agent_config_mut(t->agent);
-  enum { NMODE = 3 };
-  static const char *const names[NMODE] = {"coding", "general", "math"};
-  static const char *const desc[] = {
-      "code framed: repo, build, tests (default)",
-      "documents, data, research, everyday files",
-      "derivations, proofs: step by step, checked"};
+  int nm = cst_modes_count();
+  if (nm > CST_MODES_MAX)
+    nm = CST_MODES_MAX;
   const char *want = NULL;
   if (arg && arg[0]) {
     if (!cst_mode_valid(arg)) {
-      push_system_line(t, "Unknown mode '%s' (coding | general | math)", arg);
+      char avail[256] = "";
+      for (int i = 0; i < nm; i++) {
+        const cst_mode_info_t *mi = cst_modes_at(i);
+        if (!mi)
+          continue;
+        size_t l = strlen(avail);
+        snprintf(avail + l, sizeof(avail) - l, "%s%s", l ? " | " : "", mi->id);
+      }
+      push_system_line(t, "Unknown mode '%s' (%s)", arg, avail);
       return;
     }
     want = arg;
   } else {
-    char items[NMODE][128];
+    static char items[CST_MODES_MAX][128];
+    static char ids[CST_MODES_MAX][64];
     int cur_idx = 0;
-    for (int i = 0; i < NMODE; i++) {
-      snprintf(items[i], 128, "%-8s %s", names[i], desc[i]);
-      if (strcmp(names[i], cst_mode_name(cfg->mode)) == 0)
+    for (int i = 0; i < nm; i++) {
+      const cst_mode_info_t *mi = cst_modes_at(i);
+      if (!mi)
+        continue;
+      snprintf(ids[i], sizeof(ids[i]), "%s", mi->id);
+      snprintf(items[i], sizeof(items[i]), "%-10.10s %.100s",
+               mi->label[0] ? mi->label : mi->id,
+               mi->desc[0] ? mi->desc : "");
+      if (strcmp(mi->id, cst_mode_name(cfg->mode)) == 0)
         cur_idx = i;
     }
-    int pick = picker_run(t, "Working mode", items, NMODE, cur_idx);
+    int pick = picker_run(t, "Working mode", items, nm, cur_idx);
     if (pick < 0)
       return;
-    want = names[pick];
+    snprintf(items[0], sizeof(items[0]), "%s", ids[pick]);
+    want = ids[pick];
   }
   snprintf(cfg->mode, sizeof(cfg->mode), "%s", want);
   cst_settings_remember_mode(cfg->mode);
@@ -983,7 +998,7 @@ static void cmd_settings(tui_t *t, char *arg, int *quit) {
       "Model — pick or set the model",
       "Provider — switch API provider",
       "API key — enter or replace",
-      "Mode — coding / general / math",
+      "Working mode",
       "Effort — reasoning budget",
       "Approval — ask / auto / yolo",
       "Sandbox — shell sandbox status",
@@ -2294,6 +2309,201 @@ static void cmd_forge(tui_t *t, char *arg, int *quit) {
   push_system_line(t, "  install with: /forge install %.8s", res.out_hex);
 }
 
+static void cmd_packages(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  char sub[32] = "";
+  char rest[1024] = "";
+  if (arg && arg[0]) {
+    const char *sp = strchr(arg, ' ');
+    if (sp) {
+      snprintf(sub, sizeof(sub), "%.*s", (int)(sp - arg), arg);
+      const char *p = sp + 1;
+      while (*p == ' ')
+        p++;
+      snprintf(rest, sizeof(rest), "%s", p);
+    } else {
+      snprintf(sub, sizeof(sub), "%s", arg);
+    }
+  }
+  char err[256] = "";
+  if (!sub[0] || strcmp(sub, "list") == 0) {
+    cst_pkg_info_t v[CST_PKG_MAX];
+    int n = cst_pkg_list(v, CST_PKG_MAX);
+    if (n <= 0) {
+      push_system_line(t, "No packages. /packages install <file.hmpk> or "
+                          "hermit package install <file.hmpk>");
+      return;
+    }
+    for (int i = 0; i < n; i++)
+      push_system_line(t, "%s %s v%s — %s", v[i].enabled ? "*" : "-", v[i].id,
+                       v[i].version, v[i].name);
+    return;
+  }
+  if (strcmp(sub, "reload") == 0) {
+    cst_pkg_reload();
+    push_system_line(t, "(packages reloaded)");
+    return;
+  }
+  if (strcmp(sub, "enable") == 0 || strcmp(sub, "disable") == 0) {
+    if (!rest[0]) {
+      push_system_line(t, "Usage: /packages %s ID", sub);
+      return;
+    }
+    if (cst_pkg_enable(rest, strcmp(sub, "enable") == 0, err, sizeof(err)) != 0)
+      push_system_line(t, "packages %s failed: %s", sub, err);
+    else
+      push_system_line(t, "(package %s %sd)", rest, sub);
+    return;
+  }
+  if (strcmp(sub, "remove") == 0) {
+    if (!rest[0]) {
+      push_system_line(t, "Usage: /packages remove ID");
+      return;
+    }
+    if (cst_pkg_remove(rest, 0, err, sizeof(err)) != 0)
+      push_system_line(t, "packages remove failed: %s", err);
+    else
+      push_system_line(t, "(package %s removed)", rest);
+    return;
+  }
+  if (strcmp(sub, "install") == 0) {
+    if (!rest[0]) {
+      push_system_line(t, "Usage: /packages install <file.hmpk> [--yes]");
+      return;
+    }
+    char path[1024] = "";
+    int yes = 0;
+    if (strncmp(rest, "--yes ", 6) == 0) {
+      yes = 1;
+      snprintf(path, sizeof(path), "%s", rest + 6);
+    } else if (strlen(rest) > 6 &&
+               strcmp(rest + strlen(rest) - 6, " --yes") == 0) {
+      yes = 1;
+      snprintf(path, sizeof(path), "%.*s", (int)(strlen(rest) - 6), rest);
+    } else {
+      snprintf(path, sizeof(path), "%s", rest);
+    }
+    char *js = cst_pkg_inspect_file_json(path, err, sizeof(err));
+    if (!js) {
+      push_system_line(t, "packages inspect failed: %s", err);
+      return;
+    }
+    if (!yes) {
+      cJSON *o = cJSON_Parse(js);
+      const char *id = "", *ver = "", *name = "";
+      if (o) {
+        const cJSON *a = cJSON_GetObjectItemCaseSensitive(o, "id");
+        const cJSON *b = cJSON_GetObjectItemCaseSensitive(o, "version");
+        const cJSON *c = cJSON_GetObjectItemCaseSensitive(o, "name");
+        if (cJSON_IsString(a)) id = a->valuestring;
+        if (cJSON_IsString(b)) ver = b->valuestring;
+        if (cJSON_IsString(c)) name = c->valuestring;
+      }
+      push_system_line(t, "Package preview: %s v%s — %s", id, ver, name);
+      const cJSON *perms = o ? cJSON_GetObjectItemCaseSensitive(o, "permissions")
+                             : NULL;
+      if (cJSON_IsArray(perms) && cJSON_GetArraySize(perms) > 0) {
+        char line[512] = "Permissions:";
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, perms) {
+          if (!cJSON_IsString(it))
+            continue;
+          size_t l = strlen(line);
+          snprintf(line + l, sizeof(line) - l, " %s", it->valuestring);
+        }
+        push_system_line(t, "%s", line);
+      }
+      cJSON_Delete(o);
+      free(js);
+      push_system_line(t,
+                       "Confirm with: /packages install %s --yes", path);
+      return;
+    }
+    free(js);
+    if (cst_pkg_install_file(path, NULL, 1, err, sizeof(err)) != 0) {
+      push_system_line(t, "packages install failed: %s", err);
+      return;
+    }
+    push_system_line(t, "(package installed: %s)", path);
+    return;
+  }
+  if (strcmp(sub, "inspect") == 0) {
+    if (!rest[0]) {
+      push_system_line(t, "Usage: /packages inspect <file.hmpk>");
+      return;
+    }
+    char *js = cst_pkg_inspect_file_json(rest, err, sizeof(err));
+    if (!js) {
+      push_system_line(t, "packages inspect failed: %s", err);
+      return;
+    }
+    cJSON *o = cJSON_Parse(js);
+    free(js);
+    const char *id = "", *ver = "", *name = "";
+    if (o) {
+      const cJSON *a = cJSON_GetObjectItemCaseSensitive(o, "id");
+      const cJSON *b = cJSON_GetObjectItemCaseSensitive(o, "version");
+      const cJSON *c = cJSON_GetObjectItemCaseSensitive(o, "name");
+      if (cJSON_IsString(a)) id = a->valuestring;
+      if (cJSON_IsString(b)) ver = b->valuestring;
+      if (cJSON_IsString(c)) name = c->valuestring;
+      cJSON_Delete(o);
+    }
+    push_system_line(t, "%s v%s — %s", id, ver, name);
+    return;
+  }
+  if (strcmp(sub, "modes") == 0) {
+    int n = cst_modes_count();
+    for (int i = 0; i < n; i++) {
+      const cst_mode_info_t *m = cst_modes_at(i);
+      if (!m)
+        continue;
+      push_system_line(t, "%s %-14s %s", m->builtin ? "builtin" : "package",
+                       m->id, m->desc);
+    }
+    return;
+  }
+  if (strcmp(sub, "run") == 0) {
+    if (!rest[0]) {
+      push_system_line(t, "Usage: /packages run [ID] COMMAND [args...]");
+      return;
+    }
+    char *toks[32];
+    int nt = 0;
+    char *save = NULL;
+    for (char *p = strtok_r(rest, " \t", &save); p && nt < 32;
+         p = strtok_r(NULL, " \t", &save))
+      toks[nt++] = p;
+    if (nt == 0) {
+      push_system_line(t, "Usage: /packages run [ID] COMMAND [args...]");
+      return;
+    }
+    const char *pkg_id = NULL;
+    int ci = 0;
+    if (nt >= 2) {
+      cst_pkg_info_t v[CST_PKG_MAX];
+      int n = cst_pkg_list(v, CST_PKG_MAX);
+      for (int i = 0; i < n; i++)
+        if (strcmp(v[i].id, toks[0]) == 0) {
+          pkg_id = toks[0];
+          ci = 1;
+          break;
+        }
+    }
+    char *out = NULL;
+    if (cst_pkg_run_command(pkg_id, toks[ci], nt - ci - 1, toks + ci + 1, &out,
+                            err, sizeof(err)) != 0)
+      push_system_line(t, "packages run failed: %s", err);
+    else if (out)
+      push_system_line(t, "%.*s", (int)strcspn(out, "\n"), out);
+    free(out);
+    return;
+  }
+  push_system_line(t, "Usage: /packages [list|reload|modes|enable ID|disable ID|"
+                      "remove ID|inspect FILE|install FILE [--yes]|run "
+                      "[ID] COMMAND [args...]]");
+}
+
 static const slash_cmd_t SLASH[] = {
     {"help", "?", "", "list commands and keys", 1, cmd_help},
     {"new", "clear", "", "start a new session", 0, cmd_new},
@@ -2315,8 +2525,7 @@ static const slash_cmd_t SLASH[] = {
      cmd_protocol},
     {"tools", "", "[on|off NAME|minimal]", "list or toggle tools", 0,
      cmd_tools},
-    {"mode", "", "[coding|general|math]",
-     "coding, general, or math framing", 1, cmd_mode},
+    {"mode", "", "[name]", "switch working mode (dynamic)", 1, cmd_mode},
     {"permissions", "perms", "[reset]", "show saved always-allow rules", 1,
      cmd_permissions},
     {"sandbox", "", "[reset-labels]", "shell sandbox and labeled folders", 1,
@@ -2363,6 +2572,8 @@ static const slash_cmd_t SLASH[] = {
      "list/install skill packs (SKILL.md)", 0, cmd_skills},
     {"plugins", "", "[trust|untrust|reload]", "plugins and workspace trust", 0,
      cmd_plugins},
+    {"packages", "", "[list|reload|enable|disable|remove|inspect|install]",
+     "manage .hmpk extension packages", 0, cmd_packages},
     {"mcp", "", "[reload]", "MCP servers and their state", 0, cmd_mcp},
     {"agents", "", "", "sub-agent roles and this session's runs", 0,
      cmd_agents},

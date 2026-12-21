@@ -101,6 +101,17 @@ find_package(CURL REQUIRED)
 find_package(Threads REQUIRED)
 
 set(CJSON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor/cjson")
+set(CST_LUA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua/src")
+set(CST_LUA_SOURCES "")
+foreach(_lua_src
+    lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem lobject
+    lopcodes lparser lstate lstring ltable ltm lundump lvm lzio
+    lauxlib lbaselib lcorolib ldblib liolib lmathlib loadlib loslib
+    lstrlib ltablib lutf8lib linit)
+  list(APPEND CST_LUA_SOURCES "${CST_LUA_DIR}/${_lua_src}.c")
+endforeach()
+set_source_files_properties(${CST_LUA_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
+
 
 set(CST_CORE_SOURCES
   vendor/cjson/cJSON.c
@@ -118,6 +129,9 @@ set(CST_CORE_SOURCES
   src/skill_builtin.c
   src/extensions.c
   src/plugins.c
+  src/modes.c
+  src/packages.c
+  src/ext_runtime_lua.c
   src/mcp.c
   src/subagent.c
   src/side_ask.c
@@ -185,6 +199,7 @@ set(CST_CORE_SOURCES
   src/forge/store.c
   src/forge/forge.c
   src/forge/cli.c
+  ${CST_LUA_SOURCES}
 )
 
 # Built-in providers.toml as a C byte list (included by model_registry.c).
@@ -296,6 +311,10 @@ set_source_files_properties(
   vendor/monocypher/monocypher-ed25519.c
   PROPERTIES COMPILE_OPTIONS "-w")
 target_compile_definitions(cstcore PRIVATE _GNU_SOURCE)
+target_include_directories(cstcore PRIVATE "${CST_LUA_DIR}")
+if(NOT WIN32)
+  target_compile_definitions(cstcore PRIVATE LUA_USE_POSIX)
+endif()
 if(ANDROID)
   # cstcore.a is linked into libhermit.so; every object in that archive,
   # including the lazybox embed, has to be PIC.
@@ -326,7 +345,7 @@ else()
   endif()
 endif()
 
-set(CST_SOURCES src/main.c src/app_window.c)
+set(CST_SOURCES src/main.c src/pkg_cli.c src/app_window.c)
 
 if(CST_BUILD_TUI)
   list(APPEND CST_SOURCES src/textsel.c src/tui.c src/tui_cmd.c src/tui_draw.c)
@@ -458,9 +477,9 @@ endif()
 
 # --- Lua, for the apps the forge produces --------------------------------
 # libforge_lua.so is a completely separate shared object: the vendored Lua
-# 5.4 sources plus the JNI bridge in app/shell/jni/forge_lua.c. It is not
-# linked into libhermit.so because only forged apps run scripts — the engine
-# itself never does — and the shell APK loads it by name.
+# 5.4 sources plus the JNI bridge in app/shell/jni/forge_lua.c. The shell
+# APK loads it by name for forged apps; the engine itself statically links
+# its own Lua copy into libhermit.so for `.hmpk` package scripts.
 #
 # Nothing outside third_party/lua is used: the bridge carries its own JSON
 # reader rather than reaching for cjson, so this target has no include path
@@ -473,15 +492,16 @@ if(CST_BUILD_FORGE_LUA AND EXISTS "${CST_LUA_DIR}/lua.h" AND
   # standalone interpreters. liolib and loadlib stay compiled — linit.c
   # names them in its opening table — but forge_lua.c removes `io` and
   # `package` from the globals, which is what actually closes the sandbox.
+  set(CST_FORGE_LUA_SOURCES "")
   foreach(_lua_src
       lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem lobject
       lopcodes lparser lstate lstring ltable ltm lundump lvm lzio
       lauxlib lbaselib lcorolib ldblib liolib lmathlib loadlib loslib
       lstrlib ltablib lutf8lib linit)
-    list(APPEND CST_LUA_SOURCES "${CST_LUA_DIR}/${_lua_src}.c")
+    list(APPEND CST_FORGE_LUA_SOURCES "${CST_LUA_DIR}/${_lua_src}.c")
   endforeach()
   add_library(forge_lua SHARED app/shell/jni/forge_lua.c
-                               app/shell/jni/forge_lua_jni.c ${CST_LUA_SOURCES})
+                               app/shell/jni/forge_lua_jni.c ${CST_FORGE_LUA_SOURCES})
   # The Lua sources are included by plain name, so the include directory has
   # to be the source directory itself rather than its parent.
   set_target_properties(forge_lua PROPERTIES
@@ -625,7 +645,7 @@ set(_CST_CORE_TESTS test_llm_body test_llm_anthropic test_llm_gemini test_llm_re
     test_provider_switch
     test_sandbox
     test_keymap test_shell_compact test_skills
-    test_plugins test_plugin_hooks test_mcp test_subagent test_runtime test_realm test_discover
+    test_plugins test_plugin_hooks test_packages test_package_lua test_mcp test_subagent test_runtime test_realm test_discover
     test_peer_auth test_parliament test_lowil
     test_win_utf8 test_os_dir test_tmpdir test_pty
     test_update test_lsp
