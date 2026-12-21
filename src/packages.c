@@ -1954,10 +1954,14 @@ static int host_matches(const char *pattern, const char *host) {
   }
   /* strip an optional :port from the pattern */
   char buf[256];
-  snprintf(buf, sizeof(buf), "%s", pattern);
-  char *colon = strchr(buf, ':');
-  if (colon)
-    *colon = 0;
+  size_t n = 0;
+  while (pattern[n] && pattern[n] != ':') {
+    if (n + 1 >= sizeof(buf))
+      return 0; /* a host pattern longer than any valid hostname */
+    buf[n] = pattern[n];
+    n++;
+  }
+  buf[n] = '\0';
   return ci_equal(buf, host);
 }
 

@@ -108,7 +108,7 @@ int main(void) {
     assert(nu >= 1 && !strcmp(ui[0].status, "completed"));
     assert(cst_runtime_take_ui_completions(r, ui, 4) == 0);
   }
-  assert(!cst_job_start(r, "external", "device:test", 0, work, NULL, NULL, id, sizeof(id)));
+  assert(!cst_job_start(r, "external", "device:test", 0, hung_work, NULL, NULL, id, sizeof(id)));
   /* Let the scheduler start the operation before requesting a safe stop. */
   for (int i = 0; i < 100; i++) {
     s = cst_job_read(r, id, 1); int running = s && strstr(s, "\"status\":\"running\""); free(s);
@@ -165,7 +165,7 @@ int main(void) {
   {
     char blocker[64], parked[64];
     /* Occupy the resource so `parked` cannot start. */
-    assert(!cst_job_start(r, "shell", "wedge-test", 1, locked_work, NULL, NULL, blocker, sizeof(blocker)));
+    assert(!cst_job_start(r, "shell", "wedge-test", 1, hung_work, NULL, NULL, blocker, sizeof(blocker)));
     assert(!cst_job_start(r, "external", "wedge-test", 0, work, NULL, NULL, parked, sizeof(parked)));
     s = cst_job_read(r, blocker, 1); free(s);
     /* `parked` is still waiting for the resource: cancel it. */
