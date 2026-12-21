@@ -3,6 +3,17 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.15 — 2026-12-21
+
+CI and cross-platform fixes for the 1.4.14 terminal/background/trace release.
+
+- PTY shell resolution falls back to a bundled/PATH `lazybox`, then the
+  system shell, when the binary is built without the embedded lazybox (dev and
+  CI builds), and `test_pty` checks the resolved interpreter instead of
+  requiring lazybox unconditionally.
+- Windows ConPTY shutdown waits with `Sleep()` instead of POSIX `usleep()`,
+  fixing the `-Werror` implicit declaration (`_sleep`) in the mingw build.
+
 ## 1.4.14 — 2026-12-21
 
 Trace overview zoom/cursor polish, lazybox terminal attach/replay, and

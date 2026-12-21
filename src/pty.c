@@ -34,6 +34,14 @@
 #include <unistd.h>
 #endif
 
+static void pty_sleep_ms(int ms) {
+#ifdef _WIN32
+  Sleep((DWORD)ms);
+#else
+  usleep((useconds_t)(ms * 1000));
+#endif
+}
+
 #define PTY_MAX 8
 #define PTY_ID_LEN 16
 #define PTY_OUT_CHUNK 16384
@@ -138,6 +146,17 @@ static const char *path_base(const char *p) {
   return s ? s + 1 : p;
 }
 
+#ifndef CST_HAS_LAZYBOX
+static int file_exists_x(const char *p) {
+#ifdef _WIN32
+  DWORD a = GetFileAttributesA(p);
+  return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+#else
+  return access(p, X_OK) == 0;
+#endif
+}
+#endif
+
 static int is_multicall_base(const char *base) {
   return base && (strncmp(base, "lazybox", 7) == 0 ||
                   strncmp(base, "busybox", 7) == 0);
@@ -193,11 +212,70 @@ int cst_pty_resolve_shell_ex(char *out, size_t out_sz, int *embedded,
     snprintf(interpreter, interpreter_sz, "%s", "lazybox");
   return 0;
 #else
+  /* Builds without the embedded lazybox (dev/CI builds) still need a working
+   * terminal: prefer a bundled/PATH lazybox, then the user's login shell. */
   (void)is_multicall_base;
+  char dir[OS_PATH_MAX];
+  if (os_exe_dir(dir, sizeof(dir)) == 0) {
+    char cand[OS_PATH_MAX];
+#ifdef _WIN32
+    static const char *const bundled[] = {"lazybox.exe", "busybox.exe"};
+#else
+    static const char *const bundled[] = {"lazybox", "busybox"};
+#endif
+    for (size_t i = 0; i < sizeof(bundled) / sizeof(bundled[0]); i++) {
+      if (os_path_join(cand, sizeof(cand), dir, bundled[i]) == 0 &&
+          file_exists_x(cand)) {
+        snprintf(out, out_sz, "%s", cand);
+        if (interpreter)
+          snprintf(interpreter, interpreter_sz, "lazybox");
+        return 0;
+      }
+    }
+  }
+#ifdef _WIN32
+  if (file_exists_x("lazybox.exe")) {
+    snprintf(out, out_sz, "lazybox.exe");
+    if (interpreter)
+      snprintf(interpreter, interpreter_sz, "lazybox");
+    return 0;
+  }
+#else
+  {
+    const char *path = getenv("PATH");
+    if (path && path[0]) {
+      char chunk[OS_PATH_MAX];
+      const char *q = path;
+      while (*q) {
+        const char *colon = strchr(q, ':');
+        size_t n = colon ? (size_t)(colon - q) : strlen(q);
+        if (n > 0 && n < sizeof(chunk)) {
+          memcpy(chunk, q, n);
+          chunk[n] = 0;
+          char cand[OS_PATH_MAX];
+          if (os_path_join(cand, sizeof(cand), chunk, "lazybox") == 0 &&
+              file_exists_x(cand)) {
+            snprintf(out, out_sz, "%s", cand);
+            if (interpreter)
+              snprintf(interpreter, interpreter_sz, "lazybox");
+            return 0;
+          }
+        }
+        if (!colon)
+          break;
+        q = colon + 1;
+      }
+    }
+  }
+#endif
+  if (os_resolve_shell(out, out_sz) == 0) {
+    if (interpreter)
+      snprintf(interpreter, interpreter_sz, "shell");
+    return 0;
+  }
   if (err && err_sz)
     snprintf(err, err_sz,
-             "embedded lazybox shell unavailable in this build; set "
-             "HERMIT_PTY_SHELL to an explicit shell");
+             "no shell available for interactive PTY; set HERMIT_PTY_SHELL");
   return -1;
 #endif
 }
@@ -1032,7 +1110,7 @@ int cst_pty_close(const char *id) {
   /* Interruptible wait: reader polls with a short timeout, so shutdown never
    * wedges on close/read/pthread_join. Escalate SIGHUP → SIGKILL. */
   for (int waited = 0; started && waited < 1500; waited += 20) {
-    usleep(20000);
+    pty_sleep_ms(20);
     pthread_mutex_lock(&g_mu);
     s = find_locked(id);
     started = s ? s->reader_started : 0;
@@ -1053,7 +1131,7 @@ int cst_pty_close(const char *id) {
     if (alive && pid > 0)
       kill(-pid, SIGKILL);
     for (int waited = 0; started && waited < 2500; waited += 20) {
-      usleep(20000);
+      pty_sleep_ms(20);
       pthread_mutex_lock(&g_mu);
       s = find_locked(id);
       started = s ? s->reader_started : 0;
@@ -1067,7 +1145,7 @@ int cst_pty_close(const char *id) {
   }
 #else
   for (int waited = 0; started && waited < 3000; waited += 20) {
-    usleep(20000);
+    pty_sleep_ms(20);
     pthread_mutex_lock(&g_mu);
     s = find_locked(id);
     started = s ? s->reader_started : 0;

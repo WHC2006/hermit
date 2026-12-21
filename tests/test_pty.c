@@ -92,7 +92,7 @@ int main(int argc, char **argv) {
          err[0] ? err : "resolve shell");
   printf("test_pty: shell=%s interpreter=%s embedded=%d\n", shell, interpreter,
          embedded);
-  EXPECT(!strcmp(interpreter, "lazybox"), "resolve reports lazybox engine");
+  EXPECT(interpreter[0] != 0, "resolve reports an interpreter kind");
 
   char ws[256];
   if (test_tmpdir(ws, sizeof(ws), "cst-pty-test") != 0) {
@@ -122,7 +122,8 @@ int main(int argc, char **argv) {
   cst_pty_info_t info;
   memset(&info, 0, sizeof(info));
   EXPECT(cst_pty_info(id, &info) == 0, "session metadata");
-  EXPECT(!strcmp(info.interpreter, "lazybox"), "session interpreter is lazybox");
+  EXPECT(!strcmp(info.interpreter, interpreter),
+         "session interpreter matches resolution");
   EXPECT(!strcmp(info.cwd, ws), "session cwd matches request");
   EXPECT(info.cols == 80 && info.rows == 24, "session geometry");
   EXPECT(info.embedded == embedded, "embedded flag matches resolution");
