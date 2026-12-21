@@ -2293,10 +2293,21 @@ static void load_one_package(const char *id, const char *workspace) {
       memset(&lp->rt, 0, sizeof(lp->rt));
       memcpy(lp->rt.id, lp->id, sizeof(lp->rt.id));
       memcpy(lp->rt.version, lp->version, sizeof(lp->rt.version));
-      snprintf(lp->rt.dir, sizeof(lp->rt.dir), "%s", lp->dir);
+      {
+        size_t n = strlen(lp->dir);
+        if (n >= sizeof(lp->rt.dir))
+          n = sizeof(lp->rt.dir) - 1;
+        memcpy(lp->rt.dir, lp->dir, n);
+        lp->rt.dir[n] = '\0';
+      }
       const char *entry = rt ? jstr(rt, "entry") : NULL;
-      if (entry)
-        snprintf(lp->rt.entry, sizeof(lp->rt.entry), "%s", entry);
+      if (entry) {
+        size_t n = strlen(entry);
+        if (n >= sizeof(lp->rt.entry))
+          n = sizeof(lp->rt.entry) - 1;
+        memcpy(lp->rt.entry, entry, n);
+        lp->rt.entry[n] = '\0';
+      }
       double d = 0;
       lp->rt.timeout_ms =
           rt && is_num(rt, "timeout_ms", &d) ? (size_t)d : 5000;
