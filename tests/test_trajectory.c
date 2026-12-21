@@ -147,7 +147,13 @@ static void write_jobs(const char *session_path) {
         "\"ended_at\":2600,\"duration_ms\":1100,\"output\":\"ok\"},"
         "{\"job_id\":\"job-1-3\",\"kind\":\"shell\",\"status\":\"running\","
         "\"resource\":\"/ws\",\"exit_code\":0,\"started_at\":2700,"
-        "\"ended_at\":null,\"running_ms\":400}]}",
+        "\"ended_at\":null,\"running_ms\":400}],"
+        "\"history\":["
+        "{\"job_id\":\"job-0-1\",\"kind\":\"shell\",\"status\":\"failed\","
+        "\"resource\":\"\",\"exit_code\":124,\"started_at\":1000,"
+        "\"ended_at\":1400,\"duration_ms\":400,\"background\":true,"
+        "\"timed_out\":true,\"summary\":\"old output\","
+        "\"cancel_source\":\"timeout\",\"output_bytes\":42}]}",
         fp);
   fclose(fp);
 }
@@ -175,23 +181,39 @@ static void check_metrics_projection(cst_session_t *s, const char *sid,
 
   /* Background jobs from the runtime state file, with wall-clock spans. */
   const cJSON *jobs = cJSON_GetObjectItemCaseSensitive(root, "jobs");
-  EXPECT(cJSON_IsArray(jobs) && cJSON_GetArraySize(jobs) == 2,
-         "runtime jobs projected");
+  EXPECT(cJSON_IsArray(jobs) && cJSON_GetArraySize(jobs) == 3,
+         "history + runtime jobs projected");
   const cJSON *job0 = cJSON_GetArrayItem(jobs, 0);
   const cJSON *job1 = cJSON_GetArrayItem(jobs, 1);
+  const cJSON *job2 = cJSON_GetArrayItem(jobs, 2);
   const cJSON *j0id = job0 ? cJSON_GetObjectItemCaseSensitive(job0, "id") : NULL;
-  EXPECT(cJSON_IsString(j0id) && strcmp(j0id->valuestring, "job-1-2") == 0,
-         "job id");
-  EXPECT(job0 && num_eq(job0, "started_at", 1500) &&
-             num_eq(job0, "ended_at", 2600) &&
-             num_eq(job0, "duration_ms", 1100),
+  EXPECT(cJSON_IsString(j0id) && strcmp(j0id->valuestring, "job-0-1") == 0,
+         "historical job id projected first");
+  const cJSON *j0sum =
+      job0 ? cJSON_GetObjectItemCaseSensitive(job0, "summary") : NULL;
+  const cJSON *j0can =
+      job0 ? cJSON_GetObjectItemCaseSensitive(job0, "cancel_source") : NULL;
+  const cJSON *j0bg =
+      job0 ? cJSON_GetObjectItemCaseSensitive(job0, "background") : NULL;
+  EXPECT(job0 && cJSON_IsString(j0sum) && strcmp(j0sum->valuestring, "old output") == 0,
+         "historical summary projected");
+  EXPECT(job0 && cJSON_IsString(j0can) && strcmp(j0can->valuestring, "timeout") == 0,
+         "historical cancel source projected");
+  EXPECT(cJSON_IsTrue(j0bg), "historical background flag projected");
+  EXPECT(job0 && num_eq(job0, "output_bytes", 42), "historical output size projected");
+  const cJSON *j1id = job1 ? cJSON_GetObjectItemCaseSensitive(job1, "id") : NULL;
+  EXPECT(cJSON_IsString(j1id) && strcmp(j1id->valuestring, "job-1-2") == 0,
+         "live job id");
+  EXPECT(job1 && num_eq(job1, "started_at", 1500) &&
+             num_eq(job1, "ended_at", 2600) &&
+             num_eq(job1, "duration_ms", 1100),
          "completed job span");
-  EXPECT(job1 && num_eq(job1, "started_at", 2700) &&
-             num_eq(job1, "running_ms", 400),
+  EXPECT(job2 && num_eq(job2, "started_at", 2700) &&
+             num_eq(job2, "running_ms", 400),
          "running job start/elapsed");
-  const cJSON *j1end =
-      job1 ? cJSON_GetObjectItemCaseSensitive(job1, "ended_at") : NULL;
-  EXPECT(cJSON_IsNull(j1end), "running job end is null");
+  const cJSON *j2end =
+      job2 ? cJSON_GetObjectItemCaseSensitive(job2, "ended_at") : NULL;
+  EXPECT(cJSON_IsNull(j2end), "running job end is null");
 
   /* Message-level anchoring/grouping and attachments. */
   const cJSON *u1 = rec_by_id(turns, "msg:1");
@@ -367,8 +389,8 @@ static void check_metrics_projection(cst_session_t *s, const char *sid,
          "stable message ids after reopen");
   const cJSON *jobs2 =
       root2 ? cJSON_GetObjectItemCaseSensitive(root2, "jobs") : NULL;
-  EXPECT(cJSON_IsArray(jobs2) && cJSON_GetArraySize(jobs2) == 2,
-         "jobs projected from path");
+  EXPECT(cJSON_IsArray(jobs2) && cJSON_GetArraySize(jobs2) == 3,
+         "history + jobs projected from path");
   cJSON_Delete(root2);
   free(js2);
 

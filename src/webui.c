@@ -144,11 +144,22 @@ typedef struct cst_webui_ctx {
   /* Side ask (旁问): shared kernel handle; independent of w->busy. */
   cst_side_ask_t *side_ask;
 
+  /* Job output coalescing (runtime hook thread only, guarded by job_mu). */
+  pthread_mutex_t job_mu;
+  struct {
+    char id[32];
+    int used;
+    cst_buf_t raw;
+    unsigned long start;
+    double last_ms;
+  } job_bufs[32];
+
   volatile int stopping;
 } wui_t;
 
 static void wui_side_ask_discard(wui_t *w, const char *reason);
 static void wui_emit_state(wui_t *w);
+static void wui_job_event(const char *type, const char *json, void *ud);
 
 /* --- events --------------------------------------------------------------- */
 
@@ -371,6 +382,8 @@ static cJSON *wui_state_new(wui_t *w) {
         "state",           "turn_begin",  "turn_end",       "error",
         "step",            "trajectory",  "tool_schema",
         "session",         "resync",      "pty_out",        "pty_exit",
+        "job_queued",      "job_started", "job_output",     "job_finished",
+        "pty_attach",
         "side_ask_turn_begin", "side_ask_delta", "side_ask_think_delta",
         "side_ask_tool", "side_ask_turn_end", "side_ask_discarded"};
     cJSON *cap = cJSON_AddArrayToObject(o, "capabilities");
@@ -3521,7 +3534,7 @@ static int h_worktree(cst_http_conn_t *c, void *ud) {
   int integrate = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "integrate"));
   const cst_agent_config_t *cfg = cst_agent_config(w->agent);
   int code = 1; char *text = NULL;
-  if (cJSON_IsString(path) && (!integrate || cst_runtime_check(cfg->runtime, cst_runtime_revision(cfg->runtime), 1, 0)) && !cst_runtime_jobs_pending(cfg->runtime))
+  if (cJSON_IsString(path) && (!integrate || cst_runtime_check(cfg->runtime, cst_runtime_revision(cfg->runtime), 1, 0)) && !cst_runtime_blocking_jobs_pending(cfg->runtime))
     text = cst_worktree_diff(cfg->workspace_root, path->valuestring, integrate, &code);
   cJSON_Delete(j); wui_release(w);
   cJSON *result = cJSON_CreateObject(); cJSON_AddBoolToObject(result, "ok", !code);
@@ -3533,10 +3546,69 @@ static int h_job_cancel(cst_http_conn_t *c, void *ud) {
   if (wui_claim_read(w)) return cst_http_send_err(c, 409, "session is changing");
   cJSON *j = wui_body(c); const cJSON *id = cJSON_GetObjectItemCaseSensitive(j, "job_id");
   const cJSON *force = cJSON_GetObjectItemCaseSensitive(j, "force");
-  int rc = cJSON_IsString(id) ? cst_job_cancel(cst_agent_config(w->agent)->runtime, id->valuestring, cJSON_IsTrue(force), "user") : -1;
+  int forced = cJSON_IsTrue(force);
+  char job_id[64] = "";
+  if (cJSON_IsString(id))
+    snprintf(job_id, sizeof(job_id), "%s", id->valuestring);
+  cst_runtime_t *rt = cst_agent_config(w->agent)->runtime;
+  int rc = job_id[0] ? cst_job_cancel(rt, job_id, forced, forced ? "user_force" : "user") : -1;
+  char *snap = (!rc && job_id[0]) ? cst_job_read(rt, job_id, 0) : NULL;
   cJSON_Delete(j); wui_release(w);
   if (rc) return cst_http_send_err(c, 404, "active job not found");
-  return cst_http_send_str(c, 202, "application/json", "{\"ok\":true}");
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddBoolToObject(o, "ok", 1);
+  cJSON *parsed = snap ? cJSON_Parse(snap) : NULL;
+  free(snap);
+  const cJSON *status = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "status") : NULL;
+  const char *st = cJSON_IsString(status) ? status->valuestring : "cancelled";
+  int protected_now = !strcmp(st, "running_protected") && !forced;
+  cJSON_AddStringToObject(o, "status", st);
+  cJSON_AddBoolToObject(o, "protected", protected_now);
+  cJSON_AddBoolToObject(o, "cancelled", forced || !strcmp(st, "cancelled") ||
+                                               strcmp(st, "running_protected") != 0);
+  cJSON_AddBoolToObject(o, "requested", 1);
+  cJSON_Delete(parsed);
+  int out = wui_send_obj(c, 202, o);
+  return out;
+}
+/* GET /api/jobs/output?job_id=&offset=&limit= → base64 byte slice of the
+ * persisted streamed artifact (works while running and for history). */
+static int h_jobs_output(cst_http_conn_t *c, void *ud) {
+  wui_t *w = ud;
+  if (wui_claim_read(w)) return cst_http_send_err(c, 409, "session is changing");
+  const cst_http_req_t *req = cst_http_request(c);
+  char id[64] = "", tmp[32] = "";
+  if (cst_http_query(req, "job_id", id, sizeof(id)) != 0 || !id[0]) {
+    wui_release(w);
+    return cst_http_send_err(c, 400, "need job_id");
+  }
+  long offset = 0, limit = 65536;
+  if (cst_http_query(req, "offset", tmp, sizeof(tmp)) == 0)
+    offset = atol(tmp);
+  if (cst_http_query(req, "limit", tmp, sizeof(tmp)) == 0)
+    limit = atol(tmp);
+  char *out = NULL;
+  size_t len = 0, total = 0;
+  int rc = cst_runtime_job_output(cst_agent_config(w->agent)->runtime, id,
+                                  offset, limit, &out, &len, &total);
+  wui_release(w);
+  if (rc != 0)
+    return cst_http_send_err(c, 404, "job output not found");
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddStringToObject(o, "job_id", id);
+  cJSON_AddNumberToObject(o, "offset", (double)offset);
+  cJSON_AddNumberToObject(o, "bytes", (double)len);
+  cJSON_AddNumberToObject(o, "total", (double)total);
+  char *b64 = cst_base64_encode(out ? out : "", len);
+  if (b64) {
+    cJSON_AddStringToObject(o, "data", b64);
+    cJSON_AddStringToObject(o, "encoding", "base64");
+    free(b64);
+  }
+  cJSON_AddNumberToObject(o, "next_offset", (double)(offset + (long)len));
+  cJSON_AddBoolToObject(o, "done", (size_t)(offset + (long)len) >= total);
+  free(out);
+  return wui_send_obj(c, 200, o);
 }
 
 /* POST /api/extensions/trust {"on": bool}: whether .agent/plugins and
@@ -3810,10 +3882,157 @@ static int h_quit(cst_http_conn_t *c, void *ud) {
                            "{\"ok\":true}");
 }
 
+/* --- job lifecycle events (runtime hook thread) ------------------------- */
+
+/* Flush the buffered raw output of job_bufs[idx]; caller must hold job_mu
+ * only until released here. Returns the JSON object or NULL. */
+static cJSON *wui_job_take_buf_locked(wui_t *w, int idx) {
+  if (idx < 0 || idx >= 32 || !w->job_bufs[idx].used || !w->job_bufs[idx].raw.len)
+    return NULL;
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return NULL;
+  cJSON_AddStringToObject(o, "job_id", w->job_bufs[idx].id);
+  char *b64 = cst_base64_encode(w->job_bufs[idx].raw.buf,
+                                w->job_bufs[idx].raw.len);
+  if (b64) {
+    cJSON_AddStringToObject(o, "data", b64);
+    free(b64);
+  }
+  cJSON_AddNumberToObject(o, "offset", (double)w->job_bufs[idx].start);
+  cJSON_AddNumberToObject(o, "bytes", (double)w->job_bufs[idx].raw.len);
+  w->job_bufs[idx].start += w->job_bufs[idx].raw.len;
+  w->job_bufs[idx].raw.len = 0;
+  if (w->job_bufs[idx].raw.buf)
+    w->job_bufs[idx].raw.buf[0] = 0;
+  w->job_bufs[idx].last_ms = os_now_ms();
+  return o;
+}
+static int wui_job_buf_find_locked(wui_t *w, const char *id, int make) {
+  int free_idx = -1;
+  for (int i = 0; i < 32; i++) {
+    if (w->job_bufs[i].used && !strcmp(w->job_bufs[i].id, id))
+      return i;
+    if (!w->job_bufs[i].used && free_idx < 0)
+      free_idx = i;
+  }
+  if (!make || free_idx < 0)
+    return -1;
+  memset(&w->job_bufs[free_idx], 0, sizeof(w->job_bufs[free_idx]));
+  snprintf(w->job_bufs[free_idx].id, sizeof(w->job_bufs[free_idx].id), "%s", id);
+  w->job_bufs[free_idx].used = 1;
+  return free_idx;
+}
+static void wui_job_flush_id(wui_t *w, const char *id) {
+  cJSON *o = NULL;
+  pthread_mutex_lock(&w->job_mu);
+  int idx = wui_job_buf_find_locked(w, id, 0);
+  if (idx >= 0)
+    o = wui_job_take_buf_locked(w, idx);
+  pthread_mutex_unlock(&w->job_mu);
+  if (o)
+    wui_emit(w, "job_output", o);
+}
+static void wui_job_event(const char *type, const char *json, void *ud) {
+  wui_t *w = ud;
+  if (!w || !type || !json)
+    return;
+  cJSON *o = cJSON_Parse(json);
+  if (!o)
+    return;
+  const char *rawjid = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, "job_id"));
+  char jid_buf[64];
+  snprintf(jid_buf, sizeof(jid_buf), "%s", rawjid ? rawjid : "");
+  const char *jid = jid_buf;
+  if (!strcmp(type, "job_output")) {
+    const cJSON *b64 = cJSON_GetObjectItemCaseSensitive(o, "data");
+    const cJSON *off = cJSON_GetObjectItemCaseSensitive(o, "offset");
+    const cJSON *bg = cJSON_GetObjectItemCaseSensitive(o, "background");
+    size_t n = 0;
+    char *raw = cJSON_IsString(b64)
+                    ? cst_base64_decode(b64->valuestring, strlen(b64->valuestring), &n)
+                    : NULL;
+    int flush = 0;
+    if (raw && n) {
+      pthread_mutex_lock(&w->job_mu);
+      int idx = wui_job_buf_find_locked(w, jid, 1);
+      if (idx >= 0 && idx < 32) {
+        if (!w->job_bufs[idx].raw.len && cJSON_IsNumber(off))
+          w->job_bufs[idx].start = (unsigned long)off->valuedouble;
+        cst_buf_append(&w->job_bufs[idx].raw, raw, n);
+        double now = os_now_ms();
+        if (w->job_bufs[idx].raw.len >= 16384 ||
+            now - w->job_bufs[idx].last_ms >= 80)
+          flush = 1;
+      }
+      pthread_mutex_unlock(&w->job_mu);
+    }
+    free(raw);
+    cJSON_Delete(o);
+    if (flush)
+      wui_job_flush_id(w, jid);
+    (void)bg;
+    return;
+  }
+  if (!strcmp(type, "job_finished")) {
+    cJSON *pending = NULL;
+    pthread_mutex_lock(&w->job_mu);
+    int idx = wui_job_buf_find_locked(w, jid, 0);
+    if (idx >= 0 && idx < 32) {
+      pending = wui_job_take_buf_locked(w, idx);
+      cst_buf_free(&w->job_bufs[idx].raw);
+      w->job_bufs[idx].used = 0;
+    }
+    pthread_mutex_unlock(&w->job_mu);
+    if (pending)
+      wui_emit(w, "job_output", pending);
+    wui_emit(w, type, o);
+    wui_emit_state(w);
+    return;
+  }
+  if (!strcmp(type, "job_queued") || !strcmp(type, "job_started")) {
+    if (!strcmp(type, "job_started"))
+      wui_job_flush_id(w, jid); /* stale buffer from a reused id cannot leak */
+    wui_emit(w, type, o);
+    return;
+  }
+  cJSON_Delete(o);
+}
+/* Flush job output that has been sitting in the coalescing buffer longer
+ * than one throttle window (e.g. the final chunk of a chatty command that
+ * then runs quietly for a while). Called from the host poll loop or the
+ * SSE writer; wui_emit is safe to call without job_mu held. */
+static void wui_job_flush_stale(wui_t *w) {
+  struct {
+    char id[32];
+    cJSON *o;
+  } ready[32];
+  int n = 0;
+  double now = os_now_ms();
+  pthread_mutex_lock(&w->job_mu);
+  for (int i = 0; i < 32; i++) {
+    if (!w->job_bufs[i].used || !w->job_bufs[i].raw.len)
+      continue;
+    if (w->job_bufs[i].last_ms > 0 && now - w->job_bufs[i].last_ms < 80)
+      continue;
+    cJSON *o = wui_job_take_buf_locked(w, i);
+    if (o) {
+      memcpy(ready[n].id, w->job_bufs[i].id, sizeof(ready[n].id));
+      ready[n].o = o;
+      n++;
+    }
+  }
+  pthread_mutex_unlock(&w->job_mu);
+  for (int i = 0; i < n; i++) {
+    wui_emit(w, "job_output", ready[i].o);
+    (void)ready[i].id;
+  }
+}
+
 /* --- interactive PTY (WebView terminal) --------------------------------- */
 
 static void wui_pty_on_out(const char *id, const char *data, size_t n,
-                           void *ud) {
+                           unsigned long long offset, void *ud) {
   wui_t *w = ud;
   if (!w || !id || !data || !n)
     return;
@@ -3827,6 +4046,8 @@ static void wui_pty_on_out(const char *id, const char *data, size_t n,
   }
   cJSON_AddStringToObject(o, "id", id);
   cJSON_AddStringToObject(o, "data", b64);
+  cJSON_AddNumberToObject(o, "offset", (double)offset);
+  cJSON_AddNumberToObject(o, "bytes", (double)n);
   free(b64);
   wui_emit(w, "pty_out", o);
 }
@@ -3879,13 +4100,21 @@ static int h_pty_open(cst_http_conn_t *c, void *ud) {
   cJSON_Delete(j);
   if (rc != 0)
     return cst_http_send_err(c, 500, err[0] ? err : "cannot open PTY");
+  cst_pty_info_t info;
+  memset(&info, 0, sizeof(info));
+  cst_pty_info(id, &info);
   cJSON *o = cJSON_CreateObject();
   if (!o)
     return cst_http_send_err(c, 500, "out of memory");
   cJSON_AddStringToObject(o, "id", id);
   cJSON_AddStringToObject(o, "shell", shell);
-  cJSON_AddNumberToObject(o, "cols", opts.cols > 0 ? opts.cols : 80);
-  cJSON_AddNumberToObject(o, "rows", opts.rows > 0 ? opts.rows : 24);
+  cJSON_AddStringToObject(o, "interpreter",
+                          info.interpreter[0] ? info.interpreter : "shell");
+  cJSON_AddBoolToObject(o, "embedded", info.embedded != 0);
+  cJSON_AddStringToObject(o, "cwd", info.cwd);
+  cJSON_AddNumberToObject(o, "cols", info.cols > 0 ? info.cols : (opts.cols > 0 ? opts.cols : 80));
+  cJSON_AddNumberToObject(o, "rows", info.rows > 0 ? info.rows : (opts.rows > 0 ? opts.rows : 24));
+  cJSON_AddNumberToObject(o, "offset", (double)info.total_bytes);
   wui_emit_state(w);
   return wui_send_obj(c, 200, o);
 }
@@ -3963,13 +4192,85 @@ static int h_pty_close(cst_http_conn_t *c, void *ud) {
                            "{\"ok\":true}");
 }
 
-/* GET /api/pty → {count, alive hint} */
+/* POST /api/pty/attach {"id":"…","offset"?:N} → replay + metadata */
+static int h_pty_attach(cst_http_conn_t *c, void *ud) {
+  (void)ud;
+  cJSON *j = wui_body(c);
+  const cJSON *id = j ? cJSON_GetObjectItemCaseSensitive(j, "id") : NULL;
+  const cJSON *off = j ? cJSON_GetObjectItemCaseSensitive(j, "offset") : NULL;
+  if (!cJSON_IsString(id) || !id->valuestring[0]) {
+    cJSON_Delete(j);
+    return cst_http_send_err(c, 400, "need {\"id\": \"…\"}");
+  }
+  int has_offset = cJSON_IsNumber(off);
+  long long offset = has_offset ? (long long)off->valuedouble : 0;
+  char *replay = NULL;
+  size_t replay_len = 0;
+  unsigned long long replay_offset = 0, next_offset = 0;
+  int reset = 0;
+  cst_pty_info_t info;
+  memset(&info, 0, sizeof(info));
+  int rc = cst_pty_attach(id->valuestring, offset, has_offset, &replay,
+                          &replay_len, &replay_offset, &next_offset, &reset,
+                          &info);
+  cJSON_Delete(j);
+  if (rc != 0)
+    return cst_http_send_err(c, 404, "no such PTY");
+  cJSON *o = cJSON_CreateObject();
+  if (!o) {
+    free(replay);
+    return cst_http_send_err(c, 500, "out of memory");
+  }
+  char *b64 = cst_base64_encode(replay ? replay : "", replay_len);
+  free(replay);
+  cJSON_AddStringToObject(o, "id", info.id);
+  cJSON_AddStringToObject(o, "shell", info.shell);
+  cJSON_AddStringToObject(o, "interpreter", info.interpreter);
+  cJSON_AddBoolToObject(o, "embedded", info.embedded != 0);
+  cJSON_AddStringToObject(o, "cwd", info.cwd);
+  cJSON_AddNumberToObject(o, "cols", info.cols);
+  cJSON_AddNumberToObject(o, "rows", info.rows);
+  cJSON_AddBoolToObject(o, "alive", info.alive != 0);
+  cJSON_AddBoolToObject(o, "exited", info.exited != 0);
+  cJSON_AddNumberToObject(o, "exit_code", info.exit_code);
+  cJSON_AddStringToObject(o, "replay", b64 ? b64 : "");
+  free(b64);
+  cJSON_AddNumberToObject(o, "replay_offset", (double)replay_offset);
+  cJSON_AddNumberToObject(o, "offset", (double)next_offset);
+  cJSON_AddBoolToObject(o, "reset", reset != 0);
+  cJSON_AddNumberToObject(o, "total_bytes", (double)info.total_bytes);
+  return wui_send_obj(c, 200, o);
+}
+
+/* GET /api/pty → {count, sessions:[…]} */
 static int h_pty_list(cst_http_conn_t *c, void *ud) {
   (void)ud;
   cJSON *o = cJSON_CreateObject();
   if (!o)
     return cst_http_send_err(c, 500, "out of memory");
-  cJSON_AddNumberToObject(o, "count", cst_pty_count());
+  cst_pty_info_t list[8];
+  int n = cst_pty_list(list, 8);
+  cJSON_AddNumberToObject(o, "count", n);
+  cJSON *arr = cJSON_AddArrayToObject(o, "sessions");
+  for (int i = 0; i < n; i++) {
+    cJSON *s = cJSON_CreateObject();
+    if (!s)
+      continue;
+    cJSON_AddStringToObject(s, "id", list[i].id);
+    cJSON_AddStringToObject(s, "shell", list[i].shell);
+    cJSON_AddStringToObject(s, "interpreter", list[i].interpreter);
+    cJSON_AddBoolToObject(s, "embedded", list[i].embedded != 0);
+    cJSON_AddStringToObject(s, "cwd", list[i].cwd);
+    cJSON_AddNumberToObject(s, "cols", list[i].cols);
+    cJSON_AddNumberToObject(s, "rows", list[i].rows);
+    cJSON_AddBoolToObject(s, "alive", list[i].alive != 0);
+    cJSON_AddBoolToObject(s, "exited", list[i].exited != 0);
+    cJSON_AddNumberToObject(s, "exit_code", list[i].exit_code);
+    cJSON_AddNumberToObject(s, "created_at", (double)list[i].created_wall_ms);
+    cJSON_AddNumberToObject(s, "last_active", (double)list[i].last_active_ms);
+    cJSON_AddNumberToObject(s, "total_bytes", (double)list[i].total_bytes);
+    cJSON_AddItemToArray(arr, s);
+  }
   return wui_send_obj(c, 200, o);
 }
 
@@ -4158,6 +4459,7 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
       {"GET", "/api/task", h_task_get, 0},
       {"POST", "/api/task", h_task_control, 0},
       {"POST", "/api/jobs/cancel", h_job_cancel, 0},
+      {"GET", "/api/jobs/output", h_jobs_output, 0},
       {"POST", "/api/worktree", h_worktree, 0},
       {"GET", "/api/session", h_session, 0},
       {"GET", "/api/trajectory", h_trajectory, 0},
@@ -4211,6 +4513,7 @@ static int wui_make_routes(wui_t *w, cst_http_route_t *routes, int n) {
       {"POST", "/api/pty/input", h_pty_input, 0},
       {"POST", "/api/pty/resize", h_pty_resize, 0},
       {"POST", "/api/pty/close", h_pty_close, 0},
+      {"POST", "/api/pty/attach", h_pty_attach, 0},
       {"POST", "/api/quit", h_quit, 0},
       {"GET", "*", h_asset, 0},
   };
@@ -4242,6 +4545,7 @@ static wui_t *wui_new(cst_agent_t *agent, const cst_webui_opts_t *opts) {
   pthread_mutex_init(&w->mu, NULL);
   pthread_cond_init(&w->cv, NULL);
   pthread_mutex_init(&w->upd_mu, NULL);
+  pthread_mutex_init(&w->job_mu, NULL);
   w->agent = agent;
   w->perm_timeout_s = opts->perm_timeout_s;
   /* hermit_getenv returns "" when unset; only a non-empty path enables
@@ -4276,17 +4580,30 @@ static wui_t *wui_new(cst_agent_t *agent, const cst_webui_opts_t *opts) {
     w->need_auth = 1;
   }
   wui_pty_hooks_install(w);
+  {
+    const cst_agent_config_t *cfg = cst_agent_config(agent);
+    if (cfg && cfg->runtime)
+      cst_runtime_set_event_hook(cfg->runtime, wui_job_event, w);
+  }
   return w;
 }
 
 static void wui_free(wui_t *w) {
   if (!w)
     return;
+  {
+    const cst_agent_config_t *cfg = w->agent ? cst_agent_config(w->agent) : NULL;
+    if (cfg && cfg->runtime)
+      cst_runtime_set_event_hook(cfg->runtime, NULL, NULL);
+  }
   cst_pty_close_all();
   cst_pty_set_hooks(NULL);
   wui_side_ask_discard(w, "shutdown");
   for (int i = 0; i < WUI_RING; i++)
     free(w->ring[i].frame);
+  for (int i = 0; i < 32; i++)
+    cst_buf_free(&w->job_bufs[i].raw);
+  pthread_mutex_destroy(&w->job_mu);
   cst_buf_free(&w->live_html);
   free(w->turn_prompt);
   free(w->pending_json);
@@ -4483,6 +4800,7 @@ size_t cst_webui_poll(cst_webui_ctx_t *w_, unsigned long long *cursor,
   wui_t *w = w_;
   if (!w || !cursor || !out || out_sz < 2)
     return 0;
+  wui_job_flush_stale(w);
   cst_buf_t b = {0};
   pthread_mutex_lock(&w->mu);
   uint64_t last = w->seq;
@@ -4513,9 +4831,14 @@ size_t cst_webui_poll(cst_webui_ctx_t *w_, unsigned long long *cursor,
     size_t flen = strlen(frame);
     if (b.len + flen + 1 > out_sz - 1) {
       if (b.len == 0) {
-        /* A single frame bigger than the host buffer: skip it rather than
-         * wedge the stream on it forever. */
+        /* A single frame bigger than the host buffer: never wedge the stream
+         * on it, but do not drop it silently either — tell the host to
+         * resync from a snapshot. */
+        if (flen > sizeof(WUI_RESYNC_FRAME) * 4)
+          cst_buf_puts(&b, WUI_RESYNC_FRAME);
         *cursor = q;
+        if (b.len)
+          break;
         continue;
       }
       break;

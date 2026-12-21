@@ -3,6 +3,31 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.4.14 — 2026-12-21
+
+Trace overview zoom/cursor polish, lazybox terminal attach/replay, and
+background jobs that no longer freeze the workspace.
+
+- Trace view time overview now draws background jobs on their own lane with
+  real spans and queued/untimed markers lined up in one row; overlapping timed
+  jobs still stagger across two sub-rows. A hover cursor line tracks the
+  pointer (with a timestamp label in real-time mode), Ctrl/Cmd+wheel and
+  touch two-finger pinch zoom the scale around the cursor/midpoint, and the
+  zoom percentage button resets to 100%.
+- Interactive WebUI terminals now attach to existing sessions with replay
+  (`POST /api/pty/attach`), retain output offsets across reconnects, and run
+  the embedded `lazybox sh` shell directly; the terminal panel reconnects
+  with the last offset instead of losing earlier output.
+- Background jobs no longer hold the workspace lock: foreground turns and
+  later jobs are not blocked while a background process runs. Job metadata
+  history and streamed output artifacts persist across hot-slot reuse and
+  restarts, `/api/jobs/output` pages through output bytes, and SSE emits
+  `job_queued` / `job_started` / `job_output` / `job_finished`.
+- `/api/trajectory` projects the persisted job history (including background
+  flag, `output_bytes`, summaries and cancel source), so the trace view keeps
+  finished background spans visible.
+- WebUI tasks panel and terminal integration complete; docs updated.
+
 ## 1.4.13 — 2026-12-21
 
 WebUI trajectory projection, realtime process chain fixes, and trace view

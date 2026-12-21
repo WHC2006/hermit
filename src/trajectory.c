@@ -907,6 +907,16 @@ static void finish_turns(traj_t *tr) {
 /* Background jobs live in the task runtime's state file next to the
  * transcript (<session_path>.task-v2.json). They span turns, so they are
  * projected separately from the per-turn record list; no file means none. */
+static int job_id_in_array(const cJSON *arr, const char *id) {
+  const cJSON *it;
+  cJSON_ArrayForEach(it, arr) {
+    const char *x = jstr(it, "id");
+    if (x && !strcmp(x, id))
+      return 1;
+  }
+  return 0;
+}
+
 static cJSON *runtime_jobs_json(const char *session_path) {
   cJSON *arr = cJSON_CreateArray();
   if (!arr || !session_path || !session_path[0])
@@ -927,37 +937,52 @@ static cJSON *runtime_jobs_json(const char *session_path) {
   if (!root)
     return arr;
   const cJSON *jobs = cJSON_GetObjectItemCaseSensitive(root, "jobs");
-  const cJSON *j;
-  cJSON_ArrayForEach(j, jobs) {
-    if (!cJSON_IsObject(j))
-      continue;
-    const char *jid = jstr(j, "job_id");
-    if (!jid || !jid[0])
-      continue;
-    cJSON *o = cJSON_CreateObject();
-    if (!o)
-      continue;
-    cJSON_AddStringToObject(o, "id", jid);
-    cJSON_AddStringToObject(o, "kind", jstr(j, "kind") ? jstr(j, "kind") : "job");
-    cJSON_AddStringToObject(o, "status",
-                            jstr(j, "status") ? jstr(j, "status") : "");
-    if (jstr(j, "resource"))
-      cJSON_AddStringToObject(o, "resource", jstr(j, "resource"));
-    const cJSON *v = cJSON_GetObjectItemCaseSensitive(j, "exit_code");
-    if (cJSON_IsNumber(v))
-      cJSON_AddNumberToObject(o, "exit_code", v->valuedouble);
-    else
-      cJSON_AddNullToObject(o, "exit_code");
-    static const char *const num_keys[] = {"started_at", "ended_at",
-                                           "duration_ms", "running_ms"};
-    for (size_t k = 0; k < sizeof(num_keys) / sizeof(num_keys[0]); k++) {
-      double x = 0;
-      if (jnum(j, num_keys[k], &x))
-        cJSON_AddNumberToObject(o, num_keys[k], x);
+  const cJSON *history = cJSON_GetObjectItemCaseSensitive(root, "history");
+  /* Project finished history first (survives hot-slot reuse and restarts),
+   * then still-live slots that are not in history yet. */
+  for (int pass = 0; pass < 2; pass++) {
+    const cJSON *src = pass == 0 ? history : jobs;
+    const cJSON *j;
+    cJSON_ArrayForEach(j, src) {
+      if (!cJSON_IsObject(j))
+        continue;
+      const char *jid = jstr(j, "job_id");
+      if (!jid || !jid[0] || job_id_in_array(arr, jid))
+        continue;
+      cJSON *o = cJSON_CreateObject();
+      if (!o)
+        continue;
+      cJSON_AddStringToObject(o, "id", jid);
+      cJSON_AddStringToObject(o, "kind", jstr(j, "kind") ? jstr(j, "kind") : "job");
+      cJSON_AddStringToObject(o, "status",
+                              jstr(j, "status") ? jstr(j, "status") : "");
+      if (jstr(j, "resource"))
+        cJSON_AddStringToObject(o, "resource", jstr(j, "resource"));
+      if (jstr(j, "summary"))
+        cJSON_AddStringToObject(o, "summary", jstr(j, "summary"));
+      if (jstr(j, "cancel_source"))
+        cJSON_AddStringToObject(o, "cancel_source", jstr(j, "cancel_source"));
+      if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "background")))
+        cJSON_AddBoolToObject(o, "background", 1);
+      if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "timed_out")))
+        cJSON_AddBoolToObject(o, "timed_out", 1);
+      const cJSON *v = cJSON_GetObjectItemCaseSensitive(j, "exit_code");
+      if (cJSON_IsNumber(v))
+        cJSON_AddNumberToObject(o, "exit_code", v->valuedouble);
       else
-        cJSON_AddNullToObject(o, num_keys[k]);
+        cJSON_AddNullToObject(o, "exit_code");
+      static const char *const num_keys[] = {"started_at", "ended_at",
+                                             "duration_ms", "running_ms",
+                                             "output_bytes"};
+      for (size_t k = 0; k < sizeof(num_keys) / sizeof(num_keys[0]); k++) {
+        double x = 0;
+        if (jnum(j, num_keys[k], &x))
+          cJSON_AddNumberToObject(o, num_keys[k], x);
+        else
+          cJSON_AddNullToObject(o, num_keys[k]);
+      }
+      cJSON_AddItemToArray(arr, o);
     }
-    cJSON_AddItemToArray(arr, o);
   }
   cJSON_Delete(root);
   return arr;

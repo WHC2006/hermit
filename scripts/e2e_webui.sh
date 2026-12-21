@@ -418,6 +418,9 @@ if command -v python3 > /dev/null; then
   echo "== /init, /skill, extensions and the thinking switch"
   CST_AGENT="$BIN" python3 "$ROOT/scripts/e2e_webui_ext.py" > "$WORK/ext.txt" 2>&1 ||
     { cat "$WORK/ext.txt"; fail "the extension checks"; }
+  echo "== PTY/lazybox terminal and background jobs"
+  CST_AGENT="$BIN" python3 "$ROOT/scripts/e2e_webui_pty_jobs.py" > "$WORK/ptyjobs.txt" 2>&1 ||
+    { cat "$WORK/ptyjobs.txt"; fail "the PTY/lazybox/job checks"; }
 fi
 
 echo "== OK: (events: $(grep -c '^event: ' "$EVENTS"))"

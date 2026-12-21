@@ -2116,6 +2116,21 @@ body {
   color: #e0def4;
   font: 12px/1.35 var(--h-font);
 }
+.pty-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pty-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .pty-close {
   border: 1px solid color-mix(in srgb, #fff 14%, transparent);
   border-radius: 8px;
@@ -2125,15 +2140,57 @@ body {
   cursor: pointer;
   font: 12px/1.35 var(--h-font);
 }
+.pty-close:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.pty-close--danger {
+  color: #eb6f92;
+  border-color: color-mix(in srgb, #eb6f92 45%, transparent);
+}
+.pty-warn {
+  padding: 6px 12px;
+  border-bottom: 1px solid color-mix(in srgb, #f6c177 25%, transparent);
+  background: color-mix(in srgb, #f6c177 12%, transparent);
+  color: #f6c177;
+  font: 12px/1.4 var(--h-font);
+}
 .pty-err {
   padding: 8px 12px;
   color: #eb6f92;
   font: 12px/1.4 var(--h-font);
 }
 .pty-host {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
   padding: 8px;
+}
+.pty-term {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.pty-ime {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  resize: none;
+  opacity: 0;
+  pointer-events: none;
+  background: transparent;
+  color: transparent;
+  font-size: 16px;
+  caret-color: transparent;
+  z-index: -1;
 }
 .pty-screen {
   width: 100%;
@@ -2146,9 +2203,41 @@ body {
   background: transparent;
   white-space: pre;
   tab-size: 8;
+  -webkit-overflow-scrolling: touch;
+}
+.pty-history,
+.pty-active {
+  min-width: 100%;
+  width: max-content;
+}
+.pty-line {
+  min-height: 1.35em;
+  white-space: pre;
+}
+.pty-cur {
+  border-radius: 1px;
+}
+.pty-status {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 12px;
+  border-top: 1px solid color-mix(in srgb, #fff 8%, transparent);
+  color: #908caa;
+  font: 11px/1.4 var(--h-font);
+  overflow: hidden;
+}
+.pty-status span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 @media (max-width: 720px) {
-  .pty-layer { inset: 40px 0 0; border-radius: 0; }
+  .pty-layer { inset: 0; border-radius: 0; padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .pty-chrome { flex-wrap: wrap; align-items: flex-start; gap: 6px; }
+  .pty-title { flex: 1 1 100%; }
+  .pty-actions { flex: 1 1 100%; justify-content: flex-start; }
+  .pty-close { padding: 6px 10px; }
   .pty-screen { font-size: 12.5px; }
 }
 
@@ -2633,7 +2722,17 @@ body {
   background: var(--h-bg-elev);
 }
 .trace-overview {
+  --ov-input: #4ec9a0;
+  --ov-assistant: #b18cff;
+  --ov-tool: #f0a44b;
+  --ov-job: #58a6ff;
   padding: 10px 14px 6px;
+}
+.hermit-shell[data-theme="light"] .trace-overview {
+  --ov-input: #1f8a67;
+  --ov-assistant: #7a4fd6;
+  --ov-tool: #c77a1a;
+  --ov-job: #2b6fd6;
 }
 .trace-overview__head {
   display: flex;
@@ -2661,14 +2760,17 @@ body {
   padding-left: 8px;
   border-left: 3px solid var(--h-line);
 }
-.trace-overview__lanes i:nth-child(1) {
-  border-left-color: var(--h-muted);
+.trace-overview__lanes i.lane-0 {
+  border-left-color: var(--ov-input);
 }
-.trace-overview__lanes i:nth-child(2) {
-  border-left-color: var(--h-fg);
+.trace-overview__lanes i.lane-1 {
+  border-left-color: var(--ov-assistant);
 }
-.trace-overview__lanes i:nth-child(3) {
-  border-left-color: color-mix(in srgb, var(--h-fg) 55%, var(--h-muted));
+.trace-overview__lanes i.lane-2 {
+  border-left-color: var(--ov-tool);
+}
+.trace-overview__lanes i.lane-3 {
+  border-left-color: var(--ov-job);
 }
 .trace-overview__modes {
   display: inline-flex;
@@ -2701,6 +2803,15 @@ body {
   opacity: 0.45;
   cursor: default;
 }
+.trace-overview__modes button.trace-overview__zoom {
+  min-width: 48px;
+  font-variant-numeric: tabular-nums;
+}
+.trace-overview__modes button.trace-overview__zoom.is-active {
+  color: var(--h-fg);
+  border-color: color-mix(in srgb, var(--h-fg) 35%, var(--h-line));
+  background: var(--h-accent-soft);
+}
 .trace-overview__follow {
   color: var(--h-fg) !important;
 }
@@ -2716,11 +2827,12 @@ body {
 }
 .trace-overview__inner {
   position: relative;
-  height: 68px;
+  height: 110px;
   min-width: 100%;
   cursor: crosshair;
   user-select: none;
-  touch-action: pan-x;
+  touch-action: none;
+  overscroll-behavior: contain;
 }
 .trace-overview__lane {
   position: absolute;
@@ -2731,48 +2843,147 @@ body {
   background: color-mix(in srgb, var(--h-fg) 4%, transparent);
 }
 .trace-overview__lane.lane-0 {
-  top: 4px;
+  top: 6px;
 }
 .trace-overview__lane.lane-1 {
-  top: 24px;
+  top: 26px;
 }
 .trace-overview__lane.lane-2 {
-  top: 44px;
+  top: 46px;
+}
+.trace-overview__lane.lane-3 {
+  top: 66px;
+  height: 22px;
+  background: color-mix(in srgb, var(--ov-job) 9%, transparent);
+}
+.trace-overview__idle {
+  position: absolute;
+  top: 6px;
+  height: 82px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-left: 1px dashed var(--h-line);
+  border-right: 1px dashed var(--h-line);
+  background: repeating-linear-gradient(
+    135deg,
+    transparent 0 4px,
+    color-mix(in srgb, var(--h-fg) 5%, transparent) 4px 6px
+  );
+  pointer-events: none;
+  box-sizing: border-box;
+  overflow: visible;
+}
+.trace-overview__idle span {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--h-muted);
+  background: var(--h-bg-elev);
+  padding: 2px 3px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.trace-overview__tick {
+  position: absolute;
+  top: 4px;
+  height: 86px;
+  width: 0;
+  border-left: 1px dashed color-mix(in srgb, var(--h-fg) 16%, transparent);
+  pointer-events: none;
+  z-index: 0;
+}
+.trace-overview__tick span {
+  position: absolute;
+  bottom: -17px;
+  left: 0;
+  transform: translateX(-50%);
+  font-size: 9px;
+  line-height: 1;
+  color: var(--h-muted);
+  white-space: nowrap;
+  background: var(--h-bg-elev);
+  padding: 0 2px;
+}
+.trace-overview__tick.is-start span {
+  transform: none;
+}
+.trace-overview__tick.is-end span {
+  transform: translateX(-100%);
 }
 .trace-overview__bar {
   position: absolute;
-  height: 14px;
+  z-index: 2;
   padding: 0;
   border: 0;
   border-radius: 3px;
   cursor: pointer;
-  transition: opacity 100ms ease, transform 100ms ease;
+  transition: opacity 100ms ease, filter 100ms ease;
+  color: inherit;
 }
-.trace-overview__bar.lane-0 {
-  background: color-mix(in srgb, var(--h-muted) 80%, transparent);
+.trace-overview__bar.lane-0.is-timed {
+  background: var(--ov-input);
 }
-.trace-overview__bar.lane-1 {
-  background: color-mix(in srgb, var(--h-fg) 72%, transparent);
+.trace-overview__bar.lane-1.is-timed {
+  background: var(--ov-assistant);
 }
-.trace-overview__bar.lane-2 {
-  background: color-mix(in srgb, var(--h-fg) 48%, var(--h-muted));
+.trace-overview__bar.lane-2.is-timed {
+  background: var(--ov-tool);
 }
-/* Background jobs share the tool lane but read as spans: hatched fill with a
- * dashed outline so a long-running job is distinguishable from one call. */
-.trace-overview__bar.is-job {
-  background: repeating-linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--h-fg) 62%, transparent) 0 4px,
-    color-mix(in srgb, var(--h-fg) 22%, transparent) 4px 8px
-  );
-  outline: 1px dashed color-mix(in srgb, var(--h-fg) 70%, transparent);
+.trace-overview__bar.lane-3.is-timed {
+  background: var(--ov-job);
+}
+.trace-overview__bar.is-untimed {
+  background: transparent;
+  outline: 1px dashed currentColor;
+  outline-offset: -1px;
+  opacity: 0.78;
+}
+.trace-overview__bar.lane-0.is-untimed {
+  color: var(--ov-input);
+  background: color-mix(in srgb, var(--ov-input) 22%, transparent);
+}
+.trace-overview__bar.lane-1.is-untimed {
+  color: var(--ov-assistant);
+  background: color-mix(in srgb, var(--ov-assistant) 22%, transparent);
+}
+.trace-overview__bar.lane-2.is-untimed {
+  color: var(--ov-tool);
+  background: color-mix(in srgb, var(--ov-tool) 22%, transparent);
+}
+.trace-overview__bar.lane-3.is-untimed {
+  color: var(--ov-job);
+  background: color-mix(in srgb, var(--ov-job) 18%, transparent);
+}
+.trace-overview__bar.is-queued {
+  background: transparent;
+  outline: 1px dashed var(--ov-job);
+  outline-offset: -1px;
+  opacity: 0.65;
+}
+.trace-overview__bar.is-fail {
+  background: color-mix(in srgb, var(--ov-job) 38%, var(--h-muted)) !important;
+  outline: 1px solid color-mix(in srgb, var(--h-fg) 50%, transparent);
   outline-offset: -1px;
 }
-.trace-overview__bar.is-job.lane-2 {
-  background-color: transparent;
+.trace-overview__break {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    135deg,
+    transparent 0 2px,
+    color-mix(in srgb, var(--h-bg) 78%, transparent) 2px 4px
+  );
+  box-shadow: inset 1px 0 0 var(--h-bg), inset -1px 0 0 var(--h-bg);
+}
+.trace-overview__bar.is-job {
+  border-radius: 2px;
 }
 .trace-overview__bar:hover {
-  transform: scaleY(1.12);
+  filter: brightness(1.18);
 }
 .trace-overview__bar.is-selected {
   outline: 2px solid var(--h-accent-strong);
@@ -2793,10 +3004,33 @@ body {
     opacity: 0.35;
   }
 }
+.trace-overview__cursor {
+  position: absolute;
+  top: 2px;
+  height: 88px;
+  width: 0;
+  border-left: 1px solid color-mix(in srgb, var(--h-fg) 70%, transparent);
+  pointer-events: none;
+  z-index: 4;
+}
+.trace-overview__cursor span {
+  position: absolute;
+  top: -2px;
+  left: 0;
+  font-size: 9px;
+  line-height: 1;
+  color: var(--h-fg);
+  background: var(--h-bg-soft);
+  border: 1px solid var(--h-line);
+  border-radius: 4px;
+  padding: 1px 3px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .trace-overview__selection {
   position: absolute;
   top: 2px;
-  bottom: 2px;
+  bottom: 20px;
   background: var(--h-accent-soft);
   border-left: 1px solid var(--h-accent-strong);
   border-right: 1px solid var(--h-accent-strong);
@@ -3448,4 +3682,185 @@ body {
   .trace-row__side {
     min-width: 46px;
   }
+}
+
+/* —— Background jobs / task rail —— */
+.trace-job-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--h-accent-soft);
+  color: var(--h-accent);
+  font-size: 10.5px;
+  line-height: 1.5;
+  vertical-align: middle;
+}
+.trace-tool--danger {
+  color: #eb6f92;
+  border-color: color-mix(in srgb, #eb6f92 45%, transparent);
+}
+.trace-job-output {
+  max-height: 42vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #0f0e14;
+  color: #e0def4;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 6px 0 10px;
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.trace-inspector__section-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+.trace-inspector__section-head strong {
+  margin-right: auto;
+}
+.trace-muted {
+  color: var(--h-muted);
+  font-size: 11.5px;
+}
+.hermit-job-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--h-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--h-muted);
+  font: 11.5px/1 var(--h-font);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.hermit-job-chip.is-active {
+  border-color: color-mix(in srgb, var(--h-accent) 45%, var(--h-line));
+  background: var(--h-accent-soft);
+  color: var(--h-accent);
+}
+.hermit-job-chip:hover {
+  color: var(--h-fg);
+}
+.tasks-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 0 12px;
+}
+.tasks-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--h-muted);
+  font-size: 11.5px;
+}
+.tasks-panel__empty {
+  color: var(--h-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+  margin: 6px 0;
+}
+.tasks-job {
+  border: 1px solid var(--h-line);
+  border-radius: 10px;
+  background: var(--h-bg-soft);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.tasks-job.is-active {
+  border-color: color-mix(in srgb, var(--h-accent) 35%, var(--h-line));
+}
+.tasks-job.is-bg {
+  background: color-mix(in srgb, var(--h-accent) 5%, var(--h-bg-soft));
+}
+.tasks-job__top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+  font-size: 12px;
+}
+.tasks-job__id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--h-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+.tasks-job__badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  line-height: 1.55;
+  background: var(--h-bg-elev);
+  color: var(--h-muted);
+  border: 1px solid var(--h-line);
+}
+.tasks-job__badge.is-bg {
+  background: var(--h-accent-soft);
+  color: var(--h-accent);
+  border-color: transparent;
+}
+.tasks-job__badge.is-live {
+  color: #9ccfd8;
+  border-color: color-mix(in srgb, #9ccfd8 35%, var(--h-line));
+}
+.tasks-job__badge.is-fail {
+  color: #eb6f92;
+  border-color: color-mix(in srgb, #eb6f92 35%, var(--h-line));
+}
+.tasks-job__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--h-muted);
+  font-size: 11px;
+}
+.tasks-job__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tasks-job__btn {
+  border: 1px solid var(--h-line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--h-fg);
+  font: 11.5px/1.3 var(--h-font);
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.tasks-job__btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.tasks-job__btn--danger {
+  color: #eb6f92;
+  border-color: color-mix(in srgb, #eb6f92 45%, transparent);
+}
+.tasks-job__out {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #0f0e14;
+  color: #e0def4;
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow: auto;
 }

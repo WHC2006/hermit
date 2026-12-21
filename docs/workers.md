@@ -63,8 +63,11 @@ TUI：`/task state`、`/task readonly`、`/task write`、`/task direct`（禁止
 WebUI `/task` 打开任务面板；Qt 桌面/Android 共用 Tasks 面板。
 面板可查看作业输出、切换约束、取消作业、预览和集成编辑结果；worker JSON 配置在 WebUI 的
 扩展面板里，Qt 有自己的入口。
-HTTP 对应 `GET/POST /api/task`、`POST /api/jobs/cancel`、`POST /api/worktree`、
-`GET/POST /api/workers/config`、`POST /api/workers/cancel`。
+后台作业不持有工作区锁，运行期间前台对话和后续作业不会被阻塞；历史元数据与流式输出
+分片会持久化（`GET /api/jobs/output`），SSE 推送 `job_queued` / `job_started` /
+`job_output` / `job_finished`，轨迹投影也会带上已完成的作业跨度。
+HTTP 对应 `GET/POST /api/task`、`POST /api/jobs/cancel`、`GET /api/jobs/output`、
+`POST /api/worktree`、`GET/POST /api/workers/config`、`POST /api/workers/cancel`。
 
 编辑 worker 的 `worker_diff` 预览增量，`worker_integrate` 执行三方合并。
 基线包含用户已有 tracked 修改及显式作用域内的 untracked 输入，使用私有 index，

@@ -131,6 +131,8 @@ GET /api/events?since=<seq>      →  text/event-stream (chunked)
 | `error` | `kind`,`message` | 结构化错误（`turn` / `cancel` / …）；对应 `on_error`，常在 `turn_end` 之前 |
 | `pty_out` | `id`,`data` | 交互终端输出：`data` 是 **base64**（VT 字节，含 ANSI） |
 | `pty_exit` | `id`,`exit_code` | PTY 子进程已退出；客户端应停写该 `id` |
+| `pty_attach` | `id`,`offset` | 交互终端重连/回放后的新偏移（字节） |
+| `job_queued` / `job_started` / `job_output` / `job_finished` | `job_id`,… | 后台任务生命周期与增量输出（`job_output` 带 `offset`,`data` base64） |
 
 `state` 字段：`protocol` `capabilities[]` `workspace` `session` `provider` `model` `effort` `approval`
 (`ask|auto|yolo`) `plan_mode` `protocol_tools` `status_busy` `todo`
@@ -156,7 +158,9 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/state` | 上面那份快照 |
-| GET | `/api/trajectory?session=<id>` | 只读纯投影：`{version,session,seq,busy,requests[],turns[{turn,started_at?,ended_at?,duration_ms?,ok?,records[]}]}`。不带 `session` 或为当前会话时投影实时会话（`seq` 与 `/api/events` 对齐，`busy` 反映运行状态，可据此只应用快照之后的事件）；历史会话从存储文件与 `.agent/metrics/<id>.jsonl` 重建。记录类型为 `user`/`assistant`/`reasoning`/`tool`/`context`/`compacted`/`error`/`note`，`tool` 按 `tool_call_id` 配对参数、输出、`exit` 与计时；缺少 metrics 时耗时/用量/token 字段为 `null`；未知会话 404 |
+| GET | `/api/trajectory?session=<id>` | 只读纯投影：`{version,session,seq,busy,requests[],turns[{turn,started_at?,ended_at?,duration_ms?,ok?,records[]}],jobs[]}`。不带 `session` 或为当前会话时投影实时会话（`seq` 与 `/api/events` 对齐，`busy` 反映运行状态，可据此只应用快照之后的事件）；历史会话从存储文件与 `.agent/metrics/<id>.jsonl` 重建。记录类型为 `user`/`assistant`/`reasoning`/`tool`/`context`/`compacted`/`error`/`note`，`tool` 按 `tool_call_id` 配对参数、输出、`exit` 与计时；缺少 metrics 时耗时/用量/token 字段为 `null`。`jobs[]` 合并 `history` 与仍在运行的槽位，带 `id,kind,status,resource?,summary?,started_at?,ended_at?,duration_ms?,running_ms?,output_bytes?,background?,cancel_source?,exit_code?`；未知会话 404 |
+| GET | `/api/tools` | 所有内置与动态注册工具：权限类、来源/owner、active/availability 与完整 JSON Schema 参数；轨迹检查器的 Schema 页使用 |
+| GET | `/api/jobs/output?job_id=…&offset=0&limit=65536` | 分页读取持久化的后台输出切片：`{job_id,offset,bytes,total,data(base64),encoding,next_offset,done}`；运行中与历史作业都可用，未知作业 404 |
 | GET | `/api/session?from=N` | 一份可续接的快照：`{session,seq,busy,live?,pending?,messages:[…]}`。`messages` 与转录 `.agent/sessions/<id>/session.jsonl` 的行同形（另加的字段见下）；`session` 是这份快照属于哪个会话，`seq` 是它对应的事件号（客户端从 `seq+1` 接着收事件，就不会缺也不会重复），`busy` 表示有一轮在跑 |
 | GET | `/api/sessions` | `{current, sessions:[{id,title,messages,mtime}]}` |
 | POST | `/api/sessions/new` | `{}` → `{id}` |
@@ -178,12 +182,13 @@ completion_tokens,cached_tokens,cache_miss_tokens,cost,priced,currency}`
 | POST | `/api/workspace` | `{"path":"/abs/dir"}` —— 换工作目录（权限规则/埋点/AGENTS.md 跟着换，扩展按新目录重新加载），并**在新目录里开一个新会话**（会话是按目录存的）；返回 `{id}`，坏路径 → 400 |
 | GET | `/api/task` | 运行快照（与 `task_state` 工具同一份 JSON）：`{revision,sequence,goal,status,cancel_source,summary,read_only,delegation,paused,evidence_count,failed_tools,jobs:[{job_id,kind,status,resource,output,summary,duration_ms}],completions[],events[]}` |
 | POST | `/api/task` | 运行控制：`{read_only?,paused?,delegation?}` 立即生效并作废过期动作；带 `message` 时忙 = 插话（`cst_agent_steer`）、闲 = 开一轮；全无 → 400 |
-| POST | `/api/jobs/cancel` | `{"job_id":"…","force"?}` → 202；`force` 缺省为 0，受保护的外部作业只会被标成 `running_protected`；没有这个作业 → 404 |
-| GET | `/api/pty` | `{count}`：当前打开的交互 PTY 数（jobs 面板不是终端） |
-| POST | `/api/pty/open` | `{"cols"?, "rows"?, "cwd"?}` → `{id,shell,cols,rows}`。Hermit 管 PTY master（Linux/`posix_openpt`、Android `/dev/ptmx`、Windows **ConPTY**）；slave 上 **spawn** `lazybox sh`（或 `CST_PTY_SHELL` / 回退到 `os_resolve_shell`），**不**嵌入 `lb_shell_run_fds`。默认 `cwd` = 当前工作区 |
+| POST | `/api/jobs/cancel` | `{"job_id":"…","force"?}` → 202；`force` 缺省为 0，受保护的外部作业只会被标成 `running_protected`；没有这个作业 → 404。后台作业不再占用工作区锁，运行期间仍可继续对话和调度其他作业 |
+| GET | `/api/pty` | `{count,sessions:[{id,shell,cols,rows,alive,total_bytes,…}]}`：当前打开的交互 PTY（jobs 面板不是终端） |
+| POST | `/api/pty/open` | `{"cols"?, "rows"?, "cwd"?}` → `{id,shell,interpreter,embedded,cols,rows,cwd}`。Hermit 管 PTY master（Linux/`posix_openpt`、Android `/dev/ptmx`、Windows **ConPTY**）；slave 上 **spawn** `lazybox sh`（嵌入构建直接起进程内 lazybox，或 `CST_PTY_SHELL` / 回退 `os_resolve_shell`），保留 VT 输出环供重连回放。默认 `cwd` = 当前工作区 |
 | POST | `/api/pty/input` | `{"id":"…","data":"…"}` 或 `{"id":"…","b64":"…"}` → 写入 master |
 | POST | `/api/pty/resize` | `{"id":"…","cols":N,"rows":M}` |
 | POST | `/api/pty/close` | `{"id":"…"}` → 结束会话（HUP/杀子进程） |
+| POST | `/api/pty/attach` | `{"id":"…","offset"?}` → 回放缓冲与元数据：`{id,shell,interpreter,embedded,cwd,cols,rows,alive,exited,exit_code,replay(base64),replay_offset,offset,reset,total_bytes}`；`offset` 是客户端已收到的字节数，落后过多时 `reset=true` 并给全量快照；没有这个 PTY → 404 |
 | POST | `/api/worktree` | `{"worktree":"…","integrate"?:true}`：隔离编辑 worker 的增量——不带 `integrate` 是预览（diff 文本），带上是三方合并进工作区（不动用户的 git index）；只读模式 / 有作业在跑 / 不属于本工作区 → 409 |
 | GET | `/api/workers/config` | `<workspace>/.agent/workers.json` 的内容（没有则给默认值）：`{orchestrate,max_steps,max_tasks,max_requests,profiles,roles}` |
 | POST | `/api/workers/config` | 整份 JSON 写回；校验失败 → 400 带原因（预算必须是 1..10000 的整数、profile 必须指向已注册的 provider 等），成功后立刻对下次委派生效 |

@@ -382,7 +382,7 @@ Java_xyz_whcself_hermit_Engine_nativePoll(JNIEnv *env, jclass cls) {
   (void)cls;
   if (!g_web)
     return (*env)->NewStringUTF(env, "");
-  size_t cap = 256 * 1024;
+  size_t cap = 1024 * 1024;
   char *buf = malloc(cap);
   if (!buf)
     return (*env)->NewStringUTF(env, "");

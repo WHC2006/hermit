@@ -101,12 +101,18 @@ static const cst_tool_def_t TOOLS[] = {
      "tests, git, scripts, computations, data processing, other CLIs "
      "(stdin is empty; long runs are killed). "
      "Returns stdout+stderr with colors stripped and long output cut to head "
-     "+ tail. Prefer read_file/grep/glob/list_dir over cat/grep/find.",
+     "+ tail. background=true returns a job_id immediately without blocking "
+     "the turn or locking the workspace; ordinary commands run concurrently "
+     "unless they share an explicit resource. Prefer read_file/grep/glob/"
+     "list_dir over cat/grep/find.",
      "Run a shell command in the workspace root (non-interactive, stdin is "
      "empty, killed after a timeout). Returns combined stdout+stderr.",
      {{"cmd", S, 1, "shell command"},
       {"effect", S, 0, "workspace (interruptible) or external (protected; default)"},
-      {"resource", S, 0, "resource lock such as a device identifier"}},
+      {"resource", S, 0, "explicit serialization key such as a device identifier; use workspace for exclusive workspace access"},
+      {"background", B, 0, "run in the background: return job_id immediately without blocking the turn (default false)"},
+      {"timeout_s", I, 0, "optional timeout in seconds"},
+      {"timeout_ms", I, 0, "optional timeout in milliseconds"}},
      CST_TP_SHELL, 1, run_shell, NULL, NO_DYN, NO_META},
     {"write_file",
      "Create a file or replace a whole file (parent directories are "

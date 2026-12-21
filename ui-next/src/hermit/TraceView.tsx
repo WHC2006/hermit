@@ -4,6 +4,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,19 +12,30 @@ import {
   type ReactNode,
 } from "react";
 import {
+  cancelJob,
   displayRecords,
   displayTurns,
+  fetchJobOutputFull,
   getTraceState,
   jobIsActive,
   loadTrace,
   resetTrace,
   subscribeTrace,
+  type JobOutputState,
   type TrajectoryJob,
   type TrajectoryRecord,
   type TrajectoryRequest,
   type TrajectoryTurn,
 } from "./trace";
 import { hermitApi, type HermitToolInfo, type HermitToolSchema } from "./api";
+import {
+  layoutOverview,
+  timeAtX,
+  xAtTime,
+  OVERVIEW_MAX_ZOOM,
+  OVERVIEW_MIN_ZOOM,
+  type Bar as OverviewBar,
+} from "./overviewLayout";
 import { useStickyScroll } from "./useStickyScroll";
 
 const KIND_LABEL: Record<string, string> = {
@@ -102,6 +114,8 @@ function jobStatusLabel(j: TrajectoryJob): string {
       return "已取消";
     case "interrupted":
       return "已中断";
+    case "timed_out":
+      return "已超时";
     default:
       return j.status || "—";
   }
@@ -177,24 +191,31 @@ function isRunning(r: TrajectoryRecord): boolean {
   return !!r.running || r.status === "live" || r.status === "running";
 }
 
-/* --- three-lane time overview ------------------------------------------- */
+/* --- time overview ------------------------------------------------------- */
 
-type Bar = {
-  id: string;
-  rec?: TrajectoryRecord;
-  job?: TrajectoryJob;
-  lane: number;
-  x: number;
-  w: number;
-  t0: number | null;
-  t1: number | null;
-};
+function laneBarTop(lane: number, sub: number): number {
+  if (lane === 3) return 67 + sub * 11;
+  return 8 + lane * 20;
+}
 
-function laneOf(kind?: string): number {
-  if (kind === "reasoning" || kind === "assistant" || kind === "error")
-    return 1;
-  if (kind === "tool") return 2;
-  return 0;
+function laneBarHeight(lane: number): number {
+  return lane === 3 ? 9 : 14;
+}
+
+function fmtTick(ts?: number | null): string {
+  if (ts == null || !Number.isFinite(ts)) return "—";
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+type ZoomAnchor =
+  | { mode: "time"; ts: number }
+  | { mode: "fraction"; frac: number };
+
+function clampZoom(z: number): number {
+  const clamped = Math.max(OVERVIEW_MIN_ZOOM, Math.min(OVERVIEW_MAX_ZOOM, z));
+  return Math.round(clamped * 100) / 100;
 }
 
 function Overview({
@@ -215,11 +236,13 @@ function Overview({
   liveTick: number;
 }): ReactNode {
   const [mode, setMode] = useState<"sequence" | "real">("sequence");
+  const [zoom, setZoom] = useState(1);
   const [hover, setHover] = useState<{
-    bar: Bar;
+    bar: OverviewBar;
     x: number;
     y: number;
   } | null>(null);
+  const [cursor, setCursor] = useState<{ x: number } | null>(null);
   const [drag, setDrag] = useState<{
     x0: number;
     x1: number;
@@ -229,6 +252,25 @@ function Overview({
   const pinnedRef = useRef(true);
   const progRef = useRef(false);
   const [paused, setPaused] = useState(false);
+  const zoomAnchorRef = useRef<{
+    anchor: ZoomAnchor;
+    clientOffset: number;
+  } | null>(null);
+  const pointersRef = useRef<
+    Map<number, { x: number; y: number; type: string }>
+  >(new Map());
+  const pinchRef = useRef<{
+    d0: number;
+    zoom0: number;
+    anchor: ZoomAnchor;
+  } | null>(null);
+  const pinchSuppressRef = useRef(false);
+  const panRef = useRef<{
+    id: number;
+    x: number;
+    scroll: number;
+    moved: boolean;
+  } | null>(null);
 
   const hasTiming = useMemo(
     () =>
@@ -248,105 +290,105 @@ function Overview({
   );
   const effectiveMode = mode === "real" && hasTiming ? "real" : "sequence";
 
-  const bars = useMemo<Bar[]>(() => {
-    const out: Bar[] = [];
-    if (effectiveMode === "sequence") {
-      const barW = 10;
-      const gap = 4;
-      records.forEach((r, i) => {
-        out.push({
-          id: r.id,
-          rec: r,
-          lane: laneOf(r.kind),
-          x: 8 + i * (barW + gap),
-          w: barW,
-          t0: recStart(r),
-          t1: recEnd(r),
-        });
-      });
-      /* Background jobs have no sequence slot among messages; show them as a
-       * trailing block on the tool lane (real mode draws true spans). */
-      jobs.forEach((j, k) => {
-        out.push({
-          id: jobKey(j),
-          job: j,
-          lane: 2,
-          x: 8 + (records.length + k) * (barW + gap),
-          w: barW,
-          t0: jobStartMs(j),
-          t1: jobEndMs(j),
-        });
-      });
-      return out;
+  const now = useMemo(() => Date.now(), [liveTick, effectiveMode, records, jobs]);
+  const layout = useMemo(
+    () => layoutOverview(effectiveMode, records, jobs, now, zoom),
+    [effectiveMode, records, jobs, now, zoom],
+  );
+  const bars = layout.bars;
+  const innerW = layout.innerW;
+
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const modeRef = useRef(effectiveMode);
+  modeRef.current = effectiveMode;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+
+  const anchorAt = useCallback((clientX: number): ZoomAnchor => {
+    const el = scrollRef.current;
+    const lay = layoutRef.current;
+    const inner = el?.firstElementChild as HTMLElement | null;
+    const contentX =
+      clientX - (inner?.getBoundingClientRect().left ?? el?.getBoundingClientRect().left ?? 0);
+    if (modeRef.current === "real") {
+      const ts = timeAtX(lay, contentX);
+      if (ts != null) return { mode: "time", ts };
     }
-    const starts = [
-      ...records.map(recStart),
-      ...jobs.map(jobStartMs),
-    ].filter((v): v is number => typeof v === "number");
-    const ends = [
-      ...records.map(recEnd),
-      ...jobs.map(jobEndMs),
-    ].filter((v): v is number => typeof v === "number");
-    if (!starts.length) return out;
-    const min = Math.min(...starts);
-    const max = Math.max(...ends, min + 1);
-    const span = Math.max(1, max - min);
-    const innerW = Math.max(600, records.length * 8);
-    records.forEach((r) => {
-      const t0 = recStart(r);
-      const t1 = Math.max(t0 ?? min, recEnd(r) ?? t0 ?? min);
-      if (t0 == null) return;
-      const x = ((t0 - min) / span) * (innerW - 16) + 8;
-      const w = Math.max(3, ((t1 - t0) / span) * (innerW - 16));
-      out.push({
-        id: r.id,
-        rec: r,
-        lane: laneOf(r.kind),
-        x,
-        w: Math.min(w, innerW - x),
-        t0,
-        t1,
-      });
-    });
-    jobs.forEach((j) => {
-      const t0 = jobStartMs(j);
-      if (t0 == null) return;
-      const now = Date.now();
-      const t1 = Math.max(t0, jobEndMs(j) ?? (jobIsActive(j) ? now : t0));
-      const x = ((t0 - min) / span) * (innerW - 16) + 8;
-      const w = Math.max(3, ((t1 - t0) / span) * (innerW - 16));
-      out.push({
-        id: jobKey(j),
-        job: j,
-        lane: 2,
-        x,
-        w: Math.min(w, innerW - x),
-        t0,
-        t1,
-      });
-    });
-    return out;
-  }, [records, jobs, effectiveMode]);
+    const frac = lay.innerW > 0 ? Math.max(0, Math.min(1, contentX / lay.innerW)) : 0;
+    return { mode: "fraction", frac };
+  }, []);
 
-  const innerW = useMemo(() => {
-    if (!bars.length) return 480;
-    if (effectiveMode === "sequence")
-      return Math.max(480, (records.length + jobs.length) * 14 + 16);
-    const maxX = Math.max(...bars.map((b) => b.x + b.w));
-    return Math.max(600, maxX + 16);
-  }, [bars, effectiveMode, records.length, jobs.length]);
+  const zoomTo = useCallback(
+    (nextZoom: number, clientX: number, fixedAnchor?: ZoomAnchor) => {
+      const el = scrollRef.current;
+      if (!el) return;
+      const z = clampZoom(nextZoom);
+      if (Math.abs(z - zoomRef.current) < 0.001) return;
+      const anchor = fixedAnchor ?? anchorAt(clientX);
+      const rect = el.getBoundingClientRect();
+      const clientOffset = Math.max(
+        0,
+        Math.min(rect.width, clientX - rect.left),
+      );
+      zoomAnchorRef.current = { anchor, clientOffset };
+      pinnedRef.current = false;
+      setPaused(true);
+      setZoom(z);
+    },
+    [anchorAt],
+  );
 
-  /* Follow the tail while pinned; wheel left/up pauses. */
-  useEffect(() => {
-    if (!pinnedRef.current) return;
+  /* Apply pending zoom anchor or follow the tail while pinned. */
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    const pending = zoomAnchorRef.current;
+    if (pending) {
+      zoomAnchorRef.current = null;
+      let x: number | null = null;
+      if (pending.anchor.mode === "time")
+        x = xAtTime(layout, pending.anchor.ts);
+      if (x == null) {
+        const frac =
+          pending.anchor.mode === "fraction" ? pending.anchor.frac : 0;
+        x = frac * layout.innerW;
+      }
+      progRef.current = true;
+      el.scrollLeft = Math.max(0, x - pending.clientOffset);
+      requestAnimationFrame(() => {
+        progRef.current = false;
+      });
+      return;
+    }
+    if (!pinnedRef.current) return;
     progRef.current = true;
     el.scrollLeft = el.scrollWidth;
     requestAnimationFrame(() => {
       progRef.current = false;
     });
-  }, [bars.length, liveTick, effectiveMode]);
+  }, [layout, liveTick, effectiveMode]);
+
+  /* Ctrl/Cmd + wheel (and trackpad pinch, which browsers report as ctrl+wheel)
+   * zooms the time scale around the pointer. Native listener so preventDefault
+   * works against browser page zoom. */
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (ev: WheelEvent) => {
+      if (!ev.ctrlKey && !ev.metaKey) return;
+      ev.preventDefault();
+      const inner = el.firstElementChild as HTMLElement | null;
+      if (inner) {
+        const x = ev.clientX - inner.getBoundingClientRect().left;
+        setCursor({ x });
+      }
+      const factor = Math.exp(-ev.deltaY * 0.0015);
+      zoomTo(zoomRef.current * factor, ev.clientX);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [zoomTo]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -368,8 +410,8 @@ function Overview({
     return e.clientX - rect.left;
   };
 
-  const barAt = (x: number): Bar | undefined => {
-    let best: Bar | undefined;
+  const barAt = (x: number): OverviewBar | undefined => {
+    let best: OverviewBar | undefined;
     let bestD = Infinity;
     for (const b of bars) {
       const d =
@@ -384,7 +426,16 @@ function Overview({
     return bestD <= 16 ? best : undefined;
   };
 
-  const showHover = (b: Bar | undefined, e: ReactPointerEvent) => {
+  const showHover = (
+    b: OverviewBar | undefined,
+    e: { clientX: number; clientY: number; pointerType?: string },
+  ) => {
+    if (e.pointerType === "touch") {
+      setHover(null);
+      setCursor(null);
+      return;
+    }
+    setCursor({ x: localX(e) });
     if (!b) {
       setHover(null);
       return;
@@ -399,26 +450,137 @@ function Overview({
     });
   };
 
+  const startPinch = () => {
+    const pts = [...pointersRef.current.values()];
+    if (pts.length < 2) return;
+    const a = pts[0];
+    const b = pts[1];
+    const d0 = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    const mid = (a.x + b.x) / 2;
+    pinchRef.current = {
+      d0,
+      zoom0: zoomRef.current,
+      anchor: anchorAt(mid),
+    };
+    pinchSuppressRef.current = true;
+    panRef.current = null;
+    setDrag(null);
+    setHover(null);
+    setCursor(null);
+  };
+
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (e.pointerType === "touch") e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      /* synthetic or already-released pointer */
+    }
+    pointersRef.current.set(e.pointerId, {
+      x: e.clientX,
+      y: e.clientY,
+      type: e.pointerType,
+    });
+    if (pointersRef.current.size >= 2) {
+      startPinch();
+      return;
+    }
+    if (e.pointerType === "touch") {
+      panRef.current = {
+        id: e.pointerId,
+        x: e.clientX,
+        scroll: scrollRef.current?.scrollLeft ?? 0,
+        moved: false,
+      };
+      setHover(null);
+      setCursor(null);
+      return;
+    }
     const x = localX(e);
-    e.currentTarget.setPointerCapture?.(e.pointerId);
     setDrag({ x0: x, x1: x, id: e.pointerId });
     showHover(barAt(x), e);
   };
+
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (pointersRef.current.has(e.pointerId)) {
+      pointersRef.current.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+        type: e.pointerType,
+      });
+    }
+    const pinch = pinchRef.current;
+    if (pinch && pointersRef.current.size >= 2) {
+      const pts = [...pointersRef.current.values()];
+      const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      const mid = (pts[0].x + pts[1].x) / 2;
+      zoomTo(pinch.zoom0 * (d / pinch.d0), mid, pinch.anchor);
+      return;
+    }
+    if (pinchSuppressRef.current) return;
+    const pan = panRef.current;
+    if (pan && e.pointerId === pan.id) {
+      const dx = e.clientX - pan.x;
+      if (Math.abs(dx) > 3) {
+        pan.moved = true;
+        pinnedRef.current = false;
+        setPaused(true);
+      }
+      if (pan.moved) {
+        const el = scrollRef.current;
+        if (el) {
+          progRef.current = true;
+          el.scrollLeft = pan.scroll - dx;
+          requestAnimationFrame(() => {
+            progRef.current = false;
+          });
+        }
+      }
+      return;
+    }
     const x = localX(e);
     if (drag && drag.id === e.pointerId) {
       setDrag({ ...drag, x1: x });
+      if (e.pointerType !== "touch") setCursor({ x });
       return;
     }
     showHover(barAt(x), e);
   };
-  const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+
+  const finishPointer = (
+    e: ReactPointerEvent<HTMLDivElement>,
+    cancelled: boolean,
+  ) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pinchRef.current) {
+      if (pointersRef.current.size < 2) {
+        pinchRef.current = null;
+        setDrag(null);
+        panRef.current = null;
+      }
+      if (pointersRef.current.size === 0) pinchSuppressRef.current = false;
+      return;
+    }
+    if (pinchSuppressRef.current) {
+      if (pointersRef.current.size === 0) pinchSuppressRef.current = false;
+      return;
+    }
+    const pan = panRef.current;
+    if (pan && pan.id === e.pointerId) {
+      panRef.current = null;
+      if (!cancelled && !pan.moved) {
+        const x = localX(e);
+        const b = barAt(x);
+        if (b) onSelect(b.id);
+      }
+      return;
+    }
     if (!drag || drag.id !== e.pointerId) return;
     const x = localX(e);
     const moved = Math.abs(x - drag.x0);
     setDrag(null);
+    if (cancelled) return;
     if (moved > 4) {
       const lo = Math.min(drag.x0, x);
       const hi = Math.max(drag.x0, x);
@@ -432,22 +594,73 @@ function Overview({
     if (b) onSelect(b.id);
   };
 
+  const chooseMode = (next: "sequence" | "real") => {
+    if (next === mode) return;
+    setMode(next);
+    setZoom(1);
+    zoomAnchorRef.current = null;
+    setHover(null);
+    setCursor(null);
+  };
+
+  const barClass = (b: OverviewBar): string => {
+    const live = b.isJob
+      ? jobIsActive(b.job!)
+      : b.rec
+        ? isRunning(b.rec)
+        : false;
+    const failed =
+      b.isJob &&
+      (b.job!.status === "failed" ||
+        b.job!.status === "cancelled" ||
+        b.job!.status === "timed_out");
+    return `trace-overview__bar lane-${b.lane}${
+      b.isJob ? " is-job" : ""
+    }${b.timed ? " is-timed" : " is-untimed"}${
+      b.isQueued ? " is-queued" : ""
+    }${failed ? " is-fail" : ""}${b.id === selectedId ? " is-selected" : ""}${
+      live ? " is-live" : ""
+    }${focusIds && !focusIds.has(b.id) ? " is-dim" : ""}`;
+  };
+
+  const barLabel = (b: OverviewBar): string => {
+    if (b.job) {
+      return b.isQueued
+        ? `后台任务 ${jobKindLabel(b.job.kind)} ${b.job.id} 排队中`
+        : `后台任务 ${jobKindLabel(b.job.kind)} ${b.job.id} 跨度 ${fmtMs(
+            b.dur ?? jobDurationMs(b.job),
+          )}`;
+    }
+    const r = b.rec!;
+    return `${kindLabel(r.kind)} ${recTitle(r)} ${
+      b.timed ? `耗时 ${fmtMs(b.dur)}` : "无耗时数据"
+    }`;
+  };
+
+  const hoverBar = hover?.bar;
+  const hoverJob = hoverBar?.job;
+  const hoverRec = hoverBar?.rec;
+  const cursorTs =
+    cursor && effectiveMode === "real" ? timeAtX(layout, cursor.x) : null;
+
   return (
     <div className="trace-overview">
       <div className="trace-overview__head">
         <div className="trace-overview__title">
           <span>时间概览</span>
           <span className="trace-overview__lanes">
-            <i>输入/上下文</i>
-            <i>助手/思考</i>
-            <i>工具</i>
+            <i className="lane-0">输入/上下文</i>
+            <i className="lane-1">助手/思考</i>
+            <i className="lane-2">工具</i>
+            <i className="lane-3">后台</i>
           </span>
         </div>
         <div className="trace-overview__modes" role="group" aria-label="时间模式">
           <button
             type="button"
             className={effectiveMode === "sequence" ? "is-on" : ""}
-            onClick={() => setMode("sequence")}
+            title="按记录顺序排列，条宽按耗时比例缩放；无耗时记录显示为窄条"
+            onClick={() => chooseMode("sequence")}
           >
             序列
           </button>
@@ -455,10 +668,25 @@ function Overview({
             type="button"
             className={effectiveMode === "real" ? "is-on" : ""}
             disabled={!hasTiming}
-            title={hasTiming ? "按真实起止时间缩放" : "暂无计时数据"}
-            onClick={() => setMode("real")}
+            title={
+              hasTiming
+                ? "按真实起止时间缩放，长空闲自动压缩并标注；Ctrl+滚轮或双指捏合缩放"
+                : "暂无计时数据"
+            }
+            onClick={() => chooseMode("real")}
           >
             真实耗时
+          </button>
+          <button
+            type="button"
+            className={`trace-overview__zoom${zoom !== 1 ? " is-active" : ""}`}
+            title="Ctrl+滚轮 / 双指捏合以光标为中心缩放；点击重置比例尺"
+            onClick={() => {
+              zoomAnchorRef.current = null;
+              setZoom(1);
+            }}
+          >
+            {Math.round(zoom * 100)}%
           </button>
           {paused ? (
             <button
@@ -482,6 +710,7 @@ function Overview({
           className="trace-overview__scroll"
           onScroll={onScroll}
           onWheel={(e) => {
+            if (e.ctrlKey || e.metaKey) return;
             if (e.deltaX < 0 || (e.shiftKey && e.deltaY < 0)) {
               pinnedRef.current = false;
               setPaused(true);
@@ -493,38 +722,82 @@ function Overview({
             style={{ width: `${innerW}px` }}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerLeave={() => {
-              setHover(null);
+            onPointerUp={(e) => finishPointer(e, false)}
+            onPointerCancel={(e) => finishPointer(e, true)}
+            onPointerLeave={(e) => {
+              if (!drag && pointersRef.current.size === 0) {
+                setHover(null);
+                setCursor(null);
+              } else if (e.pointerType !== "touch") {
+                showHover(undefined, e);
+              }
             }}
           >
-            {[0, 1, 2].map((lane) => (
+            {[0, 1, 2, 3].map((lane) => (
               <div key={lane} className={`trace-overview__lane lane-${lane}`} />
+            ))}
+            {layout.idle.map((g, i) => (
+              <div
+                key={`idle-${i}`}
+                className="trace-overview__idle"
+                style={{ left: `${g.x}px`, width: `${g.w}px` }}
+                title={`空闲 ${fmtMs(g.ms)}（已压缩）`}
+              >
+                <span>⋯ {fmtMs(g.ms)}</span>
+              </div>
+            ))}
+            {layout.ticks.map((t, i) => (
+              <div
+                key={`tick-${i}`}
+                className={`trace-overview__tick is-${t.kind}`}
+                style={{ left: `${t.x}px` }}
+              >
+                <span>{fmtTick(t.ts)}</span>
+              </div>
             ))}
             {bars.map((b) => (
               <button
                 key={b.id}
                 type="button"
-                className={`trace-overview__bar lane-${b.lane}${
-                  b.job ? " is-job" : ""
-                }${b.id === selectedId ? " is-selected" : ""}${
-                  (b.job ? jobIsActive(b.job) : isRunning(b.rec!))
-                    ? " is-live"
-                    : ""
-                }${focusIds && !focusIds.has(b.id) ? " is-dim" : ""}`}
+                className={barClass(b)}
                 style={{
                   left: `${b.x}px`,
                   width: `${Math.max(4, b.w)}px`,
-                  top: `${6 + b.lane * 20}px`,
+                  top: `${laneBarTop(b.lane, b.sub)}px`,
+                  height: `${laneBarHeight(b.lane)}px`,
                 }}
-                aria-label={
-                  b.job
-                    ? `后台任务 ${jobKindLabel(b.job.kind)} ${b.job.id}`
-                    : `${kindLabel(b.rec?.kind)} ${recTitle(b.rec!)}`
-                }
+                aria-label={barLabel(b)}
                 tabIndex={-1}
-              />
+              >
+                {b.breaks.map((br, i) => (
+                  <span
+                    key={i}
+                    className="trace-overview__break"
+                    style={{ left: `${br.x}px`, width: `${br.w}px` }}
+                  />
+                ))}
+              </button>
             ))}
+            {cursor ? (
+              <div
+                className="trace-overview__cursor"
+                style={{ left: `${cursor.x}px` }}
+                aria-hidden="true"
+              >
+                {cursorTs != null ? (
+                  <span
+                    style={{
+                      transform:
+                        cursor.x > innerW - 76
+                          ? "translateX(calc(-100% - 4px))"
+                          : "translateX(4px)",
+                    }}
+                  >
+                    {fmtClock(cursorTs)}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
             {drag && Math.abs(drag.x1 - drag.x0) > 4 ? (
               <div
                 className="trace-overview__selection"
@@ -536,57 +809,68 @@ function Overview({
             ) : null}
           </div>
         </div>
-        {hover ? (
+        {hover && hoverBar ? (
           <div
             className="trace-overview__tip"
             style={{ left: `${hover.x}px`, top: `${hover.y}px` }}
           >
-            {hover.bar.job ? (
+            {hoverJob ? (
               <>
                 <strong>后台任务</strong>
                 <span className="trace-overview__tip-title">
-                  {jobKindLabel(hover.bar.job.kind)} · {hover.bar.job.id}
+                  {jobKindLabel(hoverJob.kind)} · {hoverJob.id}
                 </span>
-                <span>状态 {jobStatusLabel(hover.bar.job)}</span>
-                <span>
-                  {fmtClock(hover.bar.job.started_at)} →{" "}
-                  {jobIsActive(hover.bar.job)
-                    ? "运行中"
-                    : fmtClock(hover.bar.job.ended_at)}
-                </span>
-                <span>跨度 {fmtMs(jobDurationMs(hover.bar.job))}</span>
-                {hover.bar.job.resource ? (
+                <span>状态 {jobStatusLabel(hoverJob)}</span>
+                {hoverBar.isQueued ? (
+                  <span>尚未启动（排队中）</span>
+                ) : hoverBar.timed ? (
+                  <>
+                    <span>
+                      {fmtClock(hoverBar.t0 ?? hoverJob.started_at)} →{" "}
+                      {jobIsActive(hoverJob)
+                        ? "运行中"
+                        : fmtClock(hoverBar.t1 ?? hoverJob.ended_at)}
+                    </span>
+                    <span>
+                      跨度 {fmtMs(jobDurationMs(hoverJob) ?? hoverBar.dur)}
+                    </span>
+                  </>
+                ) : (
+                  <span>无起止时间数据</span>
+                )}
+                {hoverJob.background ? <span>后台进程（不阻塞回合）</span> : null}
+                {hoverJob.resource ? (
                   <span className="trace-overview__tip-title">
-                    {hover.bar.job.resource}
+                    {hoverJob.resource}
                   </span>
                 ) : null}
               </>
-            ) : hover.bar.rec ? (
+            ) : hoverRec ? (
               <>
-                <strong>{kindLabel(hover.bar.rec.kind)}</strong>
+                <strong>{kindLabel(hoverRec.kind)}</strong>
                 <span className="trace-overview__tip-title">
-                  {recTitle(hover.bar.rec).slice(0, 90) || hover.bar.rec.id}
+                  {recTitle(hoverRec).slice(0, 90) || hoverRec.id}
                 </span>
                 <span>
-                  {fmtClock(recStart(hover.bar.rec))} →{" "}
-                  {fmtClock(recEnd(hover.bar.rec))}
+                  {fmtClock(recStart(hoverRec))} →{" "}
+                  {fmtClock(recEnd(hoverRec))}
                 </span>
-                <span>
-                  耗时 {fmtMs(hover.bar.rec.duration_ms)}
-                  {hover.bar.rec.ttft_ms != null
-                    ? ` · TTFT ${fmtMs(hover.bar.rec.ttft_ms)}`
-                    : ""}
-                </span>
-                {hover.bar.rec.duration_ms != null &&
-                hover.bar.rec.ttft_ms != null ? (
+                {hoverBar.timed && hoverBar.dur != null ? (
+                  <span>
+                    耗时 {fmtMs(hoverBar.dur)}
+                    {hoverRec.ttft_ms != null
+                      ? ` · TTFT ${fmtMs(hoverRec.ttft_ms)}`
+                      : ""}
+                  </span>
+                ) : (
+                  <span>无耗时数据</span>
+                )}
+                {hoverBar.timed &&
+                hoverBar.dur != null &&
+                hoverRec.ttft_ms != null ? (
                   <span>
                     解码{" "}
-                    {fmtMs(
-                      Math.max(
-                        0,
-                        hover.bar.rec.duration_ms - hover.bar.rec.ttft_ms,
-                      ),
-                    )}
+                    {fmtMs(Math.max(0, hoverBar.dur - hoverRec.ttft_ms))}
                   </span>
                 ) : null}
               </>
@@ -683,6 +967,7 @@ function SchemaParams({ schema }: { schema?: HermitToolSchema }) {
 function Inspector({
   rec,
   job,
+  jobOutput,
   request,
   tools,
   toolsLoading,
@@ -690,15 +975,38 @@ function Inspector({
 }: {
   rec: TrajectoryRecord | null;
   job: TrajectoryJob | null;
+  jobOutput?: JobOutputState;
   request?: TrajectoryRequest;
   tools: HermitToolInfo[];
   toolsLoading?: boolean;
   onClose: () => void;
 }): ReactNode {
   const [tab, setTab] = useState<InspectTab>("overview");
+  const [cancelBusy, setCancelBusy] = useState(false);
   useEffect(() => {
     setTab("overview");
   }, [rec?.id, job?.id]);
+  const jobId = job?.id || "";
+  const jobActive = !!job && jobIsActive(job);
+  useEffect(() => {
+    if (!jobId) return;
+    const existing = getTraceState().jobOutputs[jobId];
+    const wantFetch =
+      !existing ||
+      (!existing.loading &&
+        (!existing.full ||
+          (!existing.text && (getTraceState().jobs.find((x) => x.id === jobId)?.output_bytes ?? 0) > 0)));
+    if (wantFetch) void fetchJobOutputFull(jobId);
+  }, [jobId, job?.status, job?.output_bytes]);
+  const stopJob = async (force: boolean) => {
+    if (!jobId || cancelBusy) return;
+    setCancelBusy(true);
+    try {
+      await cancelJob(jobId, force);
+    } finally {
+      setCancelBusy(false);
+    }
+  };
 
   const raw = useMemo(
     () => (job ? JSON.stringify(job, null, 2) : rec ? JSON.stringify(rec, null, 2) : ""),
@@ -749,7 +1057,7 @@ function Inspector({
         <div className="trace-inspector__empty">
           <p>选择一条记录查看输入、输出、思考、Schema 与原始 JSON。</p>
           <p className="trace-inspector__hint">
-            悬停时间概览可看起止时刻、耗时与 TTFT；拖选可聚焦一段记录。后台任务的跨度会叠加在工具泳道上。
+            悬停时间概览可看起止时刻、耗时与 TTFT；拖选可聚焦一段记录。条宽按耗时缩放，无耗时记录为窄条虚线；后台任务在独立泳道显示起止，真实耗时模式会压缩长空闲并标注。
           </p>
         </div>
       ) : job ? (
@@ -762,7 +1070,7 @@ function Inspector({
               v={
                 <span
                   className={
-                    job.status === "failed"
+                    job.status === "failed" || job.status === "timed_out"
                       ? "trace-bad"
                       : jobIsActive(job)
                         ? "trace-row__status is-live"
@@ -770,14 +1078,25 @@ function Inspector({
                   }
                 >
                   {jobStatusLabel(job)}
+                  {job.background ? " · 后台" : jobIsActive(job) ? " · 阻塞前台" : ""}
                 </span>
               }
             />
             {job.resource ? (
               <MetaRow k="资源" v={<code>{job.resource}</code>} />
             ) : null}
+            {job.workspace_exclusive ? (
+              <MetaRow k="工作区独占" v="是" />
+            ) : null}
             {typeof job.exit_code === "number" ? (
               <MetaRow k="退出码" v={job.exit_code} />
+            ) : null}
+            {job.cancel_source ? (
+              <MetaRow k="取消来源" v={<code>{job.cancel_source}</code>} />
+            ) : null}
+            {job.timed_out ? <MetaRow k="超时" v="是" /> : null}
+            {typeof job.output_bytes === "number" ? (
+              <MetaRow k="输出字节" v={job.output_bytes} />
             ) : null}
             <MetaRow k="开始" v={fmtClock(job.started_at)} />
             <MetaRow
@@ -785,7 +1104,58 @@ function Inspector({
               v={jobIsActive(job) ? "运行中…" : fmtClock(job.ended_at)}
             />
             <MetaRow k="跨度" v={fmtMs(jobDurationMs(job))} />
+            {job.summary ? <MetaRow k="摘要" v={job.summary} /> : null}
           </div>
+          {jobActive ? (
+            <div className="trace-inspector__bar trace-inspector__bar--gap">
+              <button
+                type="button"
+                className="trace-tool"
+                disabled={cancelBusy}
+                onClick={() => void stopJob(false)}
+              >
+                停止任务
+              </button>
+              <button
+                type="button"
+                className="trace-tool trace-tool--danger"
+                disabled={cancelBusy}
+                onClick={() => void stopJob(true)}
+              >
+                强制停止
+              </button>
+            </div>
+          ) : null}
+          <div className="trace-inspector__section-head">
+            <strong>输出</strong>
+            {jobOutput?.total ? (
+              <span className="trace-muted">
+                {jobOutput.text.length > 0
+                  ? `${Math.min(jobOutput.full ? jobOutput.total : jobOutput.nextOffset ?? 0, jobOutput.total)} / ${jobOutput.total} 字节`
+                  : `${jobOutput.total} 字节`}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              className="trace-tool"
+              disabled={!!jobOutput?.loading}
+              onClick={() => void fetchJobOutputFull(job.id)}
+            >
+              {jobOutput?.loading ? "加载中…" : "刷新输出"}
+            </button>
+            <CopyBtn
+              text={jobOutput?.text || job.output || job.summary || ""}
+              label="复制输出"
+            />
+          </div>
+          {jobOutput?.error ? (
+            <div className="trace-bad">输出加载失败：{jobOutput.error}</div>
+          ) : null}
+          <pre className="trace-pre trace-job-output">
+            {jobOutput?.text ||
+              job.output ||
+              (jobActive ? "（等待输出…）" : "（暂无输出）")}
+          </pre>
           <div className="trace-inspector__bar trace-inspector__bar--gap">
             <CopyBtn text={raw} label="复制 JSON" />
           </div>
@@ -1561,7 +1931,10 @@ export function TraceView({
                         </span>
                         <span className="trace-row__main">
                           <span className="trace-row__title">
-                            {jobKindLabel(j.kind)}{" "}
+                            {jobKindLabel(j.kind)}
+                            {j.background ? (
+                              <span className="trace-job-tag">后台</span>
+                            ) : null}{" "}
                             <code className="trace-job-row__id">{j.id}</code>
                           </span>
                           {compact ? (
@@ -1695,6 +2068,7 @@ export function TraceView({
         <Inspector
           rec={selected}
           job={selectedJob}
+          jobOutput={selectedJob ? st.jobOutputs[selectedJob.id] : undefined}
           request={selectedRequest}
           tools={tools}
           toolsLoading={toolsLoading}

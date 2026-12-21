@@ -67,6 +67,15 @@ export type LiveTurn = {
   records: TrajectoryRecord[];
 };
 
+export type JobOutputState = {
+  text: string;
+  nextOffset: number | null;
+  total: number;
+  loading: boolean;
+  full: boolean;
+  error?: string;
+};
+
 export type TraceState = {
   session: string;
   seq: number;
@@ -79,6 +88,7 @@ export type TraceState = {
   requests: TrajectoryRequest[];
   live: LiveTurn | null;
   jobs: TrajectoryJob[];
+  jobOutputs: Record<string, JobOutputState>;
 };
 
 const state: TraceState = {
@@ -93,6 +103,7 @@ const state: TraceState = {
   requests: [],
   live: null,
   jobs: [],
+  jobOutputs: {},
 };
 
 type Listener = () => void;
@@ -104,6 +115,9 @@ let snapshotRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let jobPollTimer: ReturnType<typeof setTimeout> | null = null;
 let subscribed = false;
 const JOB_POLL_MS = 2000;
+const JOB_TEXT_MAX = 512 * 1024;
+const jobDecoders = new Map<string, TextDecoder>();
+const jobGapFetching = new Set<string>();
 
 function clearJobPoll(): void {
   if (jobPollTimer) {
@@ -205,21 +219,58 @@ function normalizeRequests(
   return reqs.map((r) => ({ ...r }));
 }
 
+export function normalizeJob(raw: unknown): TrajectoryJob | null {
+  if (!raw || typeof raw !== "object") return null;
+  const j = raw as Record<string, unknown>;
+  const id =
+    typeof j.id === "string" && j.id
+      ? j.id
+      : typeof j.job_id === "string" && j.job_id
+        ? j.job_id
+        : "";
+  if (!id) return null;
+  return {
+    ...(j as HermitTrajectoryJob),
+    id,
+    kind: typeof j.kind === "string" ? j.kind : "job",
+    status: typeof j.status === "string" ? j.status : "",
+    resource: typeof j.resource === "string" ? j.resource : undefined,
+    summary: typeof j.summary === "string" ? j.summary : undefined,
+    cancel_source:
+      typeof j.cancel_source === "string" ? j.cancel_source : undefined,
+    background: j.background === true ? true : undefined,
+    timed_out: j.timed_out === true ? true : undefined,
+    workspace_exclusive:
+      j.workspace_exclusive === true ? true : undefined,
+    started_at: num(j.started_at),
+    ended_at: num(j.ended_at),
+    duration_ms: num(j.duration_ms),
+    running_ms: num(j.running_ms),
+    exit_code: num(j.exit_code),
+    output_bytes: num(j.output_bytes),
+    output: typeof j.output === "string" ? j.output : undefined,
+    artifact: typeof j.artifact === "string" ? j.artifact : undefined,
+    next_offset: num(j.next_offset),
+  };
+}
+
 function normalizeJobs(jobs: HermitTrajectoryJob[] | undefined): TrajectoryJob[] {
   if (!Array.isArray(jobs)) return [];
   return jobs
-    .filter((j) => j && typeof j.id === "string" && j.id)
-    .map((j) => ({
-      ...j,
-      id: String(j.id),
-      kind: typeof j.kind === "string" ? j.kind : "job",
-      status: typeof j.status === "string" ? j.status : "",
-      started_at: num(j.started_at),
-      ended_at: num(j.ended_at),
-      duration_ms: num(j.duration_ms),
-      running_ms: num(j.running_ms),
-      exit_code: num(j.exit_code),
-    }));
+    .map((j) => normalizeJob(j))
+    .filter((j): j is TrajectoryJob => !!j);
+}
+
+function mergeJobs(next: TrajectoryJob[]): TrajectoryJob[] {
+  const byId = new Map<string, TrajectoryJob>();
+  for (const j of next) byId.set(j.id, j);
+  /* Keep live jobs that a snapshot has not persisted yet so SSE-created rows
+   * do not blink out between polls. */
+  for (const old of state.jobs) {
+    if (byId.has(old.id)) continue;
+    if (jobIsActive(old)) byId.set(old.id, old);
+  }
+  return [...byId.values()];
 }
 
 /** Load a full projection snapshot. `session` omitted means the open session. */
@@ -237,7 +288,7 @@ export async function loadTrace(session?: string | null): Promise<void> {
     state.generated_at = Number(data.generated_at) || Date.now();
     state.turns = normalizeTurns(data.turns);
     state.requests = normalizeRequests(data.requests);
-    state.jobs = normalizeJobs(data.jobs);
+    state.jobs = mergeJobs(normalizeJobs(data.jobs));
     state.loaded = true;
     state.error = "";
     /* A finished live turn has been persisted: once the snapshot has it we
@@ -273,7 +324,289 @@ export function resetTrace(session?: string | null): void {
   state.requests = [];
   state.live = null;
   state.jobs = [];
+  state.jobOutputs = {};
+  jobDecoders.clear();
+  jobGapFetching.clear();
   scheduleTraceNotify();
+}
+
+function getJobOutput(id: string): JobOutputState {
+  let entry = state.jobOutputs[id];
+  if (!entry) {
+    entry = { text: "", nextOffset: null, total: 0, loading: false, full: false };
+    state.jobOutputs[id] = entry;
+  }
+  return entry;
+}
+
+function trimJobText(entry: JobOutputState): void {
+  if (entry.text.length > JOB_TEXT_MAX) {
+    entry.text = entry.text.slice(entry.text.length - JOB_TEXT_MAX);
+  }
+}
+
+function decodeB64Bytes(b64: string): Uint8Array | null {
+  if (!b64) return new Uint8Array(0);
+  try {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function appendJobBytes(
+  id: string,
+  bytes: Uint8Array,
+  offset: number | null,
+  totalHint?: number | null,
+  replace = false,
+): void {
+  const entry = getJobOutput(id);
+  if (replace) {
+    entry.text = "";
+    entry.full = false;
+    jobDecoders.delete(id);
+  }
+  const decoder =
+    jobDecoders.get(id) || new TextDecoder("utf-8", { fatal: false });
+  jobDecoders.set(id, decoder);
+  if (replace) {
+    entry.text += decoder.decode(bytes, { stream: false });
+    if (offset != null) entry.nextOffset = offset + bytes.length;
+    else entry.nextOffset = bytes.length;
+    entry.total = Math.max(entry.total, totalHint ?? 0, entry.nextOffset ?? 0);
+    trimJobText(entry);
+    return;
+  }
+  if (
+    offset != null &&
+    entry.nextOffset != null &&
+    offset < entry.nextOffset
+  ) {
+    /* Duplicate/replayed chunk: ignore. */
+    return;
+  }
+  if (
+    offset != null &&
+    entry.nextOffset != null &&
+    offset > entry.nextOffset
+  ) {
+    /* Gap: let the artifact endpoint fill it in. */
+    void fetchJobOutputTail(id);
+    return;
+  }
+  entry.text += decoder.decode(bytes, { stream: true });
+  if (offset != null) entry.nextOffset = offset + bytes.length;
+  else entry.nextOffset = (entry.nextOffset ?? 0) + bytes.length;
+  if (totalHint != null) entry.total = Math.max(entry.total, totalHint);
+  entry.total = Math.max(entry.total, entry.nextOffset ?? 0);
+  trimJobText(entry);
+}
+
+function upsertJob(job: TrajectoryJob): TrajectoryJob {
+  const idx = state.jobs.findIndex((j) => j.id === job.id);
+  if (idx >= 0) {
+    const merged = { ...state.jobs[idx] };
+    for (const [k, v] of Object.entries(job)) {
+      if (v !== undefined) (merged as Record<string, unknown>)[k] = v;
+    }
+    state.jobs = state.jobs.map((old, i) => (i === idx ? merged : old));
+    return merged;
+  }
+  state.jobs = [...state.jobs, job];
+  return job;
+}
+
+/** Pull the tail (or a byte range) of a job's persisted output artifact. */
+export async function fetchJobOutputTail(jobId: string, fromOffset?: number): Promise<void> {
+  if (!jobId || jobGapFetching.has(jobId)) return;
+  jobGapFetching.add(jobId);
+  const entry = getJobOutput(jobId);
+  entry.loading = true;
+  entry.error = undefined;
+  scheduleTraceNotify();
+  try {
+    const known = state.jobs.find((j) => j.id === jobId);
+    let start = fromOffset;
+    if (start == null) {
+      const total = known?.output_bytes ?? entry.total;
+      start = total > 65536 ? Math.max(0, total - 65536) : 0;
+    }
+    const firstPass = fromOffset == null;
+    let offset = start;
+    for (let page = 0; page < 4; page++) {
+      const r = await hermitApi.jobOutput(jobId, offset, 65536);
+      const bytes = decodeB64Bytes(r.data || "");
+      if (!bytes) throw new Error("bad base64 output");
+      if (firstPass && page === 0 && offset === 0) {
+        appendJobBytes(jobId, bytes, r.offset ?? 0, r.total ?? null, true);
+      } else {
+        appendJobBytes(jobId, bytes, r.offset ?? offset, r.total ?? null, false);
+      }
+      entry.total = Math.max(entry.total, Number(r.total) || 0);
+      const next = Number(r.next_offset ?? offset + bytes.length);
+      entry.nextOffset = next;
+      if (r.done || bytes.length === 0 || next <= offset) break;
+      offset = next;
+    }
+    trimJobText(entry);
+  } catch (e) {
+    entry.error = e instanceof Error ? e.message : String(e);
+    jobGapFetching.delete(jobId);
+  } finally {
+    entry.loading = false;
+    jobGapFetching.delete(jobId);
+    scheduleTraceNotify();
+  }
+}
+
+/** Fetch as much of a job's output as possible (for the inspector). */
+export async function fetchJobOutputFull(jobId: string): Promise<void> {
+  if (!jobId || jobGapFetching.has(jobId)) return;
+  jobGapFetching.add(jobId);
+  const entry = getJobOutput(jobId);
+  entry.loading = true;
+  entry.error = undefined;
+  scheduleTraceNotify();
+  try {
+    let offset = 0;
+    let first = true;
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (let page = 0; page < 8; page++) {
+      const r = await hermitApi.jobOutput(jobId, offset, 262144);
+      const bytes = decodeB64Bytes(r.data || "");
+      if (!bytes) throw new Error("bad base64 output");
+      if (first) {
+        entry.text = "";
+        entry.full = false;
+      }
+      first = false;
+      chunks.push(bytes);
+      total = Math.max(total, Number(r.total) || 0);
+      offset = Number(r.next_offset ?? offset + bytes.length);
+      if (r.done || bytes.length === 0) break;
+      if (offset >= 2 * 1024 * 1024) break;
+    }
+    const merged = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const c of chunks) {
+      merged.set(c, at);
+      at += c.length;
+    }
+    const decoder = new TextDecoder("utf-8", { fatal: false });
+    entry.text = decoder.decode(merged);
+    entry.nextOffset = offset;
+    entry.total = Math.max(total, offset);
+    entry.full = true;
+    jobDecoders.delete(jobId);
+    trimJobText(entry);
+  } catch (e) {
+    entry.error = e instanceof Error ? e.message : String(e);
+  } finally {
+    entry.loading = false;
+    jobGapFetching.delete(jobId);
+    scheduleTraceNotify();
+  }
+}
+
+/** Explicitly cancel a job (or escalate a protected job with force). */
+export async function cancelJob(jobId: string, force = false): Promise<boolean> {
+  try {
+    const r = await hermitApi.jobCancel(jobId, force);
+    const job = state.jobs.find((j) => j.id === jobId);
+    if (job && r.status) {
+      const next = { ...job, status: r.status };
+      state.jobs = state.jobs.map((j) => (j.id === jobId ? next : j));
+    }
+    scheduleTraceNotify();
+    scheduleSnapshotRefresh(120);
+    return !!r.ok;
+  } catch {
+    return false;
+  }
+}
+
+function applyJobEvent(ev: HermitEvent): void {
+  const type = String(ev.type || "");
+  const jid =
+    typeof ev.job_id === "string" && ev.job_id
+      ? ev.job_id
+      : typeof ev.id === "string"
+        ? ev.id
+        : "";
+  if (!jid) return;
+  if (type === "job_output") {
+    const entry = getJobOutput(jid);
+    const bytes = decodeB64Bytes(
+      typeof ev.data === "string" ? ev.data : "",
+    );
+    if (!bytes) return;
+    const rawOff = num(ev.offset);
+    const rawBytes = num(ev.bytes);
+    if (
+      rawOff != null &&
+      entry.nextOffset == null &&
+      rawOff > 0 &&
+      !entry.text
+    ) {
+      /* We joined mid-stream: pull the tail from the artifact; it already
+       * contains this chunk (the runtime writes the artifact before the
+       * event fires). */
+      void fetchJobOutputTail(jid);
+    } else if (rawOff != null && entry.nextOffset != null && rawOff > entry.nextOffset) {
+      void fetchJobOutputTail(jid, entry.nextOffset);
+    } else {
+      appendJobBytes(
+        jid,
+        bytes,
+        rawOff,
+        rawOff != null && rawBytes != null ? rawOff + rawBytes : null,
+        false,
+      );
+    }
+    const job = state.jobs.find((j) => j.id === jid);
+    if (job) {
+      const total = Math.max(
+        job.output_bytes ?? 0,
+        entry.total,
+        rawOff != null && rawBytes != null ? rawOff + rawBytes : 0,
+      );
+      if (total !== job.output_bytes) {
+        const next = { ...job, output_bytes: total };
+        state.jobs = state.jobs.map((j) => (j.id === jid ? next : j));
+      }
+    }
+    return;
+  }
+  if (type === "job_finished") {
+    const decoder = jobDecoders.get(jid);
+    if (decoder) {
+      const tailText = decoder.decode();
+      const entry = getJobOutput(jid);
+      if (tailText) entry.text += tailText;
+      jobDecoders.delete(jid);
+    }
+  }
+  const normalized = normalizeJob(ev);
+  if (normalized) {
+    const existing = state.jobs.find((j) => j.id === jid);
+    if (type === "job_finished" && existing) {
+      normalized.kind = normalized.kind || existing.kind;
+    }
+    const merged = upsertJob(normalized);
+    if (type === "job_finished") {
+      const entry = getJobOutput(jid);
+      entry.total = Math.max(entry.total, merged.output_bytes ?? 0);
+    }
+  }
+  if (type === "job_finished" || type === "job_queued" || type === "job_started") {
+    syncJobPoll();
+  }
+  if (type === "job_finished") scheduleSnapshotRefresh(250);
 }
 
 function ensureLive(ev: HermitEvent): LiveTurn {
@@ -560,6 +893,16 @@ function ensureSubscribed(): void {
       type.startsWith("pty_")
     ) {
       if (type !== "session" && type !== "resync") return;
+    }
+    if (
+      type === "job_queued" ||
+      type === "job_started" ||
+      type === "job_output" ||
+      type === "job_finished"
+    ) {
+      applyJobEvent(ev);
+      scheduleTraceNotify();
+      return;
     }
     if (
       type === "turn_begin" ||

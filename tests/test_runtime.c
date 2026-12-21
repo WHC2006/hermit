@@ -51,6 +51,21 @@ static int fail_then_note_cancel(void *p, volatile int *cancel, cst_tool_result_
   if (cancel) *cancel = 1; /* late cancel must not rewrite exit 7 → 130 */
   return 0;
 }
+typedef struct {
+  pthread_mutex_t mu;
+  int queued, started, output, finished;
+} ev_cap_t;
+static void capture_event(const char *type, const char *json, void *ud) {
+  ev_cap_t *c = ud;
+  (void)json;
+  pthread_mutex_lock(&c->mu);
+  if (!strcmp(type, "job_queued")) c->queued++;
+  else if (!strcmp(type, "job_started")) c->started++;
+  else if (!strcmp(type, "job_output")) c->output++;
+  else if (!strcmp(type, "job_finished")) c->finished++;
+  pthread_mutex_unlock(&c->mu);
+}
+
 static void write_text(const char *dir, const char *name, const char *text) {
   char p[8192]; assert(!os_path_join(p, sizeof(p), dir, name));
   FILE *f = fopen(p, "wb"); assert(f); assert(fputs(text, f) >= 0); assert(!fclose(f));
@@ -123,9 +138,11 @@ int main(void) {
   assert(s && strstr(s, "\"status\":\"failed\"") && strstr(s, "\"exit_code\":7"));
   free(s);
   cst_runtime_close(r);
-  write_text(dir, "session.task-v2.json", "{\"revision\":7,\"sequence\":1,\"status\":\"running\",\"jobs\":[{\"job_id\":\"job-7-1\",\"status\":\"running\",\"kind\":\"external\"}]}");
+  write_text(dir, "session.task-v2.json", "{\"revision\":7,\"sequence\":1,\"saved_at\":2000,\"status\":\"running\",\"jobs\":[{\"job_id\":\"job-7-1\",\"status\":\"running\",\"kind\":\"external\",\"started_at\":1000}]}");
   r = cst_runtime_open(path); assert(r && !cst_runtime_jobs_pending(r));
-  s = cst_job_read(r, "job-7-1", 0); assert(s && strstr(s, "interrupted")); free(s);
+  s = cst_job_read(r, "job-7-1", 0);
+  assert(s && strstr(s, "interrupted") && strstr(s, "\"ended_at\":2000"));
+  free(s);
   cst_runtime_begin(r, "resource locks");
   pthread_mutex_lock(&probe_mu); active = peak = 0; pthread_mutex_unlock(&probe_mu);
   char second[64];
@@ -277,6 +294,151 @@ int main(void) {
     s = cst_job_read(r, holder, 5000); free(s);
   }
   cst_runtime_close(r);
+
+  /* --- concurrency, background semantics, timeout, artifacts & history --- */
+  {
+    char path2[4096];
+    snprintf(path2, sizeof(path2), "%s/session2", dir);
+    cst_runtime_t *r2 = cst_runtime_open(path2); assert(r2);
+    ev_cap_t ev; memset(&ev, 0, sizeof(ev)); pthread_mutex_init(&ev.mu, NULL);
+    cst_runtime_set_event_hook(r2, capture_event, &ev);
+    cst_runtime_begin(r2, "background semantics");
+
+    /* No implicit workspace lock: two blank-resource jobs run concurrently. */
+    pthread_mutex_lock(&probe_mu); active = peak = 0; pthread_mutex_unlock(&probe_mu);
+    char a[64], b[64];
+    assert(!cst_job_start(r2, "shell", "", 1, locked_work, NULL, NULL, a, sizeof(a)));
+    assert(!cst_job_start(r2, "shell", "", 1, locked_work, NULL, NULL, b, sizeof(b)));
+    s = cst_job_read(r2, a, 2000); free(s);
+    s = cst_job_read(r2, b, 2000); free(s);
+    assert(peak == 2);
+    assert(cst_runtime_workspace_exclusive_owners(r2, error, sizeof(error)) == 0);
+
+    /* Explicit resource=workspace is the only thing that gates file tools. */
+    char excl[64];
+    assert(!cst_job_start(r2, "shell", "workspace", 1, hung_work, NULL, NULL,
+                          excl, sizeof(excl)));
+    for (int i = 0; i < 200; i++) {
+      s = cst_job_read(r2, excl, 1);
+      int running = s && strstr(s, "\"status\":\"running\"");
+      free(s);
+      if (running) break;
+      struct timespec nap = {0, 5 * 1000 * 1000}; nanosleep(&nap, NULL);
+    }
+    assert(cst_runtime_workspace_exclusive_owners(r2, error, sizeof(error)) == 1);
+    assert(strstr(error, excl));
+    assert(cst_runtime_resource_busy(r2, "workspace"));
+    char other[64];
+    assert(!cst_job_start(r2, "shell", "", 1, locked_work, NULL, NULL, other,
+                          sizeof(other)));
+    s = cst_job_read(r2, other, 2000);
+    assert(s && strstr(s, "completed")); free(s);
+    assert(!cst_job_cancel(r2, excl, 1, "test"));
+    s = cst_job_read(r2, excl, 2000); free(s);
+    assert(cst_runtime_workspace_exclusive_owners(r2, error, sizeof(error)) == 0);
+
+    /* background=true never blocks turns or task_finish. */
+    cst_runtime_begin(r2, "background finish");
+    char bg[64], fg[64];
+    assert(!cst_job_start_ex(r2, "shell", "", 1, 1, 0, hung_work, NULL, NULL,
+                             bg, sizeof(bg)));
+    for (int i = 0; i < 200; i++) {
+      s = cst_job_read(r2, bg, 1);
+      int running = s && strstr(s, "\"status\":\"running\"");
+      free(s);
+      if (running) break;
+      struct timespec nap = {0, 5 * 1000 * 1000}; nanosleep(&nap, NULL);
+    }
+    assert(strstr(s = cst_runtime_json(r2), "\"background\":true"));
+    free(s);
+    assert(cst_runtime_jobs_pending(r2) == 1);
+    assert(cst_runtime_blocking_jobs_pending(r2) == 0);
+    assert(cst_runtime_current_jobs_pending(r2) == 0);
+    assert(cst_runtime_finish(r2, "completed", "bg does not block", 0, error,
+                              sizeof(error)) == 0);
+    /* A fresh turn with a foreground job is still blocked by it. */
+    cst_runtime_begin(r2, "foreground tracking");
+    assert(!cst_job_start_ex(r2, "shell", "", 1, 0, 0, hung_work, NULL, NULL,
+                             fg, sizeof(fg)));
+    for (int i = 0; i < 200; i++) {
+      s = cst_job_read(r2, fg, 1);
+      int running = s && strstr(s, "\"status\":\"running\"");
+      free(s);
+      if (running) break;
+      struct timespec nap = {0, 5 * 1000 * 1000}; nanosleep(&nap, NULL);
+    }
+    assert(cst_runtime_blocking_jobs_pending(r2) == 1);
+    assert(cst_runtime_finish(r2, "completed", "fg blocks", 0, error,
+                              sizeof(error)) == -1);
+
+    /* Timeout is enforced by the runtime watchdog and marked timed_out. */
+    char to[64];
+    assert(!cst_job_start_ex(r2, "shell", "", 1, 0, 60, hung_work, NULL, NULL,
+                             to, sizeof(to)));
+    s = cst_job_read(r2, to, 3000);
+    assert(s && strstr(s, "\"status\":\"failed\"") &&
+           strstr(s, "\"timed_out\":true") && strstr(s, "\"exit_code\":124"));
+    free(s);
+    assert(!cst_job_cancel(r2, fg, 1, "test"));
+    s = cst_job_read(r2, fg, 2000); free(s);
+    assert(!cst_job_cancel(r2, bg, 1, "test"));
+    s = cst_job_read(r2, bg, 2000); free(s);
+
+    /* Streamed output artifacts are readable at byte offsets while/after run. */
+    char st[64];
+    assert(!cst_job_start(r2, "shell", "", 1, work, NULL, NULL, st, sizeof(st)));
+    char *slice = NULL; size_t slen = 0, stotal = 0;
+    int saw_live = 0;
+    for (int i = 0; i < 100 && !saw_live; i++) {
+      if (!cst_runtime_job_output(r2, st, 0, 5, &slice, &slen, &stotal) &&
+          slice && slen == 5 && !memcmp(slice, "live ", 5)) {
+        saw_live = 1;
+      }
+      free(slice); slice = NULL;
+      if (!saw_live) { struct timespec nap = {0, 2 * 1000 * 1000}; nanosleep(&nap, NULL); }
+    }
+    assert(saw_live && stotal >= 11);
+    s = cst_job_read(r2, st, 2000); free(s);
+    /* Finished output overwrites the streamed artifact with the full result. */
+    assert(!cst_runtime_job_output(r2, st, 0, 7, &slice, &slen, &stotal));
+    assert(slen == 7 && !memcmp(slice, "verifie", 7));
+    free(slice); slice = NULL;
+    assert(!cst_runtime_job_output(r2, st, 1000, 7, &slice, &slen, &stotal));
+    assert(slice && slen == 0 && stotal >= 11);
+    free(slice);
+
+    /* Event hook saw the lifecycle; callbacks arrive off the runtime lock. */
+    for (int i = 0; i < 200 && !ev.finished; i++) {
+      struct timespec nap = {0, 5 * 1000 * 1000}; nanosleep(&nap, NULL);
+      pthread_mutex_lock(&ev.mu); int done = ev.finished; pthread_mutex_unlock(&ev.mu);
+      if (done) break;
+    }
+    pthread_mutex_lock(&ev.mu);
+    assert(ev.queued > 0 && ev.started > 0 && ev.output > 0 && ev.finished > 0);
+    pthread_mutex_unlock(&ev.mu);
+
+    /* History outlives hot-slot reuse and process restart, and artifacts stay
+     * readable after reopening. */
+    char first_hist[64] = "";
+    for (int i = 0; i < 70; i++) {
+      char hid[64];
+      assert(!cst_job_start(r2, "read", "", 1, instant, NULL, NULL, hid, sizeof(hid)));
+      if (!i) snprintf(first_hist, sizeof(first_hist), "%s", hid);
+      s = cst_job_read(r2, hid, 2000); free(s);
+    }
+    cst_runtime_set_event_hook(r2, NULL, NULL);
+    cst_runtime_close(r2);
+    r2 = cst_runtime_open(path2); assert(r2);
+    s = cst_runtime_json(r2);
+    assert(s && strstr(s, "\"history\"") && strstr(s, first_hist));
+    free(s);
+    assert(!cst_runtime_job_output(r2, first_hist, 0, 100, &slice, &slen, &stotal));
+    assert(slice && strstr(slice, "archived output"));
+    free(slice);
+    s = cst_job_read(r2, first_hist, 0); assert(s && strstr(s, "archived output")); free(s);
+    cst_runtime_close(r2);
+    pthread_mutex_destroy(&ev.mu);
+  }
   assert(cst_worktree_path_allowed("[\"src\"]", "src/core.c"));
   assert(!cst_worktree_path_allowed("[\"src\"]", "other.c"));
   assert(!cst_worktree_path_allowed("[\".\"]", "../escape"));

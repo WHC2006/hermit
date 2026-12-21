@@ -604,10 +604,12 @@ static void exec_begin(turn_t *t, pcall_t *pc, exec_t *x) {
     /* Name the owners: a refusal that only says "busy" leaves no way out, and
      * a stuck job then blocks every later write for the rest of the session. */
     char owners[512], message[1024];
-    if (cst_runtime_resource_owners(a->cfg.runtime, a->cfg.workspace_root, owners,
-                                    sizeof(owners))) {
+    /* Only an explicit resource=workspace job holds the workspace exclusively;
+     * ordinary background jobs never block file tools or later commands. */
+    if (cst_runtime_workspace_exclusive_owners(a->cfg.runtime, owners,
+                                               sizeof(owners))) {
       snprintf(message, sizeof(message),
-               "error: a job owns this workspace or an external resource: %s. "
+               "error: a job holds the workspace exclusively (resource=workspace): %s. "
                "Inspect it with job_read (with ms), or release it with job_cancel; "
                "a job that ignores the first cancel accepts a second, which is "
                "how a hung one is freed. Then retry.",
@@ -1280,8 +1282,8 @@ static void append_msg(cst_agent_t *a, cst_role_t role, const char *content,
 static void inject_job_completions(cst_agent_t *a, cst_protocol_t proto) {
   if (!a || a->cfg.depth || !a->cfg.runtime)
     return;
-  cst_job_completion_t comps[16];
-  int n = cst_runtime_take_completions(a->cfg.runtime, comps, 16);
+  cst_job_completion_t comps[64];
+  int n = cst_runtime_take_completions(a->cfg.runtime, comps, 64);
   if (n <= 0)
     return;
   cst_buf_t note = {0};
@@ -2697,7 +2699,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
     return -1;
   if (!a->cfg.depth) {
     cst_workers_config_apply(&a->cfg);
-    if (!cst_runtime_jobs_pending(a->cfg.runtime)) cst_worker_budget_reset(a->cfg.worker_budget);
+    if (!cst_runtime_blocking_jobs_pending(a->cfg.runtime)) cst_worker_budget_reset(a->cfg.worker_budget);
   }
   maybe_auto_compact(a, hooks);
   a->turn_no++;
@@ -3176,7 +3178,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
           turn_free(&t);
           continue;
         }
-        if (cst_runtime_jobs_pending(a->cfg.runtime)) {
+        if (cst_runtime_blocking_jobs_pending(a->cfg.runtime)) {
           snprintf(why, sizeof(why),
                    "Earlier-revision jobs remain active; inspect task_state "
                    "for their outcomes.");
@@ -3330,7 +3332,7 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *text,
          * runtime at "running" made the task look active forever (and every
          * later turn inherited a stale task). Report partial with the reason
          * instead: the jobs keep running and stay readable through task_state. */
-        int pending = cst_runtime_jobs_pending(a->cfg.runtime);
+        int pending = cst_runtime_blocking_jobs_pending(a->cfg.runtime);
         char why[256];
         if (pending)
           snprintf(why, sizeof(why),
@@ -3375,7 +3377,7 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *text,
 }
 
 static int agent_reopen_session(cst_agent_t *a, const char *path) {
-  if (cst_runtime_jobs_pending(a->cfg.runtime)) return -1;
+  if (cst_runtime_blocking_jobs_pending(a->cfg.runtime)) return -1;
   cst_session_t *ns = cst_session_open(path);
   if (!ns)
     return -1;

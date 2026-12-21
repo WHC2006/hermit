@@ -1,5 +1,6 @@
-/* Interactive PTY: Hermit owns the master; lazybox (or a fallback shell) is
- * spawned on the slave. See include/cst_pty.h and docs/webui.md. */
+/* Interactive PTY: Hermit owns the master; the embedded lazybox `sh` is
+ * spawned on the slave. Output is coalesced (≈20 ms / 16 KB), byte-offset
+ * addressed and kept in a 256 KB replay ring for attach/reattach. */
 
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
@@ -35,15 +36,29 @@
 
 #define PTY_MAX 8
 #define PTY_ID_LEN 16
-#define PTY_OUT_CHUNK 4096
+#define PTY_OUT_CHUNK 16384
+#define PTY_REPLAY_CAP (256 * 1024)
+#define PTY_COALESCE_MS 20
+#define PTY_EXITED_TTL_MS (300 * 1000)
+#define PTY_ALIVE_IDLE_DEFAULT_MS (2 * 3600 * 1000)
 
 typedef struct pty_sess {
+  int used;
   char id[PTY_ID_LEN];
-  char shell[OS_PATH_MAX];
-  int alive;
+  char shell[CST_PTY_SHELL_MAX];
+  char cwd[CST_PTY_CWD_MAX];
+  char interpreter[16];
+  int embedded;
+  int alive, exited, closing;
+  int exit_code;
   int cols, rows;
+  unsigned long long created_wall_ms, last_active_ms, exited_wall_ms;
   pthread_t reader;
-  int reader_started;
+  int reader_started, reader_joinable;
+  /* Replay ring: bytes [ring_start, total_bytes) with the retained tail. */
+  char *replay;
+  size_t replay_len;
+  unsigned long long ring_start, total_bytes;
 #ifdef _WIN32
   void *proc;     /* HANDLE */
   void *job;      /* HANDLE */
@@ -60,6 +75,13 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pty_sess_t g_sess[PTY_MAX];
 static unsigned g_next_id;
 static cst_pty_hooks_t g_hooks;
+
+static void sess_reset_locked(pty_sess_t *s) {
+  memset(s, 0, sizeof(*s));
+#ifndef _WIN32
+  s->master = -1;
+#endif
+}
 
 #ifdef _WIN32
 #ifndef PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
@@ -85,8 +107,6 @@ static int conpty_load(void) {
     k = LoadLibraryW(L"kernel32.dll");
   if (!k)
     return -1;
-  /* Cast through void(*)(void) like os_win.c: mingw -Werror=cast-function-type
-   * rejects a direct FARPROC → typed-fn conversion. */
   g_CreatePseudoConsole = (CreatePseudoConsole_fn)(void (*)(void))GetProcAddress(
       k, "CreatePseudoConsole");
   g_ClosePseudoConsole = (ClosePseudoConsole_fn)(void (*)(void))GetProcAddress(
@@ -108,44 +128,6 @@ void cst_pty_set_hooks(const cst_pty_hooks_t *hooks) {
   pthread_mutex_unlock(&g_mu);
 }
 
-static int file_exists_x(const char *p) {
-#ifdef _WIN32
-  DWORD a = GetFileAttributesA(p);
-  return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
-#else
-  return access(p, X_OK) == 0;
-#endif
-}
-
-static int is_multicall_base(const char *base) {
-  return base && (strncmp(base, "lazybox", 7) == 0 ||
-                  strncmp(base, "busybox", 7) == 0);
-}
-
-static int is_hermit_embed_shell(const char *base) {
-  /* Basename only — path components like …/hermit/tests/… must not match. */
-  return base && (strncmp(base, "hermit", 6) == 0 ||
-                  strncmp(base, "cst-agent", 9) == 0);
-}
-
-#ifdef CST_HAS_LAZYBOX
-/* The APK cannot exec itself: its image is app_process, not hermit. On
- * Android the PTY child therefore calls the linked lazybox interpreter in
- * process; desktop single-file builds keep exec'ing self. PTY_EMBED=1 forces
- * the same in-process path so it can be tested on a desktop host. */
-static int pty_embedded_wanted(void) {
-  const char *env = hermit_getenv("PTY_SHELL");
-  if (env && env[0])
-    return 0;
-#if defined(__ANDROID__)
-  return 1;
-#else
-  const char *force = hermit_getenv("PTY_EMBED");
-  return force && strcmp(force, "1") == 0;
-#endif
-}
-#endif
-
 static const char *path_base(const char *p) {
   const char *s = strrchr(p, '/');
 #ifdef _WIN32
@@ -156,86 +138,82 @@ static const char *path_base(const char *p) {
   return s ? s + 1 : p;
 }
 
-int cst_pty_resolve_shell(char *out, size_t out_sz) {
+static int is_multicall_base(const char *base) {
+  return base && (strncmp(base, "lazybox", 7) == 0 ||
+                  strncmp(base, "busybox", 7) == 0);
+}
+
+static int is_hermit_embed_shell(const char *base) {
+  return base && (strncmp(base, "hermit", 6) == 0 ||
+                  strncmp(base, "cst-agent", 9) == 0);
+}
+
+int cst_pty_resolve_shell_ex(char *out, size_t out_sz, int *embedded,
+                             char *interpreter, size_t interpreter_sz,
+                             char *err, size_t err_sz) {
+  if (err && err_sz)
+    err[0] = 0;
+  if (interpreter && interpreter_sz)
+    interpreter[0] = 0;
+  if (embedded)
+    *embedded = 0;
   if (!out || out_sz < 2)
     return -1;
   const char *env = hermit_getenv("PTY_SHELL");
   if (env && env[0]) {
     snprintf(out, out_sz, "%s", env);
+    if (interpreter)
+      snprintf(interpreter, interpreter_sz, "shell");
     return 0;
   }
 #ifdef CST_HAS_LAZYBOX
-  if (pty_embedded_wanted()) {
-    /* App process image is not hermit; spawn_posix() runs the linked
-     * interpreter in the forked child. Report the shell users expect. */
+#if defined(__ANDROID__)
+  int want_embed = 1;
+#else
+  int want_embed = strcmp(hermit_getenv("PTY_EMBED"), "1") == 0;
+#endif
+  if (want_embed) {
+    /* Android APK cannot re-exec itself; dispatch lazybox in-process. */
     snprintf(out, out_sz, "%s", "lazybox");
+    if (embedded)
+      *embedded = 1;
+    if (interpreter)
+      snprintf(interpreter, interpreter_sz, "%s", "lazybox");
     return 0;
   }
-  /* Single-file: PTY slave is this binary (`hermit --lazybox-sh`). */
-  if (os_exe_path(out, out_sz) == 0) {
-    const char *base = path_base(out);
-    if (is_hermit_embed_shell(base))
-      return 0;
+  /* Desktop single-file: always the embedded lazybox via self --lazybox-sh,
+   * regardless of the executable's basename. */
+  if (os_exe_path(out, out_sz) != 0 || !out[0]) {
+    if (err && err_sz)
+      snprintf(err, err_sz,
+               "cannot locate the hermit executable for embedded lazybox shell");
+    return -1;
   }
-#endif
-  char dir[OS_PATH_MAX];
-  if (os_exe_dir(dir, sizeof(dir)) == 0) {
-    char cand[OS_PATH_MAX];
-#ifdef _WIN32
-    static const char *const bundled[] = {"lazybox.exe", "busybox.exe"};
+  if (interpreter)
+    snprintf(interpreter, interpreter_sz, "%s", "lazybox");
+  return 0;
 #else
-    static const char *const bundled[] = {"lazybox", "busybox"};
+  (void)is_multicall_base;
+  if (err && err_sz)
+    snprintf(err, err_sz,
+             "embedded lazybox shell unavailable in this build; set "
+             "HERMIT_PTY_SHELL to an explicit shell");
+  return -1;
 #endif
-    for (size_t i = 0; i < sizeof(bundled) / sizeof(bundled[0]); i++) {
-      if (os_path_join(cand, sizeof(cand), dir, bundled[i]) == 0 &&
-          file_exists_x(cand)) {
-        snprintf(out, out_sz, "%s", cand);
-        return 0;
-      }
-    }
-  }
-#ifdef _WIN32
-  if (file_exists_x("lazybox.exe")) {
-    snprintf(out, out_sz, "%s", "lazybox.exe");
-    return 0;
-  }
-#else
-  /* Prefer lazybox on PATH before falling back to /bin/sh. */
-  {
-    const char *path = getenv("PATH");
-    if (path && path[0]) {
-      char chunk[OS_PATH_MAX];
-      const char *p = path;
-      while (*p) {
-        const char *colon = strchr(p, ':');
-        size_t n = colon ? (size_t)(colon - p) : strlen(p);
-        if (n > 0 && n < sizeof(chunk)) {
-          memcpy(chunk, p, n);
-          chunk[n] = 0;
-          char cand[OS_PATH_MAX];
-          if (os_path_join(cand, sizeof(cand), chunk, "lazybox") == 0 &&
-              file_exists_x(cand)) {
-            snprintf(out, out_sz, "%s", cand);
-            return 0;
-          }
-        }
-        if (!colon)
-          break;
-        p = colon + 1;
-      }
-    }
-  }
-#endif
-  return os_resolve_shell(out, out_sz);
 }
 
-static void emit_out(const char *id, const char *data, size_t n) {
+int cst_pty_resolve_shell(char *out, size_t out_sz) {
+  return cst_pty_resolve_shell_ex(out, out_sz, NULL, NULL, 0, NULL, 0);
+}
+
+static void emit_out(const char *id, const char *data, size_t n,
+                     unsigned long long offset) {
   cst_pty_hooks_t h;
   pthread_mutex_lock(&g_mu);
   h = g_hooks;
   pthread_mutex_unlock(&g_mu);
   if (h.on_out && n)
-    h.on_out(id, data, n, h.userdata);
+    h.on_out(id, data, n, offset, h.userdata);
 }
 
 static void emit_exit(const char *id, int code) {
@@ -250,17 +228,19 @@ static void emit_exit(const char *id, int code) {
 static pty_sess_t *find_locked(const char *id) {
   if (!id || !id[0])
     return NULL;
-  for (int i = 0; i < PTY_MAX; i++) {
-    if (g_sess[i].alive && strcmp(g_sess[i].id, id) == 0)
+  for (int i = 0; i < PTY_MAX; i++)
+    if (g_sess[i].used && strcmp(g_sess[i].id, id) == 0)
       return &g_sess[i];
-  }
   return NULL;
 }
 
 static pty_sess_t *alloc_locked(void) {
   for (int i = 0; i < PTY_MAX; i++) {
-    if (!g_sess[i].alive && !g_sess[i].reader_started)
-      return &g_sess[i];
+    if (!g_sess[i].used && !g_sess[i].reader_started) {
+      pty_sess_t *s = &g_sess[i];
+      sess_reset_locked(s);
+      return s;
+    }
   }
   return NULL;
 }
@@ -269,14 +249,118 @@ static void mint_id_locked(char *id, size_t n) {
   snprintf(id, n, "p%u", ++g_next_id);
 }
 
+static void fill_info(const pty_sess_t *s, cst_pty_info_t *out) {
+  if (!out)
+    return;
+  memset(out, 0, sizeof(*out));
+  snprintf(out->id, sizeof(out->id), "%s", s->id);
+  snprintf(out->shell, sizeof(out->shell), "%s", s->shell);
+  snprintf(out->cwd, sizeof(out->cwd), "%s", s->cwd);
+  snprintf(out->interpreter, sizeof(out->interpreter), "%s", s->interpreter);
+  out->embedded = s->embedded;
+  out->cols = s->cols;
+  out->rows = s->rows;
+  out->alive = s->alive;
+  out->exited = s->exited;
+  out->exit_code = s->exit_code;
+  out->created_wall_ms = s->created_wall_ms;
+  out->last_active_ms = s->last_active_ms;
+  out->exited_wall_ms = s->exited_wall_ms;
+  out->total_bytes = s->total_bytes;
+}
+
+/* Append to the replay ring and return this chunk's starting byte offset.
+ * Called with g_mu held. */
+/* Out-of-line so the compiler does not try to prove the tail slice fits the
+ * caller's fixed read buffer when a large caller arrives. */
+static __attribute__((noinline)) void replay_tail_copy(char *dst,
+                                                       const char *data,
+                                                       size_t n) {
+  if (n > PTY_REPLAY_CAP) {
+    data += n - PTY_REPLAY_CAP;
+    n = PTY_REPLAY_CAP;
+  }
+  memcpy(dst, data, n);
+}
+
+static unsigned long long record_output_locked(pty_sess_t *s, const char *data,
+                                               size_t n) {
+  unsigned long long offset = s->total_bytes;
+  s->total_bytes += n;
+  if (s->replay) {
+    if (n >= PTY_REPLAY_CAP) {
+      replay_tail_copy(s->replay, data, n);
+      s->replay_len = PTY_REPLAY_CAP;
+      s->ring_start = s->total_bytes - PTY_REPLAY_CAP;
+    } else {
+      if (s->replay_len + n > PTY_REPLAY_CAP) {
+        size_t drop = s->replay_len + n - PTY_REPLAY_CAP;
+        memmove(s->replay, s->replay + drop, s->replay_len - drop);
+        s->replay_len -= drop;
+        s->ring_start += drop;
+      }
+      memcpy(s->replay + s->replay_len, data, n);
+      s->replay_len += n;
+    }
+  }
+  s->last_active_ms = (unsigned long long)os_wall_ms();
+  return offset;
+}
+
+static void cleanup_expired(void) {
+  char ids[PTY_MAX][PTY_ID_LEN];
+  int n = 0;
+  unsigned long long ttl = PTY_EXITED_TTL_MS;
+  const char *e = hermit_getenv("PTY_IDLE_MS");
+  unsigned long long alive_idle =
+      e && e[0] && atoll(e) > 0
+          ? (unsigned long long)atoll(e)
+          : (unsigned long long)PTY_ALIVE_IDLE_DEFAULT_MS;
+  unsigned long long now = (unsigned long long)os_wall_ms();
+  pthread_mutex_lock(&g_mu);
+  for (int i = 0; i < PTY_MAX; i++) {
+    pty_sess_t *s = &g_sess[i];
+    if (!s->used || s->closing || s->reader_started)
+      continue;
+    if ((s->exited && s->exited_wall_ms > 0 &&
+         now - s->exited_wall_ms > ttl) ||
+        (s->alive && s->last_active_ms > 0 &&
+         now - s->last_active_ms > alive_idle)) {
+      if (n < PTY_MAX)
+        memcpy(ids[n++], s->id, PTY_ID_LEN);
+    }
+  }
+  pthread_mutex_unlock(&g_mu);
+  for (int i = 0; i < n; i++)
+    cst_pty_close(ids[i]);
+}
+
+static int reap_one_exited(void) {
+  char id[PTY_ID_LEN] = "";
+  unsigned long long oldest = 0;
+  pthread_mutex_lock(&g_mu);
+  for (int i = 0; i < PTY_MAX; i++) {
+    pty_sess_t *s = &g_sess[i];
+    if (!s->used || s->alive || s->reader_started || s->closing)
+      continue;
+    if (!id[0] || s->exited_wall_ms < oldest) {
+      oldest = s->exited_wall_ms;
+      memcpy(id, s->id, PTY_ID_LEN);
+    }
+  }
+  pthread_mutex_unlock(&g_mu);
+  if (!id[0])
+    return -1;
+  cst_pty_close(id);
+  return 0;
+}
+
 #ifdef _WIN32
 static void sess_kill_win(pty_sess_t *s) {
-  if (s->proc) {
+  if (s->proc)
     TerminateProcess((HANDLE)s->proc, 1);
-  }
-  if (s->job) {
+  if (s->job)
     TerminateJobObject((HANDLE)s->job, 1);
-  }
 }
 
 static void sess_close_handles_win(pty_sess_t *s) {
@@ -305,8 +389,6 @@ static void sess_close_handles_win(pty_sess_t *s) {
 static void *reader_main(void *arg) {
   pty_sess_t *s = arg;
   char id[PTY_ID_LEN];
-  /* memcpy: snprintf("%s") on id[] next to shell[OS_PATH_MAX] trips
-   * -Werror=format-truncation (gcc assumes the string may run past id). */
   memcpy(id, s->id, PTY_ID_LEN);
   char buf[PTY_OUT_CHUNK];
   for (;;) {
@@ -314,7 +396,11 @@ static void *reader_main(void *arg) {
     BOOL ok = ReadFile((HANDLE)s->out_r, buf, sizeof(buf), &n, NULL);
     if (!ok || n == 0)
       break;
-    emit_out(id, buf, (size_t)n);
+    unsigned long long off = 0;
+    pthread_mutex_lock(&g_mu);
+    off = record_output_locked(s, buf, (size_t)n);
+    pthread_mutex_unlock(&g_mu);
+    emit_out(id, buf, (size_t)n, off);
   }
   int code = 1;
   if (s->proc) {
@@ -325,6 +411,9 @@ static void *reader_main(void *arg) {
   }
   pthread_mutex_lock(&g_mu);
   s->alive = 0;
+  s->exited = 1;
+  s->exit_code = code;
+  s->exited_wall_ms = (unsigned long long)os_wall_ms();
   sess_close_handles_win(s);
   s->reader_started = 0;
   pthread_mutex_unlock(&g_mu);
@@ -366,8 +455,7 @@ static int spawn_conpty(pty_sess_t *s, const char *cwd, char *err,
   size.X = (SHORT)(s->cols > 0 ? s->cols : 80);
   size.Y = (SHORT)(s->rows > 0 ? s->rows : 24);
   HPCON hPC = NULL;
-  HRESULT hr =
-      g_CreatePseudoConsole(size, hPipePTYIn, hPipePTYOut, 0, &hPC);
+  HRESULT hr = g_CreatePseudoConsole(size, hPipePTYIn, hPipePTYOut, 0, &hPC);
   CloseHandle(hPipePTYIn);
   CloseHandle(hPipePTYOut);
   if (FAILED(hr) || !hPC) {
@@ -397,8 +485,10 @@ static int spawn_conpty(pty_sess_t *s, const char *cwd, char *err,
   }
 
   const char *base = path_base(s->shell);
-  char cmdline[OS_PATH_MAX + 32];
-  if (is_hermit_embed_shell(base))
+  char cmdline[CST_PTY_SHELL_MAX + 32];
+  if (s->embedded)
+    snprintf(cmdline, sizeof(cmdline), "\"%s\" --lazybox-sh", s->shell);
+  else if (is_hermit_embed_shell(base) || !strcmp(s->interpreter, "lazybox"))
     snprintf(cmdline, sizeof(cmdline), "\"%s\" --lazybox-sh", s->shell);
   else if (is_multicall_base(base))
     snprintf(cmdline, sizeof(cmdline), "\"%s\" sh", s->shell);
@@ -468,24 +558,63 @@ static int spawn_conpty(pty_sess_t *s, const char *cwd, char *err,
 static void *reader_main(void *arg) {
   pty_sess_t *s = arg;
   char id[PTY_ID_LEN];
-  /* memcpy: snprintf("%s") on id[] next to shell[OS_PATH_MAX] trips
-   * -Werror=format-truncation (gcc assumes the string may run past id). */
   memcpy(id, s->id, PTY_ID_LEN);
+  int fd = s->master;
   char buf[PTY_OUT_CHUNK];
   for (;;) {
-    ssize_t n = read(s->master, buf, sizeof(buf));
+    struct pollfd pfd = {fd, POLLIN, 0};
+    int pr = poll(&pfd, 1, 50);
+    if (pr < 0) {
+      if (errno == EINTR)
+        continue;
+      break;
+    }
+    if (pr == 0)
+      continue;
+    if (!(pfd.revents & (POLLIN | POLLHUP))) {
+      if (pfd.revents & (POLLERR | POLLNVAL))
+        break;
+      continue;
+    }
+    ssize_t n = read(fd, buf, sizeof(buf));
     if (n > 0) {
-      emit_out(id, buf, (size_t)n);
+      size_t len = (size_t)n;
+      /* Coalesce bursts for ~20 ms or 16 KB, whichever comes first. */
+      double t0 = os_now_ms();
+      while (len < sizeof(buf)) {
+        int remain = PTY_COALESCE_MS - (int)(os_now_ms() - t0);
+        if (remain <= 0)
+          break;
+        struct pollfd p2 = {fd, POLLIN, 0};
+        int r2 = poll(&p2, 1, remain);
+        if (r2 <= 0)
+          break;
+        ssize_t n2 = read(fd, buf + len, sizeof(buf) - len);
+        if (n2 <= 0)
+          break;
+        len += (size_t)n2;
+      }
+      unsigned long long off = 0;
+      pthread_mutex_lock(&g_mu);
+      off = record_output_locked(s, buf, len);
+      pthread_mutex_unlock(&g_mu);
+      emit_out(id, buf, len, off);
       continue;
     }
     if (n < 0 && errno == EINTR)
       continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+      continue;
     break;
   }
   int code = 0;
-  if (s->pid > 0) {
+  pid_t pid = 0;
+  pthread_mutex_lock(&g_mu);
+  pid = s->pid;
+  pthread_mutex_unlock(&g_mu);
+  if (pid > 0) {
     int st = 0;
-    while (waitpid(s->pid, &st, 0) < 0 && errno == EINTR)
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
       ;
     if (WIFEXITED(st))
       code = WEXITSTATUS(st);
@@ -494,6 +623,9 @@ static void *reader_main(void *arg) {
   }
   pthread_mutex_lock(&g_mu);
   s->alive = 0;
+  s->exited = 1;
+  s->exit_code = code;
+  s->exited_wall_ms = (unsigned long long)os_wall_ms();
   if (s->master >= 0) {
     close(s->master);
     s->master = -1;
@@ -535,19 +667,109 @@ static int spawn_posix(pty_sess_t *s, const char *cwd, char *err,
   ws.ws_row = (unsigned short)(s->rows > 0 ? s->rows : 24);
   ioctl(master, TIOCSWINSZ, &ws);
 
-#ifdef CST_HAS_LAZYBOX
-  int embedded_lazybox =
-      strcmp(s->shell, "lazybox") == 0 && pty_embedded_wanted();
-#endif
+  /* Prepare argv and the environment before fork; only async-signal-safe
+   * calls in the child (setenv after fork can deadlock against another
+   * thread holding the malloc lock). */
+  const char *base = path_base(s->shell);
+  char *argv[4];
+  int ai = 0;
+  argv[ai++] = s->shell;
+  if (!s->embedded) {
+    if (is_hermit_embed_shell(base) || !strcmp(s->interpreter, "lazybox"))
+      argv[ai++] = (char *)"--lazybox-sh";
+    else if (is_multicall_base(base))
+      argv[ai++] = (char *)"sh";
+  }
+  argv[ai] = NULL;
+
+  extern char **environ;
+  size_t envc = 0;
+  while (environ && environ[envc])
+    envc++;
+  static const char *const fixed_env[] = {
+      "TERM=xterm-256color",
+      "COLORTERM=truecolor",
+      "LANG=C.UTF-8",
+      "PS1=\\w$ ",
+  };
+  char **envp = calloc(envc + 6, sizeof(char *));
+  char **owned = calloc(envc + 6, sizeof(char *));
+  size_t ec = 0, ownc = 0;
+  if (!envp || !owned) {
+    free(envp);
+    free(owned);
+    close(master);
+    if (err && err_sz)
+      snprintf(err, err_sz, "out of memory preparing environment");
+    return -1;
+  }
+  for (size_t i = 0; i < envc; i++) {
+    const char *kv = environ[i];
+    const char *eq = strchr(kv, '=');
+    size_t klen = eq ? (size_t)(eq - kv) : strlen(kv);
+    int overridden = 0;
+    for (size_t k = 0; k < sizeof(fixed_env) / sizeof(fixed_env[0]); k++) {
+      const char *eq2 = strchr(fixed_env[k], '=');
+      size_t k2 = eq2 ? (size_t)(eq2 - fixed_env[k]) : strlen(fixed_env[k]);
+      if (k2 == klen && !strncmp(kv, fixed_env[k], klen)) {
+        if (k == 2 && strcmp(kv, "LANG=") >= 0) {
+          /* Keep an existing locale (e.g. user LANG/LC_*); fallback only when
+           * LANG is absent or empty. */
+          if (eq && eq[1]) {
+            overridden = 0;
+            break;
+          }
+        }
+        if (k == 3 && eq && eq[1]) {
+          overridden = 0;
+          break;
+        }
+        overridden = 1;
+        break;
+      }
+    }
+    if (overridden)
+      continue;
+    char *dup = strdup(kv);
+    if (!dup)
+      continue;
+    envp[ec++] = dup;
+    owned[ownc++] = dup;
+  }
+  for (size_t k = 0; k < sizeof(fixed_env) / sizeof(fixed_env[0]); k++) {
+    const char *eq = strchr(fixed_env[k], '=');
+    size_t klen = eq ? (size_t)(eq - fixed_env[k]) : strlen(fixed_env[k]);
+    int present = 0;
+    for (size_t i = 0; i < ec; i++) {
+      if (!strncmp(envp[i], fixed_env[k], klen) && envp[i][klen] == '=') {
+        present = 1;
+        break;
+      }
+    }
+    if (present && (k == 2 || k == 3))
+      continue;
+    if (present)
+      continue;
+    char *dup = strdup(fixed_env[k]);
+    if (!dup)
+      continue;
+    envp[ec++] = dup;
+    owned[ownc++] = dup;
+  }
+  envp[ec] = NULL;
+
   pid_t pid = fork();
   if (pid < 0) {
     if (err && err_sz)
       snprintf(err, err_sz, "fork: %s", strerror(errno));
+    for (size_t i = 0; i < ownc; i++)
+      free(owned[i]);
+    free(owned);
+    free(envp);
     close(master);
     return -1;
   }
   if (pid == 0) {
-    /* Child: become session leader, attach slave as controlling tty. */
     close(master);
     if (setsid() < 0)
       _exit(126);
@@ -564,10 +786,9 @@ static int spawn_posix(pty_sess_t *s, const char *cwd, char *err,
       close(slave);
     if (cwd && cwd[0] && chdir(cwd) != 0)
       _exit(126);
-    setenv("TERM", "xterm-256color", 1);
-    setenv("COLORTERM", "truecolor", 0);
+    environ = envp;
 #ifdef CST_HAS_LAZYBOX
-    if (embedded_lazybox) {
+    if (s->embedded) {
       char *largv[3];
       largv[0] = (char *)"hermit";
       largv[1] = (char *)"--lazybox-sh";
@@ -576,19 +797,16 @@ static int spawn_posix(pty_sess_t *s, const char *cwd, char *err,
       _exit(127);
     }
 #endif
-    const char *base = path_base(s->shell);
-    char *argv[4];
-    int i = 0;
-    argv[i++] = s->shell;
-    if (is_hermit_embed_shell(base))
-      argv[i++] = "--lazybox-sh";
-    else if (is_multicall_base(base))
-      argv[i++] = "sh";
-    argv[i] = NULL;
     execvp(s->shell, argv);
     _exit(127);
   }
-
+  for (size_t i = 0; i < ownc; i++)
+    free(owned[i]);
+  free(owned);
+  free(envp);
+  /* The child calls setsid(), which already makes it a session and process
+   * group leader; calling setpgid(pid, pid) here races with setsid() and can
+   * make the child's setsid() fail with EPERM. */
   s->master = master;
   s->pid = pid;
   return 0;
@@ -599,11 +817,26 @@ int cst_pty_open(const cst_pty_open_opts_t *opts, char *id_out, size_t id_sz,
                  char *shell_out, size_t shell_sz, char *err, size_t err_sz) {
   if (err && err_sz)
     err[0] = 0;
-  char shell[OS_PATH_MAX];
-  if (cst_pty_resolve_shell(shell, sizeof(shell)) != 0) {
-    if (err && err_sz)
-      snprintf(err, err_sz, "cannot resolve PTY shell");
+  char shell[CST_PTY_SHELL_MAX], interpreter[16] = "";
+  int embedded = 0;
+  if (cst_pty_resolve_shell_ex(shell, sizeof(shell), &embedded, interpreter,
+                               sizeof(interpreter), err, err_sz) != 0)
     return -1;
+
+  cleanup_expired();
+  for (int tries = 0; tries < PTY_MAX; tries++) {
+    pthread_mutex_lock(&g_mu);
+    int full = 1;
+    for (int i = 0; i < PTY_MAX; i++)
+      if (!g_sess[i].used) {
+        full = 0;
+        break;
+      }
+    pthread_mutex_unlock(&g_mu);
+    if (!full)
+      break;
+    if (reap_one_exited() != 0)
+      break;
   }
 
   pthread_mutex_lock(&g_mu);
@@ -614,15 +847,30 @@ int cst_pty_open(const cst_pty_open_opts_t *opts, char *id_out, size_t id_sz,
       snprintf(err, err_sz, "too many PTY sessions (max %d)", PTY_MAX);
     return -1;
   }
-  memset(s, 0, sizeof(*s));
   mint_id_locked(s->id, sizeof(s->id));
+  s->used = 1;
   snprintf(s->shell, sizeof(s->shell), "%s", shell);
+  snprintf(s->interpreter, sizeof(s->interpreter), "%s",
+           interpreter[0] ? interpreter : "shell");
+  s->embedded = embedded;
   s->cols = opts && opts->cols > 0 ? opts->cols : 80;
   s->rows = opts && opts->rows > 0 ? opts->rows : 24;
 #ifndef _WIN32
   s->master = -1;
 #endif
   const char *cwd = opts && opts->cwd && opts->cwd[0] ? opts->cwd : NULL;
+  if (cwd)
+    snprintf(s->cwd, sizeof(s->cwd), "%s", cwd);
+  s->created_wall_ms = (unsigned long long)os_wall_ms();
+  s->last_active_ms = s->created_wall_ms;
+  s->replay = malloc(PTY_REPLAY_CAP);
+  if (!s->replay) {
+    sess_reset_locked(s);
+    pthread_mutex_unlock(&g_mu);
+    if (err && err_sz)
+      snprintf(err, err_sz, "out of memory");
+    return -1;
+  }
   char local_err[192] = "";
 #ifdef _WIN32
   int rc = spawn_conpty(s, cwd, local_err, sizeof(local_err));
@@ -630,10 +878,8 @@ int cst_pty_open(const cst_pty_open_opts_t *opts, char *id_out, size_t id_sz,
   int rc = spawn_posix(s, cwd, local_err, sizeof(local_err));
 #endif
   if (rc != 0) {
-    memset(s, 0, sizeof(*s));
-#ifndef _WIN32
-    s->master = -1;
-#endif
+    free(s->replay);
+    sess_reset_locked(s);
     pthread_mutex_unlock(&g_mu);
     if (err && err_sz)
       snprintf(err, err_sz, "%s", local_err[0] ? local_err : "PTY spawn failed");
@@ -641,19 +887,21 @@ int cst_pty_open(const cst_pty_open_opts_t *opts, char *id_out, size_t id_sz,
   }
   s->alive = 1;
   s->reader_started = 1;
+  s->reader_joinable = 1;
   if (pthread_create(&s->reader, NULL, reader_main, s) != 0) {
 #ifdef _WIN32
     sess_kill_win(s);
     sess_close_handles_win(s);
 #else
-    kill(s->pid, SIGKILL);
-    close(s->master);
-    waitpid(s->pid, NULL, 0);
+    if (s->pid > 0)
+      kill(-s->pid, SIGKILL);
+    if (s->master >= 0)
+      close(s->master);
+    if (s->pid > 0)
+      waitpid(s->pid, NULL, 0);
 #endif
-    memset(s, 0, sizeof(*s));
-#ifndef _WIN32
-    s->master = -1;
-#endif
+    free(s->replay);
+    sess_reset_locked(s);
     pthread_mutex_unlock(&g_mu);
     if (err && err_sz)
       snprintf(err, err_sz, "PTY reader thread failed");
@@ -661,8 +909,8 @@ int cst_pty_open(const cst_pty_open_opts_t *opts, char *id_out, size_t id_sz,
   }
   char id_copy[PTY_ID_LEN];
   memcpy(id_copy, s->id, PTY_ID_LEN);
-  char shell_copy[OS_PATH_MAX];
-  memcpy(shell_copy, s->shell, OS_PATH_MAX);
+  char shell_copy[CST_PTY_SHELL_MAX];
+  memcpy(shell_copy, s->shell, CST_PTY_SHELL_MAX);
   pthread_mutex_unlock(&g_mu);
 
   if (id_out && id_sz)
@@ -677,10 +925,11 @@ int cst_pty_write(const char *id, const char *data, size_t n) {
     return -1;
   pthread_mutex_lock(&g_mu);
   pty_sess_t *s = find_locked(id);
-  if (!s) {
+  if (!s || !s->alive) {
     pthread_mutex_unlock(&g_mu);
     return -1;
   }
+  s->last_active_ms = (unsigned long long)os_wall_ms();
 #ifdef _WIN32
   HANDLE h = (HANDLE)s->in_w;
   pthread_mutex_unlock(&g_mu);
@@ -719,12 +968,13 @@ int cst_pty_resize(const char *id, int cols, int rows) {
     return -1;
   pthread_mutex_lock(&g_mu);
   pty_sess_t *s = find_locked(id);
-  if (!s) {
+  if (!s || !s->alive) {
     pthread_mutex_unlock(&g_mu);
     return -1;
   }
   s->cols = cols;
   s->rows = rows;
+  s->last_active_ms = (unsigned long long)os_wall_ms();
 #ifdef _WIN32
   HPCON hpc = (HPCON)s->hpc;
   pthread_mutex_unlock(&g_mu);
@@ -754,12 +1004,18 @@ int cst_pty_close(const char *id) {
     pthread_mutex_unlock(&g_mu);
     return -1;
   }
-  s->alive = 0;
-  pthread_t th = s->reader;
-  int joined = s->reader_started;
-#ifdef _WIN32
-  sess_kill_win(s);
-  /* Closing the pipes wakes the reader. */
+  if (s->closing) {
+    pthread_mutex_unlock(&g_mu);
+    return 0;
+  }
+  s->closing = 1;
+  int started = s->reader_started;
+  int alive = s->alive;
+#ifndef _WIN32
+  pid_t pid = s->pid;
+#else
+  if (alive)
+    sess_kill_win(s);
   if (s->in_w) {
     CloseHandle((HANDLE)s->in_w);
     s->in_w = NULL;
@@ -768,24 +1024,91 @@ int cst_pty_close(const char *id) {
     CloseHandle((HANDLE)s->out_r);
     s->out_r = NULL;
   }
-#else
-  if (s->pid > 0)
-    kill(s->pid, SIGHUP);
-  if (s->master >= 0) {
-    close(s->master);
-    s->master = -1;
-  }
 #endif
   pthread_mutex_unlock(&g_mu);
-  if (joined)
-    pthread_join(th, NULL);
+#ifndef _WIN32
+  if (alive && pid > 0)
+    kill(-pid, SIGHUP);
+  /* Interruptible wait: reader polls with a short timeout, so shutdown never
+   * wedges on close/read/pthread_join. Escalate SIGHUP → SIGKILL. */
+  for (int waited = 0; started && waited < 1500; waited += 20) {
+    usleep(20000);
+    pthread_mutex_lock(&g_mu);
+    s = find_locked(id);
+    started = s ? s->reader_started : 0;
+    alive = s ? s->alive : 0;
+    pid = s ? s->pid : 0;
+    pthread_mutex_unlock(&g_mu);
+    if (!started)
+      break;
+    if (waited == 500 && alive && pid > 0)
+      kill(-pid, SIGKILL);
+  }
+  if (started) {
+    pthread_mutex_lock(&g_mu);
+    s = find_locked(id);
+    alive = s ? s->alive : 0;
+    pid = s ? s->pid : 0;
+    pthread_mutex_unlock(&g_mu);
+    if (alive && pid > 0)
+      kill(-pid, SIGKILL);
+    for (int waited = 0; started && waited < 2500; waited += 20) {
+      usleep(20000);
+      pthread_mutex_lock(&g_mu);
+      s = find_locked(id);
+      started = s ? s->reader_started : 0;
+      pthread_mutex_unlock(&g_mu);
+    }
+  }
+  if (started) {
+    /* Last resort: do not join a thread that refuses to stop; leave the slot
+     * marked closing so it is never reused under a live reader. */
+    return 0;
+  }
+#else
+  for (int waited = 0; started && waited < 3000; waited += 20) {
+    usleep(20000);
+    pthread_mutex_lock(&g_mu);
+    s = find_locked(id);
+    started = s ? s->reader_started : 0;
+    pthread_mutex_unlock(&g_mu);
+  }
+  if (started)
+    return 0;
+#endif
+  pthread_t th;
+  int do_join = 0;
+  pthread_mutex_lock(&g_mu);
+  s = find_locked(id);
+  if (!s) {
+    pthread_mutex_unlock(&g_mu);
+    return 0;
+  }
+  th = s->reader;
+  do_join = s->reader_joinable;
+  s->reader_joinable = 0;
+  if (!do_join) {
+    free(s->replay);
+    sess_reset_locked(s);
+    pthread_mutex_unlock(&g_mu);
+    return 0;
+  }
+  pthread_mutex_unlock(&g_mu);
+  pthread_join(th, NULL);
+  pthread_mutex_lock(&g_mu);
+  s = find_locked(id);
+  if (s) {
+    free(s->replay);
+    sess_reset_locked(s);
+  }
+  pthread_mutex_unlock(&g_mu);
   return 0;
 }
 
 int cst_pty_alive(const char *id) {
   pthread_mutex_lock(&g_mu);
   pty_sess_t *s = find_locked(id);
-  int alive = s != NULL;
+  int alive = s && s->alive;
   pthread_mutex_unlock(&g_mu);
   return alive;
 }
@@ -794,7 +1117,7 @@ int cst_pty_count(void) {
   pthread_mutex_lock(&g_mu);
   int n = 0;
   for (int i = 0; i < PTY_MAX; i++)
-    if (g_sess[i].alive)
+    if (g_sess[i].used)
       n++;
   pthread_mutex_unlock(&g_mu);
   return n;
@@ -805,7 +1128,7 @@ void cst_pty_close_all(void) {
   int n = 0;
   pthread_mutex_lock(&g_mu);
   for (int i = 0; i < PTY_MAX; i++) {
-    if (g_sess[i].alive || g_sess[i].reader_started) {
+    if (g_sess[i].used) {
       memcpy(ids[n], g_sess[i].id, PTY_ID_LEN);
       n++;
     }
@@ -813,4 +1136,86 @@ void cst_pty_close_all(void) {
   pthread_mutex_unlock(&g_mu);
   for (int i = 0; i < n; i++)
     cst_pty_close(ids[i]);
+}
+
+int cst_pty_info(const char *id, cst_pty_info_t *out) {
+  if (!id || !out)
+    return -1;
+  cleanup_expired();
+  pthread_mutex_lock(&g_mu);
+  pty_sess_t *s = find_locked(id);
+  if (!s) {
+    pthread_mutex_unlock(&g_mu);
+    return -1;
+  }
+  fill_info(s, out);
+  pthread_mutex_unlock(&g_mu);
+  return 0;
+}
+
+int cst_pty_list(cst_pty_info_t *out, int max) {
+  if (!out || max <= 0)
+    return 0;
+  cleanup_expired();
+  int n = 0;
+  pthread_mutex_lock(&g_mu);
+  for (int i = 0; i < PTY_MAX && n < max; i++) {
+    if (!g_sess[i].used)
+      continue;
+    fill_info(&g_sess[i], &out[n]);
+    n++;
+  }
+  pthread_mutex_unlock(&g_mu);
+  return n;
+}
+
+int cst_pty_attach(const char *id, long long offset, int has_offset,
+                   char **replay, size_t *replay_len,
+                   unsigned long long *replay_offset,
+                   unsigned long long *next_offset, int *reset,
+                   cst_pty_info_t *info) {
+  if (!id || !replay || !replay_len)
+    return -1;
+  cleanup_expired();
+  pthread_mutex_lock(&g_mu);
+  pty_sess_t *s = find_locked(id);
+  if (!s) {
+    pthread_mutex_unlock(&g_mu);
+    return -1;
+  }
+  unsigned long long start;
+  int rst = 0;
+  if (!has_offset || offset < 0 ||
+      (unsigned long long)offset < s->ring_start ||
+      (unsigned long long)offset > s->total_bytes) {
+    start = s->ring_start;
+    rst = 1;
+  } else {
+    start = (unsigned long long)offset;
+  }
+  size_t idx = (size_t)(start - s->ring_start);
+  if (idx > s->replay_len)
+    idx = s->replay_len;
+  size_t n = s->replay_len - idx;
+  char *buf = malloc(n + 1);
+  if (!buf) {
+    pthread_mutex_unlock(&g_mu);
+    return -1;
+  }
+  if (n && s->replay)
+    memcpy(buf, s->replay + idx, n);
+  buf[n] = 0;
+  *replay = buf;
+  *replay_len = n;
+  if (replay_offset)
+    *replay_offset = start;
+  if (next_offset)
+    *next_offset = s->total_bytes;
+  if (reset)
+    *reset = rst;
+  if (info)
+    fill_info(s, info);
+  s->last_active_ms = (unsigned long long)os_wall_ms();
+  pthread_mutex_unlock(&g_mu);
+  return 0;
 }

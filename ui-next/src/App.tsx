@@ -22,11 +22,18 @@ import { createHermitStorage } from "./hermit/storage";
 import { hermitApi, type HermitState } from "./hermit/api";
 import { hermitEvents } from "./hermit/events";
 import { TermPanel } from "./hermit/TermPanel";
+import { TasksPanel } from "./hermit/TasksPanel";
 import { SetupSheet } from "./hermit/SetupSheet";
 import { Palette, type PaletteAction } from "./hermit/Palette";
 import { TraceView } from "./hermit/TraceView";
 import { useStickyScroll } from "./hermit/useStickyScroll";
-import { getTraceState, loadTrace, resetTrace, subscribeTrace } from "./hermit/trace";
+import {
+  getTraceState,
+  jobIsActive,
+  loadTrace,
+  resetTrace,
+  subscribeTrace,
+} from "./hermit/trace";
 import {
   SIDEBAR_DEFAULT,
   SIDEBAR_DRAWER_BREAKPOINT,
@@ -139,9 +146,10 @@ export function App() {
       return false;
     }
   });
-  const [rightTab, setRightTab] = useState<"start" | "changes" | "ctx" | "ask">(
-    "start",
-  );
+  const [rightTab, setRightTab] = useState<
+    "start" | "tasks" | "changes" | "ctx" | "ask"
+  >("start");
+  const [, setTraceTick] = useState(0);
   const [sideAskId, setSideAskId] = useState<string | null>(null);
   const [sideAskBusy, setSideAskBusy] = useState(false);
   const [sideAskInput, setSideAskInput] = useState("");
@@ -278,7 +286,13 @@ export function App() {
 
   /* Keep the trajectory store subscribed from app start (not only while the
    * Trace tab is open), and reload its snapshot when the session changes. */
-  useEffect(() => subscribeTrace(() => {}), []);
+  useEffect(
+    () => subscribeTrace(() => setTraceTick((n) => n + 1)),
+    [],
+  );
+  const traceState = getTraceState();
+  const activeJobs = traceState.jobs.filter(jobIsActive);
+  const activeBgJobs = activeJobs.filter((j) => j.background).length;
   useEffect(() => {
     if (!sessionId) return;
     const st = getTraceState();
@@ -294,6 +308,33 @@ export function App() {
   useEffect(() => {
     return hermitEvents().subscribe((data) => {
       const t = String(data.type || "");
+      if (t === "job_finished") {
+        const jid =
+          typeof data.job_id === "string" ? data.job_id : "";
+        const kind = typeof data.kind === "string" ? data.kind : "job";
+        const stt = typeof data.status === "string" ? data.status : "";
+        const bg = data.background === true;
+        const code =
+          typeof data.exit_code === "number" ? data.exit_code : null;
+        const label =
+          stt === "completed"
+            ? "已完成"
+            : stt === "failed"
+              ? "失败"
+              : stt === "cancelled"
+                ? "已取消"
+                : stt === "timed_out"
+                  ? "已超时"
+                  : stt === "interrupted"
+                    ? "已中断"
+                    : stt || "结束";
+        setToast(
+          `${bg ? "后台" : ""}任务 ${kind} ${jid ? jid.slice(0, 8) : ""} ${label}${
+            code != null && code !== 0 ? `（exit ${code}）` : ""
+          }`,
+        );
+        return;
+      }
       if (t === "side_ask_turn_begin") {
         setSideAskBusy(true);
         setSideAskStream("");
@@ -870,6 +911,23 @@ export function App() {
           {activity ? <span className="activity">{activity}</span> : null}
         </div>
         <div className="hermit-chrome__right">
+          {activeJobs.length > 0 ? (
+            <button
+              type="button"
+              className="hermit-job-chip is-active"
+              title="查看任务面板"
+              aria-label={`${activeJobs.length} 个任务运行中`}
+              onClick={() => {
+                setRightOpen(true);
+                setRightTab("tasks");
+              }}
+            >
+              <span>
+                {activeJobs.length} 任务运行中
+                {activeBgJobs ? ` · 后台 ${activeBgJobs}` : ""}
+              </span>
+            </button>
+          ) : null}
           {state?.workspace ? (
             <span className="hermit-path" title={state.workspace}>
               {wsTail(state.workspace)}
@@ -1033,6 +1091,10 @@ export function App() {
               {(
                 [
                   ["start", "开始"],
+                  [
+                    "tasks",
+                    activeJobs.length ? `任务 ${activeJobs.length}` : "任务",
+                  ],
                   ["changes", "改动"],
                   ["ctx", "上下文"],
                   ["ask", "旁问"],
@@ -1083,6 +1145,11 @@ export function App() {
                     </li>
                   ))}
                 </ul>
+              ) : null}
+              {rightTab === "tasks" ? (
+                <div className="hermit-right__panel">
+                  <TasksPanel />
+                </div>
               ) : null}
               {rightTab === "changes" ? (
                 <div className="hermit-right__panel">

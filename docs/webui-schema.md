@@ -29,6 +29,8 @@ Current set:
 | `error` | `on_error` | `{ "kind": "turn\|cancel\|…", "message": "…" }` |
 | `pty_out` | (PTY reader) | `{ "id", "data" }` — `data` is base64 VT bytes |
 | `pty_exit` | (PTY reader) | `{ "id", "exit_code" }` |
+| `pty_attach` | (PTY reader) | `{ "id", "offset" }` reconnect/replay offset |
+| `job_queued` / `job_started` / `job_output` / `job_finished` | runtime | background job lifecycle; `job_output` carries `offset` + base64 `data` |
 
 ## SSE framing
 
@@ -56,6 +58,11 @@ GET /api/events?since=<seq>
 | POST | `/api/pty/input` | `{id,data\|b64}` write to master |
 | POST | `/api/pty/resize` | `{id,cols,rows}` |
 | POST | `/api/pty/close` | `{id}` |
+| POST | `/api/pty/attach` | `{id,offset?}` → replay + metadata (offset/reset/total_bytes) |
+| GET | `/api/jobs/output` | `?job_id=&offset=&limit=` → base64 output slice + `next_offset,done` |
+| POST | `/api/jobs/cancel` | `{job_id,force?}` cancel a background job |
+| GET | `/api/tools` | registered tools with metadata and JSON Schema |
+| GET | `/api/trajectory` | records/turns plus persisted `jobs[]` spans |
 
 Full route list: [webui.md](webui.md).
 

@@ -128,6 +128,95 @@ export type HermitTrajectoryJob = {
   ended_at?: number | null;
   duration_ms?: number | null;
   running_ms?: number | null;
+  summary?: string;
+  cancel_source?: string;
+  background?: boolean;
+  timed_out?: boolean;
+  workspace_exclusive?: boolean;
+  interruptible?: boolean;
+  output_bytes?: number | null;
+  artifact?: string;
+  truncated?: boolean;
+  output?: string;
+  next_offset?: number | null;
+  revision?: number;
+  timeout_ms?: number;
+  started_ms?: number | null;
+};
+
+export type HermitTaskJob = HermitTrajectoryJob & {
+  job_id?: string;
+  save_at?: number;
+};
+
+export type HermitTask = {
+  version?: number;
+  revision?: number;
+  sequence?: number;
+  goal?: string;
+  status?: string;
+  cancel_source?: string;
+  summary?: string;
+  read_only?: boolean;
+  delegation?: boolean;
+  paused?: boolean;
+  saved_at?: number;
+  jobs?: HermitTaskJob[];
+  history?: HermitTaskJob[];
+  completions?: {
+    job_id?: string;
+    kind?: string;
+    status?: string;
+    summary?: string;
+    ms?: number;
+    exit_code?: number;
+  }[];
+};
+
+export type HermitJobOutput = {
+  job_id?: string;
+  offset?: number;
+  bytes?: number;
+  total?: number;
+  data?: string;
+  encoding?: string;
+  next_offset?: number;
+  done?: boolean;
+};
+
+export type HermitJobCancel = {
+  ok?: boolean;
+  status?: string;
+  protected?: boolean;
+  cancelled?: boolean;
+};
+
+export type HermitPtyInfo = {
+  id: string;
+  shell?: string;
+  interpreter?: string;
+  embedded?: boolean;
+  cwd?: string;
+  cols?: number;
+  rows?: number;
+  alive?: boolean;
+  exited?: boolean;
+  exit_code?: number;
+  created_at?: number;
+  last_active?: number;
+  total_bytes?: number;
+};
+
+export type HermitPtyList = {
+  count?: number;
+  sessions?: HermitPtyInfo[];
+};
+
+export type HermitPtyAttach = HermitPtyInfo & {
+  replay?: string;
+  replay_offset?: number;
+  offset?: number;
+  reset?: boolean;
 };
 
 export type HermitToolSchema = {
@@ -366,12 +455,29 @@ export const hermitApi = {
       seed_count?: number;
       messages?: { role?: string; content?: string }[];
     }>("GET", "/api/side_ask/messages"),
-  pty: () => req<{ count?: number }>("GET", "/api/pty"),
+  task: () => req<HermitTask>("GET", "/api/task"),
+  jobOutput: (jobId: string, offset = 0, limit = 65536) =>
+    req<HermitJobOutput>(
+      "GET",
+      `/api/jobs/output?job_id=${encodeURIComponent(jobId)}&offset=${offset}&limit=${limit}`,
+    ),
+  jobCancel: (jobId: string, force = false) =>
+    req<HermitJobCancel>("POST", "/api/jobs/cancel", {
+      job_id: jobId,
+      ...(force ? { force: true } : {}),
+    }),
+  pty: () => req<HermitPtyList>("GET", "/api/pty"),
   ptyOpen: (cols: number, rows: number, cwd?: string) =>
-    req<{ id?: string; shell?: string; cols?: number; rows?: number }>(
+    req<HermitPtyInfo>(
       "POST",
       "/api/pty/open",
       cwd ? { cols, rows, cwd } : { cols, rows },
+    ),
+  ptyAttach: (id: string, offset?: number) =>
+    req<HermitPtyAttach>(
+      "POST",
+      "/api/pty/attach",
+      offset != null ? { id, offset } : { id },
     ),
   ptyInput: (id: string, data: string) =>
     req("POST", "/api/pty/input", { id, data }),
