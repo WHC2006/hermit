@@ -28,6 +28,7 @@
 #include "cst_discover.h"
 #include "cst_textsel.h"
 #include "cst_slash_rule.h"
+#include "cst_i18n.h"
 #include "sashidown.h"
 
 #ifdef _WIN32
@@ -100,7 +101,7 @@ void refresh_title(tui_t *t) {
     title_summarize(t->title, sizeof(t->title), in.first_user);
   }
   if (!t->title[0])
-    snprintf(t->title, sizeof(t->title), "New session");
+    snprintf(t->title, sizeof(t->title), "%s", cst_tr(CST_STR_NEW_SESSION));
 }
 
 void refresh_todo(tui_t *t) {
@@ -133,28 +134,131 @@ static void after_session_change(tui_t *t, const char *note) {
 }
 
 
+/* UI-facing descriptions for slash commands: slash_table() keeps its static
+ * English text for non-UI callers, while /help, completion and Ctrl+P resolve
+ * the active language through here. */
+static const struct {
+  const char *name;
+  cst_str_t key;
+} SLASH_DESC_KEYS[] = {
+    {"help", CST_STR_SLASH_HELP},
+    {"new", CST_STR_SLASH_NEW},
+    {"session", CST_STR_SLASH_SESSION},
+    {"rename", CST_STR_SLASH_RENAME},
+    {"delete", CST_STR_SLASH_DELETE},
+    {"model", CST_STR_SLASH_MODEL},
+    {"provider", CST_STR_SLASH_PROVIDER},
+    {"key", CST_STR_SLASH_KEY},
+    {"exa", CST_STR_SLASH_EXA},
+    {"effort", CST_STR_SLASH_EFFORT},
+    {"protocol", CST_STR_SLASH_PROTOCOL},
+    {"tools", CST_STR_SLASH_TOOLS},
+    {"mode", CST_STR_SLASH_MODE},
+    {"permissions", CST_STR_SLASH_PERMISSIONS},
+    {"sandbox", CST_STR_SLASH_SANDBOX},
+    {"approval", CST_STR_SLASH_APPROVAL},
+    {"yolo", CST_STR_SLASH_YOLO},
+    {"sidebar", CST_STR_SLASH_SIDEBAR},
+    {"side-ask", CST_STR_SLASH_SIDE_ASK},
+    {"motion", CST_STR_SLASH_MOTION},
+    {"mouse", CST_STR_SLASH_MOUSE},
+    {"max-steps", CST_STR_SLASH_MAX_STEPS},
+    {"status", CST_STR_SLASH_STATUS},
+    {"settings", CST_STR_SLASH_SETTINGS},
+    {"realm", CST_STR_SLASH_REALM},
+    {"cost", CST_STR_SLASH_COST},
+    {"todo", CST_STR_SLASH_TODO},
+    {"undo", CST_STR_SLASH_UNDO},
+    {"retry", CST_STR_SLASH_RETRY},
+    {"diff", CST_STR_SLASH_DIFF},
+    {"compact", CST_STR_SLASH_COMPACT},
+    {"export", CST_STR_SLASH_EXPORT},
+    {"copy", CST_STR_SLASH_COPY},
+    {"attach", CST_STR_SLASH_ATTACH},
+    {"init", CST_STR_SLASH_INIT},
+    {"details", CST_STR_SLASH_DETAILS},
+    {"thinking", CST_STR_SLASH_THINKING},
+    {"keys", CST_STR_SLASH_KEYS},
+    {"skills", CST_STR_SLASH_SKILLS},
+    {"plugins", CST_STR_SLASH_PLUGINS},
+    {"packages", CST_STR_SLASH_PACKAGES},
+    {"mcp", CST_STR_SLASH_MCP},
+    {"agents", CST_STR_SLASH_AGENTS},
+    {"task", CST_STR_SLASH_TASK},
+    {"skill", CST_STR_SLASH_SKILL},
+    {"web", CST_STR_SLASH_WEB},
+    {"forge", CST_STR_SLASH_FORGE},
+    {"lang", CST_STR_SLASH_LANG},
+    {"quit", CST_STR_SLASH_QUIT},
+};
+
+const char *slash_desc_i18n(const char *name) {
+  for (size_t i = 0; i < sizeof(SLASH_DESC_KEYS) / sizeof(SLASH_DESC_KEYS[0]); i++)
+    if (strcmp(SLASH_DESC_KEYS[i].name, name) == 0)
+      return cst_tr(SLASH_DESC_KEYS[i].key);
+  return "";
+}
+
+/* Copy src into dst (cap bytes) without splitting a UTF-8 sequence. */
+static void copy_utf8_bytes(char *dst, size_t cap, const char *src) {
+  if (cap == 0)
+    return;
+  size_t n = src ? strlen(src) : 0;
+  if (n >= cap)
+    n = cap - 1;
+  while (n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80)
+    n--;
+  /* If we cut at a lead byte whose sequence extends past n, drop the lead. */
+  if (n > 0 && n < strlen(src)) {
+    const unsigned char *p = (const unsigned char *)src;
+    size_t i = 0;
+    while (i < n) {
+      size_t step = 1;
+      if ((p[i] & 0x80) == 0)
+        step = 1;
+      else if ((p[i] & 0xE0) == 0xC0)
+        step = 2;
+      else if ((p[i] & 0xF0) == 0xE0)
+        step = 3;
+      else if ((p[i] & 0xF8) == 0xF0)
+        step = 4;
+      if (i + step > n) {
+        n = i;
+        break;
+      }
+      i += step;
+    }
+  }
+  memcpy(dst, src ? src : "", n);
+  dst[n] = 0;
+}
+
+static int label_is_machine_title(const char *s) {
+  return !s || !s[0] || strncasecmp(s, "[session compacted", 18) == 0 ||
+         strncasecmp(s, "[compacted", 10) == 0;
+}
+
+static void cmd_lang_apply(tui_t *t, const char *val);
+
 static void cmd_help(tui_t *t, char *arg, int *quit) {
   (void)arg;
   (void)quit;
   int n;
   const slash_cmd_t *c = slash_table(&n);
   push_system_line(t, "");
-  push_system_line(t, "Commands:");
+  push_system_line(t, "%s", cst_tr(CST_STR_COMMANDS));
   for (int i = 0; i < n; i++) {
     char name[64];
     snprintf(name, sizeof(name), "/%s %s", c[i].name, c[i].args);
     char also[64] = "";
     if (c[i].aliases[0])
       snprintf(also, sizeof(also), "  (also: %s)", c[i].aliases);
-    push_system_line(t, "  %-26s %s%s", name, c[i].desc, also);
+    push_system_line(t, "  %-26s %s%s", name, slash_desc_i18n(c[i].name), also);
   }
-  push_system_line(t, "Keys: /keys (or F1) lists every shortcut; Ctrl+X is the "
-                      "leader (Ctrl+X n new session, Ctrl+X m model, ...).");
-  push_system_line(t, "  Enter send · Esc cancel turn · Ctrl+C twice or Ctrl+D "
-                      "quit · Ctrl+P command palette");
-  push_system_line(t, "  Mouse: click cards / Thought to expand, wheel scrolls, "
-                      "drag copies (double-click word, triple line) · /mouse");
-  push_system_line(t, "  Rebind in keybinds.json next to settings.json");
+  push_system_line(t, "%s", cst_tr(CST_STR_KEYS_HEADING));
+  push_system_line(t, "%s", cst_tr(CST_STR_KEYS_HINT_1));
+  push_system_line(t, "%s", cst_tr(CST_STR_KEYS_HINT_2));
+  push_system_line(t, "%s", cst_tr(CST_STR_KEYS_HINT_3));
   push_system_line(t, "");
 }
 
@@ -163,7 +267,7 @@ static void cmd_new(tui_t *t, char *arg, int *quit) {
   (void)quit;
   char id[128] = {0};
   if (cst_agent_new_session(t->agent, id, sizeof(id)) != 0) {
-    push_system_line(t, "Error: failed to create session");
+    push_system_line(t, "%s", "Error: failed to create session");
     return;
   }
   after_session_change(t, NULL); /* empty transcript → start screen */
@@ -181,8 +285,14 @@ static int session_labels(tui_t *t, char ids[][128], char labels[][128],
       struct tm tm;
       os_localtime(&tt, &tm);
       strftime(when, sizeof(when), "%m-%d %H:%M", &tm);
-      snprintf(labels[i], 128, "%s  %3d  %.64s", when, in.messages,
-               in.title[0] ? in.title : in.first_user);
+      const char *src = !label_is_machine_title(in.title)
+                            ? in.title
+                            : !label_is_machine_title(in.first_user)
+                                  ? in.first_user
+                                  : cst_tr(CST_STR_NEW_SESSION);
+      char src_fit[80];
+      copy_utf8_bytes(src_fit, sizeof(src_fit), src);
+      snprintf(labels[i], 128, "%s  %3d  %s", when, in.messages, src_fit);
     } else {
       snprintf(labels[i], 128, "%s", ids[i]);
     }
@@ -1003,38 +1113,28 @@ static void cmd_settings(tui_t *t, char *arg, int *quit) {
     S_TOOLS,
     S_THINKING,
     S_MAX_STEPS,
+    S_LANG,
     S_STATUS,
     S_N
   };
   static const char *const names[S_N] = {
       "model",     "provider", "key",      "mode",     "effort",
       "approval",  "sandbox",  "protocol", "tools",    "thinking",
-      "max-steps", "status"};
-  static const char *const labels[S_N] = {
-      "Model — pick or set the model",
-      "Provider — switch API provider",
-      "API key — enter or replace",
-      "Working mode",
-      "Effort — reasoning budget",
-      "Approval — ask / auto / yolo",
-      "Sandbox — shell sandbox status",
-      "Protocol — tool-call protocol",
-      "Tools — enable or disable tools",
-      "Thinking — expand Thought blocks",
-      "Max steps — tool steps per turn",
-      "Status — full session dump"};
+      "max-steps", "lang",     "status"};
+  static const cst_str_t label_keys[S_N] = {
+      CST_STR_SETTINGS_MODEL,   CST_STR_SETTINGS_PROVIDER,
+      CST_STR_SETTINGS_KEY,     CST_STR_SETTINGS_MODE,
+      CST_STR_SETTINGS_EFFORT,  CST_STR_SETTINGS_APPROVAL,
+      CST_STR_SETTINGS_SANDBOX, CST_STR_SETTINGS_PROTOCOL,
+      CST_STR_SETTINGS_TOOLS,   CST_STR_SETTINGS_THINKING,
+      CST_STR_SETTINGS_MAX_STEPS, CST_STR_SETTINGS_LANG,
+      CST_STR_SETTINGS_STATUS};
   char items[S_N][128];
   for (int i = 0; i < S_N; i++) {
-    const char *desc = labels[i];
-    const char *dash = strstr(labels[i], "—");
-    if (dash) {
-      desc = dash + 3; /* UTF-8 em dash is 3 bytes */
-      while (*desc == ' ')
-        desc++;
-    }
+    const char *desc = cst_tr(label_keys[i]);
     snprintf(items[i], 128, "%-10s  %s", names[i], desc);
   }
-  int pick = picker_run(t, "Settings", items, S_N, 0);
+  int pick = picker_run(t, cst_tr(CST_STR_SETTINGS_TITLE), items, S_N, 0);
   if (pick < 0)
     return;
   char line[64];
@@ -2520,6 +2620,63 @@ static void cmd_packages(tui_t *t, char *arg, int *quit) {
                       "[ID] COMMAND [args...]]");
 }
 
+static void refresh_lang_everywhere(tui_t *t) {
+  tui_lock(t);
+  for (int i = 0; i < t->hist.n; i++)
+    t->hist.items[i].rev++;
+  t->live.rev++;
+  t->paint_force = 1;
+  update_completion(t);
+  tui_unlock(t);
+}
+
+static void cmd_lang_apply(tui_t *t, const char *val) {
+  if (cst_i18n_set(val) != 0) {
+    push_system_line(t, "%s", cst_tr(CST_STR_USAGE_LANG));
+    return;
+  }
+  cst_lang_t m = cst_i18n_mode();
+  const char *save = m == CST_LANG_ZH ? "zh" : m == CST_LANG_EN ? "en" : "auto";
+  cst_settings_remember_lang(save);
+  refresh_lang_everywhere(t);
+  char label[96], msg[192];
+  if (m == CST_LANG_AUTO)
+    snprintf(label, sizeof(label), "%s (%s)", cst_tr(CST_STR_LANG_ACTIVE_AUTO),
+             cst_i18n_lang_code());
+  else
+    snprintf(label, sizeof(label), "%s", cst_i18n_lang_code());
+  cst_trf(CST_STR_LANG_SET_FMT, msg, sizeof(msg), label);
+  push_system_line(t, "%s", msg);
+  status_idle(t);
+}
+
+static void cmd_lang(tui_t *t, char *arg, int *quit) {
+  (void)quit;
+  if (arg && arg[0]) {
+    char val[16];
+    size_t n = strlen(arg);
+    if (n >= sizeof(val))
+      n = sizeof(val) - 1;
+    memcpy(val, arg, n);
+    val[n] = 0;
+    cmd_lang_apply(t, val);
+    return;
+  }
+  char items[3][128];
+  snprintf(items[0], 128, "auto  %s (%s)", cst_tr(CST_STR_LANG_ACTIVE_AUTO),
+           cst_i18n_lang_code());
+  snprintf(items[1], 128, "zh    简体中文");
+  snprintf(items[2], 128, "en    English");
+  int sel = cst_i18n_mode() == CST_LANG_AUTO ? 0
+            : cst_i18n_mode() == CST_LANG_ZH ? 1
+                                             : 2;
+  int pick = picker_run(t, cst_tr(CST_STR_SETTINGS_LANG), items, 3, sel);
+  if (pick < 0)
+    return;
+  const char *vals[] = {"auto", "zh", "en"};
+  cmd_lang_apply(t, vals[pick]);
+}
+
 static const slash_cmd_t SLASH[] = {
     {"help", "?", "", "list commands and keys", 1, cmd_help},
     {"new", "clear", "", "start a new session", 0, cmd_new},
@@ -2600,6 +2757,8 @@ static const slash_cmd_t SLASH[] = {
      cmd_web},
     {"forge", "", "[build <spec>|list|install <sha>]",
      "forge an installable APK from a JSON spec", 1, cmd_forge},
+    {"lang", "language", "[auto|zh|en]", "interface language: auto / zh / en", 0,
+     cmd_lang},
     {"quit", "q exit", "", "quit", 1, cmd_quit},
 };
 
@@ -2719,7 +2878,7 @@ void update_completion(tui_t *t) {
         continue;
       comp_item_t *c = &t->comp[t->comp_n++];
       snprintf(c->text, sizeof(c->text), "/%s %s", tab[i].name, tab[i].args);
-      snprintf(c->desc, sizeof(c->desc), "%s", tab[i].desc);
+      copy_utf8_bytes(c->desc, sizeof(c->desc), slash_desc_i18n(tab[i].name));
     }
     t->comp_kind = 1;
     t->comp_start = 0;
@@ -2805,7 +2964,7 @@ void toggle_think(tui_t *t) {
   b->expanded = !b->expanded;
   /* Keep timed title (Thought · Ns) if already set. */
   if (b->expanded && (!b->title || !b->title[0]))
-    block_set_title(b, "Thought");
+    block_set_title(b, cst_tr(CST_STR_THOUGHT));
   t->focus_think_idx = idx;
   tui_unlock(t);
   draw_log_f(t);
@@ -2814,9 +2973,15 @@ void toggle_think(tui_t *t) {
 void toggle_last_tool(tui_t *t) {
   tui_lock(t);
   int idx = t->last_tool_idx;
-  if (idx < 0 || idx >= t->hist.n) {
+  if (idx < 0 || idx >= t->hist.n ||
+      (t->hist.items[idx].kind != BLK_TOOL &&
+       t->hist.items[idx].kind != BLK_JOB) ||
+      !t->hist.items[idx].finished) {
+    idx = -1;
     for (int i = t->hist.n - 1; i >= 0; i--) {
-      if (t->hist.items[i].kind == BLK_TOOL) {
+      if ((t->hist.items[i].kind == BLK_TOOL ||
+           t->hist.items[i].kind == BLK_JOB) &&
+          t->hist.items[i].finished) {
         idx = i;
         break;
       }
@@ -2827,10 +2992,6 @@ void toggle_last_tool(tui_t *t) {
     return;
   }
   block_t *b = &t->hist.items[idx];
-  if (b->kind != BLK_TOOL) {
-    tui_unlock(t);
-    return;
-  }
   b->expanded = !b->expanded;
   t->last_tool_idx = idx;
   tui_unlock(t);

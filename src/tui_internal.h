@@ -156,7 +156,8 @@ typedef enum {
   BLK_TOOL,
   BLK_STATUS,
   BLK_SYSTEM,
-  BLK_FOOTER /* "▣ Build · model · 4.7s" after a turn */
+  BLK_FOOTER, /* "▣ Build · model · 4.7s" after a turn */
+  BLK_JOB     /* collapsed background job completion card */
 } block_kind_t;
 
 /* One wrapped display line: the text plus how the renderer draws it. */
@@ -482,6 +483,7 @@ int draw_ansi_at(WINDOW *win, int y, int x0, int maxw, const char *s,
 
 void tool_arg_summary(const ctl_tool_call_t *call, char *out, size_t out_sz);
 char * clean_tool_body(const char *body);
+void job_summary_clean(char *dst, size_t n, const char *summary);
 void tool_result_view(const char *content, const char **body, size_t *len);
 int input_layout(const tui_t *t, input_cell_fn fn, void *ud, int *cur_row,
                  int *cur_col);
@@ -543,6 +545,7 @@ struct slash_cmd {
   slash_fn fn;
 };
 const slash_cmd_t *slash_table(int *n);
+const char *slash_desc_i18n(const char *name);
 int handle_slash(tui_t *t, const char *line, int *should_quit);
 /* A line that really names a slash command (not an absolute file path). */
 int tui_is_slash_command(const char *line);

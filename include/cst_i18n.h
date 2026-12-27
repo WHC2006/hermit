@@ -1,0 +1,199 @@
+#ifndef CST_I18N_H
+#define CST_I18N_H
+
+/* Interface string table for user-visible UI text (TUI first, reusable by
+ * other front ends). Model-facing prompts, tool names, and tool outputs do
+ * NOT go through here: translating them would change model behavior.
+ *
+ * Resolution order for the active language:
+ *   HERMIT_LANG / CST_LANG env  >  saved settings.json "lang"  >  LC_ALL /
+ *   LC_MESSAGES / LANG  >  English fallback.
+ * "auto" follows the OS locale; switching language via /lang takes effect
+ * immediately and is persisted to settings.json. */
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+  CST_LANG_AUTO = 0,
+  CST_LANG_ZH = 1,
+  CST_LANG_EN = 2
+} cst_lang_t;
+
+typedef enum {
+  CST_STR_NEW_SESSION = 0,
+  CST_STR_PLAN,
+  CST_STR_BUILD,
+  CST_STR_ERR_FAILED_TURN_THREAD,
+  CST_STR_NO_API_KEY_FMT,
+  CST_STR_NEW_INSTR_SENT,
+  CST_STR_SIDE_ASK_INJECTED,
+  CST_STR_KEY_CONFLICTS_FMT,
+  CST_STR_PASTE_TRUNCATED,
+
+  CST_STR_TOOL,
+  CST_STR_THOUGHT,
+  CST_STR_JOB_LABEL,
+  CST_STR_JOB_DONE,
+  CST_STR_JOB_FAILED,
+  CST_STR_JOB_CANCELLED,
+  CST_STR_MORE_LINES_FMT,
+  CST_STR_JOB_MORE_FMT,
+
+  CST_STR_INPUT_PLACEHOLDER,
+  CST_STR_INPUT_BUSY_HINT,
+  CST_STR_ESC_CANCEL_SHORT,
+  CST_STR_ATTACHING,
+  CST_STR_ESC_CANCEL,
+  CST_STR_WORKING,
+  CST_STR_HINT_ROW,
+  CST_STR_PALETTE_HINT,
+  CST_STR_IMG_COUNT_FMT,
+  CST_STR_CANCELLING,
+
+  CST_STR_CTX,
+  CST_STR_SESSIONS,
+  CST_STR_CHANGES,
+  CST_STR_NO_CHANGES,
+  CST_STR_EMPTY_SESSIONS,
+  CST_STR_MORE_SESSIONS_FMT,
+  CST_STR_FILES_MODIFIED_FMT,
+  CST_STR_SIDE_SOLO,
+  CST_STR_SIDE_CHAIR,
+  CST_STR_SIDE_MEMBER,
+  CST_STR_SIDE_OFFLINE,
+  CST_STR_SIDE_PEERS_FMT,
+  CST_STR_SIDE_LOGIN,
+  CST_STR_SEAT,
+  CST_STR_K_MODE,
+  CST_STR_K_EXPAND,
+  CST_STR_K_LANG,
+  CST_STR_K_CMDS,
+  CST_STR_MODE_PLAN_HINT,
+
+  CST_STR_SETTINGS_TITLE,
+  CST_STR_SETTINGS_MODEL,
+  CST_STR_SETTINGS_PROVIDER,
+  CST_STR_SETTINGS_KEY,
+  CST_STR_SETTINGS_MODE,
+  CST_STR_SETTINGS_EFFORT,
+  CST_STR_SETTINGS_APPROVAL,
+  CST_STR_SETTINGS_SANDBOX,
+  CST_STR_SETTINGS_PROTOCOL,
+  CST_STR_SETTINGS_TOOLS,
+  CST_STR_SETTINGS_THINKING,
+  CST_STR_SETTINGS_MAX_STEPS,
+  CST_STR_SETTINGS_STATUS,
+  CST_STR_SETTINGS_LANG,
+  CST_STR_PALETTE_TITLE,
+  CST_STR_COMMANDS,
+  CST_STR_KEYS_HEADING,
+  CST_STR_KEYS_HINT_1,
+  CST_STR_KEYS_HINT_2,
+  CST_STR_KEYS_HINT_3,
+  CST_STR_MOUSE_HINT,
+  CST_STR_USAGE_LANG,
+  CST_STR_LANG_SET_FMT,
+  CST_STR_LANG_ACTIVE_AUTO,
+
+  CST_STR_HOME_TAGLINE,
+  CST_STR_HOME_HINT,
+  CST_STR_PARL_LOGIN,
+
+  CST_STR_TIP_0,
+  CST_STR_TIP_1,
+  CST_STR_TIP_2,
+  CST_STR_TIP_3,
+  CST_STR_TIP_4,
+  CST_STR_TIP_5,
+  CST_STR_TIP_6,
+  CST_STR_TIP_7,
+  CST_STR_TIP_8,
+  CST_STR_TIP_9,
+  CST_STR_TIP_10,
+
+  CST_STR_SLASH_HELP,
+  CST_STR_SLASH_NEW,
+  CST_STR_SLASH_SESSION,
+  CST_STR_SLASH_RENAME,
+  CST_STR_SLASH_DELETE,
+  CST_STR_SLASH_MODEL,
+  CST_STR_SLASH_PROVIDER,
+  CST_STR_SLASH_KEY,
+  CST_STR_SLASH_EXA,
+  CST_STR_SLASH_EFFORT,
+  CST_STR_SLASH_PROTOCOL,
+  CST_STR_SLASH_TOOLS,
+  CST_STR_SLASH_MODE,
+  CST_STR_SLASH_PERMISSIONS,
+  CST_STR_SLASH_SANDBOX,
+  CST_STR_SLASH_APPROVAL,
+  CST_STR_SLASH_YOLO,
+  CST_STR_SLASH_SIDEBAR,
+  CST_STR_SLASH_SIDE_ASK,
+  CST_STR_SLASH_MOTION,
+  CST_STR_SLASH_MOUSE,
+  CST_STR_SLASH_MAX_STEPS,
+  CST_STR_SLASH_STATUS,
+  CST_STR_SLASH_SETTINGS,
+  CST_STR_SLASH_REALM,
+  CST_STR_SLASH_COST,
+  CST_STR_SLASH_TODO,
+  CST_STR_SLASH_UNDO,
+  CST_STR_SLASH_RETRY,
+  CST_STR_SLASH_DIFF,
+  CST_STR_SLASH_COMPACT,
+  CST_STR_SLASH_EXPORT,
+  CST_STR_SLASH_COPY,
+  CST_STR_SLASH_ATTACH,
+  CST_STR_SLASH_INIT,
+  CST_STR_SLASH_DETAILS,
+  CST_STR_SLASH_THINKING,
+  CST_STR_SLASH_KEYS,
+  CST_STR_SLASH_SKILLS,
+  CST_STR_SLASH_PLUGINS,
+  CST_STR_SLASH_PACKAGES,
+  CST_STR_SLASH_MCP,
+  CST_STR_SLASH_AGENTS,
+  CST_STR_SLASH_TASK,
+  CST_STR_SLASH_SKILL,
+  CST_STR_SLASH_WEB,
+  CST_STR_SLASH_FORGE,
+  CST_STR_SLASH_LANG,
+  CST_STR_V_WROTE,
+  CST_STR_V_EDIT_DONE,
+  CST_STR_V_WRITE,
+  CST_STR_V_EDIT,
+  CST_STR_V_DELETED,
+  CST_STR_V_DELETE,
+  CST_STR_V_MOVED,
+  CST_STR_V_MOVE,
+  CST_STR_FILE,
+  CST_STR_SLASH_QUIT,
+
+  CST_STR_COUNT
+} cst_str_t;
+
+/* Initialize at UI startup with settings.json's "lang" value (may be NULL). */
+void cst_i18n_init(const char *saved_lang);
+/* Switch at runtime ("auto", "zh", "zh-CN", "en", ...). 0 on success, -1 on
+ * unrecognized non-empty input (language left unchanged). */
+int cst_i18n_set(const char *lang);
+/* Configured mode: CST_LANG_AUTO, CST_LANG_ZH, or CST_LANG_EN. */
+cst_lang_t cst_i18n_mode(void);
+/* Effective language (always CST_LANG_ZH or CST_LANG_EN once resolved). */
+int cst_i18n_active(void);
+const char *cst_i18n_lang_code(void);
+
+const char *cst_tr(cst_str_t id);
+const char *cst_tr_lang(cst_lang_t lang, cst_str_t id);
+void cst_trf(cst_str_t id, char *buf, size_t size, ...);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

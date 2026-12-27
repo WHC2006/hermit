@@ -620,6 +620,7 @@ typedef struct {
   /* legacy_workers | parliament — parliament replaces in-process subagents. */
   char collaboration[24];
   int show_thinking; /* TUI: Thought blocks start expanded */
+  char lang[16];     /* UI language: "auto", "zh" or "en" ("" = auto) */
   /* workspaces whose .agent/plugins and .agent/mcp.json may run */
   int ntrusted;
   char trusted[CST_SETTINGS_MAX_TRUSTED][512];
@@ -659,6 +660,8 @@ int cst_settings_remember(const cst_agent_config_t *cfg);
 /* Record an approval mode the user picked (CST_APPROVAL_*). */
 int cst_settings_remember_approval(int approval);
 int cst_settings_remember_thinking(int show_thinking);
+/* Remember interface language ("auto", "zh" or "en"). */
+int cst_settings_remember_lang(const char *lang);
 /* Record the working mode the user picked (coding | general). */
 int cst_settings_remember_mode(const char *mode);
 /* Workspace trust for project plugins / MCP servers (by real path). */

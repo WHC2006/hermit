@@ -186,6 +186,7 @@ CORE_SRC = \
 	src/mm_tool.c \
 	src/models.c src/model_registry.c src/toml_mini.c \
 	src/metrics.c \
+	src/i18n.c \
 	src/math_kernel.c \
 	src/cst_i128.c \
 	src/hermit_glyph.c \
@@ -283,6 +284,7 @@ TESTS = \
 	tests/test_tui_hist_race \
 	tests/test_os_thread \
 	tests/test_tui_tool_display \
+	tests/test_i18n \
 	tests/test_markdown \
 	tests/test_shell_compact \
 	tests/test_skills \
@@ -436,6 +438,9 @@ tests/test_tui_hist_race: tests/test_tui_hist_race.c
 
 tests/test_os_thread: tests/test_os_thread.c $(CST_CORE_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_os_thread.c $(CST_CORE_LIB) $(TEST_LIBS)
+
+tests/test_i18n: tests/test_i18n.c $(CST_CORE_LIB)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_i18n.c $(CST_CORE_LIB) $(TEST_LIBS)
 
 tests/test_tui_tool_display: tests/test_tui_tool_display.c src/tui_draw.c $(CST_CORE_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_tui_tool_display.c src/tui_draw.c src/textsel.c $(CST_CORE_LIB) $(TEST_LIBS) -lncursesw

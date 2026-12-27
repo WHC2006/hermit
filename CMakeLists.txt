@@ -184,7 +184,7 @@ set(CST_CORE_SOURCES
   src/models.c
   src/model_registry.c
   src/toml_mini.c
-  src/metrics.c
+  src/metrics.c src/i18n.c
   src/math_kernel.c
   src/cst_i128.c
   src/hermit_glyph.c

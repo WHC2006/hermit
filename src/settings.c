@@ -77,6 +77,8 @@ int cst_settings_load(cst_settings_t *s) {
            cJSON_GetObjectItemCaseSensitive(root, "approval"));
   copy_str(s->collaboration, sizeof(s->collaboration),
            cJSON_GetObjectItemCaseSensitive(root, "collaboration"));
+  copy_str(s->lang, sizeof(s->lang),
+           cJSON_GetObjectItemCaseSensitive(root, "lang"));
   s->show_thinking =
       cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "show_thinking"));
   const cJSON *tr = cJSON_GetObjectItemCaseSensitive(root, "trusted_workspaces");
@@ -161,6 +163,8 @@ int cst_settings_save(const cst_settings_t *s) {
     cJSON_AddStringToObject(root, "approval", s->approval);
   if (s->collaboration[0])
     cJSON_AddStringToObject(root, "collaboration", s->collaboration);
+  if (s->lang[0])
+    cJSON_AddStringToObject(root, "lang", s->lang);
   if (s->show_thinking)
     cJSON_AddTrueToObject(root, "show_thinking");
   if (s->ntrusted) {
@@ -387,6 +391,14 @@ int cst_settings_remember_thinking(int show_thinking) {
   cst_settings_t s;
   cst_settings_load(&s);
   s.show_thinking = show_thinking != 0;
+  return cst_settings_save(&s);
+}
+
+int cst_settings_remember_lang(const char *lang) {
+  cst_settings_t s;
+  cst_settings_load(&s);
+  snprintf(s.lang, sizeof(s.lang), "%s",
+           lang && strcmp(lang, "auto") != 0 ? lang : "");
   return cst_settings_save(&s);
 }
 

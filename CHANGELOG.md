@@ -3,6 +3,28 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## Unreleased
+
+TUI job cards, sidebar and composer polish, and UI string internationalization.
+
+- Background job completions now render as compact collapsible cards (`BLK_JOB`)
+  instead of long `job ... exit=... — summary` lines: one line with status icon,
+  job id, status and duration, expandable to the cleaned output (redundant
+  `exit=N` prefix removed, newlines restored).
+- Redesigned the TUI sidebar: thin left rail, grouped sections with separators,
+  right-aligned context percentage and aligned bar, session titles filtered of
+  internal `[session compacted …]` summaries with single-line ellipsis fitting,
+  changes summary with total `+adds -dels`, two-column key hints, and no
+  overlapping `HER`/`MIT` brand art.
+- Redesigned the composer and bottom status bar: rounded borders (`╭─╮` / `╰─╯`)
+  that keep their corners, mode row combining `Build · mode · effort` with
+  approval/sandbox on the right (busy spinner when running), and contextual key
+  hints in the status row instead of a bare `~`.
+- Added a real i18n layer (`src/i18n.c`, `include/cst_i18n.h`) with 142 keys in
+  English and Simplified Chinese: `HERMIT_LANG` env > `settings.json` `"lang"` >
+  system locale auto-detection > English. Switch live with `/lang` (also in
+  `/settings`) without restarting. Model prompts and tool outputs are unchanged.
+
 ## 1.5.5 — 2026-12-27
 
 Thread-stack crash fix and TUI visual refresh.

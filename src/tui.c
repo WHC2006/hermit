@@ -50,6 +50,7 @@
 #endif
 
 #include "tui_internal.h"
+#include "cst_i18n.h"
 
 int g_nocolor;    /* NO_COLOR */
 int g_ascii;      /* non-UTF-8 locale or CST_ASCII=1 */
@@ -318,19 +319,6 @@ static const char *const LOGO[6][3] = {
 #define LOGO_W (LOGO_N * 5 - 1)
 #define LOGO_H 3
 
-static const char *const TIPS[] = {
-    "Tab switches between Build and Plan (read-only) mode",
-    "Shift+Tab cycles approval: ask, auto, yolo",
-    "Ctrl+P opens the command palette",
-    "Type @ to mention a file in your message",
-    "/effort sets reasoning effort: none, low, medium, high, xhigh, max",
-    "/mode general reframes the agent for non-code work",
-    "/model lists the models your API key can use",
-    "/undo reverts the file changes of the last turn",
-    "/provider switches provider; keys are saved per provider",
-    "Click a tool card or Thought to expand it",
-    "Drag over the transcript to copy it; double-click copies a word",
-};
 
 static void draw_home(tui_t *t) {
   int h, w;
@@ -370,8 +358,7 @@ static void draw_home(tui_t *t) {
   }
   int ty = brand_y + 1;
   if (ty < box_top) {
-    const char *tag =
-        g_ascii ? "code . plan . seats" : "code · plan · seats";
+    const char *tag = cst_tr(CST_STR_HOME_TAGLINE);
     int tw = vis_cols(tag);
     int x = (w - tw) / 2;
     if (x < 0)
@@ -401,8 +388,7 @@ static void draw_home(tui_t *t) {
   int right = t->in_x - t->log_x + t->in_w;
   if (box_bot < h) {
     char hint[128];
-    snprintf(hint, sizeof(hint),
-             "\033[97mtab\033[39m modes   \033[97mctrl+p\033[39m commands");
+    snprintf(hint, sizeof(hint), "%s", cst_tr(CST_STR_HOME_HINT));
     int hw = vis_cols(hint);
     if (right - hw >= 0)
       draw_ansi_at(t->logw, box_bot, right - hw, hw, hint, CP_MUTED, 0, 0);
@@ -482,6 +468,57 @@ static void ws_leaf(const char *ws, char *out, size_t sz) {
   snprintf(out, sz, "%.40s", leaf[0] ? leaf : ws);
 }
 
+/* Single-line label fitted to `max_cols` display columns with an ellipsis
+ * (never wraps into the next row); newlines/tabs collapse to spaces. */
+static void side_fit_label(const char *src, char *out, size_t out_sz,
+                           int max_cols) {
+  char clean[256];
+  size_t o = 0;
+  if (src)
+    for (const char *p = src; *p && o + 1 < sizeof(clean); p++) {
+      if (*p == '\n' || *p == '\r')
+        break;
+      if (*p == '\t')
+        clean[o++] = ' ';
+      else
+        clean[o++] = *p;
+    }
+  clean[o] = 0;
+  const char *b = clean;
+  while (*b == ' ')
+    b++;
+  size_t blen = strlen(b);
+  while (blen > 0 && b[blen - 1] == ' ')
+    blen--;
+  if (max_cols < 4)
+    max_cols = 4;
+  size_t fit = utf8_fit_cols(b, blen, max_cols);
+  int trunc = blen > fit;
+  if (trunc)
+    fit = utf8_fit_cols(b, blen, max_cols - 1);
+  snprintf(out, out_sz, "%.*s%s", (int)fit, b, trunc ? "…" : "");
+}
+
+static int side_is_machine_title(const char *s) {
+  if (!s || !s[0])
+    return 1;
+  return strncasecmp(s, "[session compacted", 18) == 0 ||
+         strncasecmp(s, "[compacted", 10) == 0 ||
+         strncasecmp(s, "session compacted", 17) == 0;
+}
+
+static void side_draw_rule(WINDOW *s, int y, int x, int mw) {
+  char rule[80];
+  int k = 0;
+  int max_chars = mw < 60 ? mw : 60;
+  for (int i = 0; i < max_chars && k + 4 < (int)sizeof(rule); i++) {
+    memcpy(rule + k, "─", 3);
+    k += 3;
+  }
+  rule[k] = 0;
+  draw_ansi_at(s, y, x, mw, rule, CP_SIDE_MUTED, 0, 1);
+}
+
 static void draw_side(tui_t *t) {
   if (!t->side)
     return;
@@ -491,214 +528,251 @@ static void draw_side(tui_t *t) {
   werase(s);
   int h, w;
   getmaxyx(s, h, w);
-  /* No rail: the panel and the sidebar are two adjacent colour blocks. */
-  int x = 1, mw = w - 2, y = 0;
-  if (mw < 8)
-    mw = w > 2 ? w - 2 : 1;
+  /* Subtle left rail separates the sidebar from the transcript without a
+   * heavy border. Content lives in x = 2 .. x + mw. */
+  for (int r = 0; r < h; r++)
+    draw_ansi_at(s, r, 0, 1, "│", CP_SIDE_MUTED, 0, 1);
+
+  int x = 2, mw = w - 4, y = 0;
+  if (mw < 10) {
+    x = 1;
+    mw = w - 2 > 2 ? w - 2 : 2;
+  }
   char line[512];
-  int bottom = h - 3; /* workspace + version */
+  /* Bottom block (2 hint rows + rule + version) is anchored at the bottom. */
+  int bottom = h - 5;
   const cst_agent_config_t *cfg = cst_agent_config(t->agent);
 
-  /* Brand strip — teal mark, crab accent on "MIT". */
-  {
-    int dx = x;
-    dx += draw_ansi_at(s, y, dx, 3, "HER", CP_SIDE_PRIMARY, 1, 0);
-    draw_ansi_at(s, y, dx, 3, "MIT", CP_SIDE_BRIGHT, 1, 0);
-    y++;
-  }
-
-  /* Workspace leaf — clearer than burying the path only at the footer. */
-  if (y < bottom && cfg) {
-    char leaf[48];
+  /* 1. Workspace + mode summary (topbar already carries HERMIT brand). */
+  if (y + 2 < bottom && cfg) {
+    char leaf[64];
     ws_leaf(cfg->workspace_root, leaf, sizeof(leaf));
-    snprintf(line, sizeof(line), "%s %s", g_ascii ? "ws" : "区",
-             leaf[0] ? leaf : ".");
-    draw_ansi_at(s, y++, x, mw, line, CP_SIDE_BRIGHT, 0, 0);
-  }
-
-  /* Run gauges — denser seats aligned with Web composer (Plan · mode ·
-   * approval · sandbox). One or two rows, no jargon headers. */
-  if (y + 1 < bottom && cfg) {
-    int a = approval_mode(t);
-    const char *appr =
-        a == CST_APPROVAL_YOLO ? "YOLO" : a == CST_APPROVAL_AUTO ? "auto" : "ask";
-    const char *plan = cfg->plan_mode ? "Plan" : "Build";
-    const char *mode = cst_mode_name(cfg->mode);
-    int dx = x;
-    dx += draw_ansi_at(s, y, dx, mw - (dx - x), plan,
-                       cfg->plan_mode ? CP_SIDE_PRIMARY : CP_SIDE_SUCCESS, 1,
-                       0);
-    dx += draw_ansi_at(s, y, dx, 3, g_ascii ? " " : " · ", CP_SIDE_MUTED, 0, 0);
-    dx += draw_ansi_at(s, y, dx, mw - (dx - x), mode, CP_SIDE, 0, 0);
-    y++;
-    if (y < bottom) {
-      dx = x;
-      dx += draw_ansi_at(s, y, dx, mw - (dx - x), appr,
-                         a == CST_APPROVAL_YOLO ? CP_SIDE_PRIMARY : CP_SIDE, 0,
-                         0);
-      dx +=
-          draw_ansi_at(s, y, dx, 3, g_ascii ? " " : " · ", CP_SIDE_MUTED, 0, 0);
-      draw_ansi_at(s, y, dx, mw - (dx - x),
-                   t->sandbox_name ? t->sandbox_name : "rules", CP_SIDE_MUTED,
-                   0, 0);
+    if (leaf[0]) {
+      draw_ansi_at(s, y, x, mw, leaf, CP_SIDE_BRIGHT, 1, 0);
+      int lw = utf8_cols(leaf, strlen(leaf));
+      char pathp[120];
+      side_fit_label(t->where, pathp, sizeof(pathp), mw - lw - 2);
+      if (mw - lw - 2 > 4)
+        draw_ansi_at(s, y, x + lw + 1, mw - lw - 1, pathp, CP_SIDE_MUTED, 0,
+                     1);
       y++;
     }
-  }
-  y++;
-
-  /* Context meter — compact single block. */
-  if (y + 1 < bottom) {
-    draw_ansi_at(s, y++, x, mw, g_ascii ? "ctx" : "上下文", CP_SIDE_MUTED, 0,
-                 0);
-    long used;
-    int pct = ctx_percent(t, &used);
-    char tok[32], bar[40];
-    fmt_tokens(used, tok, sizeof(tok));
-    int pulse = t->motion_on && pct >= 80 && (t->spin % 2) == 0;
-    draw_ctx_bar(bar, sizeof(bar), pct, pulse);
-    snprintf(line, sizeof(line), "%s %d%% %s", bar, pct, tok);
-    draw_ansi_at(s, y++, x, mw, line, pct >= 80 ? CP_SIDE_PRIMARY : CP_SIDE, 0,
+    int dx = draw_ansi_at(s, y, x, mw,
+                          cfg->plan_mode ? cst_tr(CST_STR_PLAN)
+                                         : cst_tr(CST_STR_BUILD),
+                          CP_SIDE_PRIMARY, 1, 0);
+    dx += draw_ansi_at(s, y, x + dx, mw - dx, " · ", CP_SIDE_MUTED, 0, 0);
+    dx += draw_ansi_at(s, y, x + dx, mw - dx, cst_mode_name(cfg->mode),
+                       CP_SIDE_MUTED, 0, 0);
+    int a = approval_mode(t);
+    const char *ap = a == CST_APPROVAL_YOLO ? "yolo"
+                     : a == CST_APPROVAL_AUTO ? "auto" : "ask";
+    dx += draw_ansi_at(s, y, x + dx, mw - dx, " · ", CP_SIDE_MUTED, 0, 0);
+    draw_ansi_at(s, y, x + dx, mw - dx, ap,
+                 a == CST_APPROVAL_YOLO ? CP_SIDE_PRIMARY : CP_SIDE_MUTED, 0,
                  0);
     y++;
+    side_draw_rule(s, y++, x, mw);
   }
 
-  /* Sessions — short list for this workspace (DSH-tree light; no multi-ws). */
-  if (y + 2 < bottom && cfg) {
-    draw_ansi_at(s, y++, x, mw, g_ascii ? "sessions" : "会话", CP_SIDE_MUTED, 0,
-                 0);
+  /* 2. Context meter: label + right-aligned %, then thin bar + tokens. */
+  if (y + 2 < bottom) {
+    draw_ansi_at(s, y, x, mw, cst_tr(CST_STR_CTX), CP_SIDE_MUTED, 0, 0);
+    long used;
+    int pct = ctx_percent(t, &used);
+    char tok[32], pct_s[16];
+    fmt_tokens(used, tok, sizeof(tok));
+    snprintf(pct_s, sizeof(pct_s), "%d%%", pct);
+    int pw = utf8_cols(pct_s, strlen(pct_s));
+    draw_ansi_at(s, y, x + mw - pw, pw, pct_s,
+                 pct >= 80 ? CP_SIDE_PRIMARY : CP_SIDE_BRIGHT, 0, 0);
+    y++;
+
+    char bar[64];
+    int tw = utf8_cols(tok, strlen(tok));
+    int bw = mw - tw - 2;
+    if (bw > 18)
+      bw = 18;
+    if (bw < 6)
+      bw = 6;
+    int fill = pct <= 0 ? 0 : pct >= 100 ? bw : (pct * bw) / 100;
+    int o = 0;
+    for (int i = 0; i < bw && o + 4 < (int)sizeof(bar); i++) {
+      const char *g = i < fill ? "━" : "╌";
+      memcpy(bar + o, g, strlen(g));
+      o += (int)strlen(g);
+    }
+    bar[o] = 0;
+    draw_ansi_at(s, y, x, mw - tw - 1, bar,
+                 pct >= 80 ? CP_SIDE_PRIMARY : CP_SIDE_BRIGHT, 0, 0);
+    draw_ansi_at(s, y, x + mw - tw, tw, tok, CP_SIDE_MUTED, 0, 0);
+    y++;
+    side_draw_rule(s, y++, x, mw);
+  }
+
+  /* 3. Sessions: filtered titles, `› ` prefix with air, single-line fit. */
+  if (y + 3 < bottom && cfg) {
+    draw_ansi_at(s, y, x, mw, cst_tr(CST_STR_SESSIONS), CP_SIDE_MUTED, 0, 0);
+    const char *ss_hint = "/session";
+    int sw = utf8_cols(ss_hint, strlen(ss_hint));
+    if (mw > sw + 8)
+      draw_ansi_at(s, y, x + mw - sw, sw, ss_hint, CP_SIDE_MUTED, 0, 1);
+    y++;
+
     char ids[8][128];
     int ns = cst_agent_store_list(cfg->workspace_root, ids, 8);
     char cur[128] = {0};
     cst_agent_session_id(t->agent, cur, sizeof(cur));
-    int shown = 0;
-    for (int i = 0; i < ns && y < bottom && shown < 5; i++) {
+    int shown = 0, sess_end = bottom - 2;
+    for (int i = 0; i < ns && y < sess_end && shown < 4; i++) {
       cst_session_info_t in;
-      char short_title[48];
-      const char *label = g_ascii ? "New session" : "新会话";
+      const char *label = cst_tr(CST_STR_NEW_SESSION);
       if (cst_agent_store_info(cfg->workspace_root, ids[i], &in) == 0) {
-        const char *src = in.title[0] ? in.title : in.first_user;
-        if (src[0]) {
-          size_t fit = utf8_fit_cols(src, strlen(src), mw - 2);
-          snprintf(short_title, sizeof(short_title), "%.*s", (int)fit, src);
-          label = short_title;
-        }
+        if (!side_is_machine_title(in.title))
+          label = in.title;
+        else if (!side_is_machine_title(in.first_user))
+          label = in.first_user;
+      } else {
+        continue;
       }
-      int on = cur[0] && !strcmp(ids[i], cur);
-      snprintf(line, sizeof(line), "%s%s", on ? (g_ascii ? ">" : "›") : " ",
-               label);
-      draw_ansi_at(s, y++, x, mw, line, on ? CP_SIDE_BRIGHT : CP_SIDE_MUTED,
-                   on, 0);
+      char fitted[160];
+      side_fit_label(label, fitted, sizeof(fitted), mw - 2);
+      if (mw < 4)
+        break;
+      int is_cur = cur[0] && !strcmp(ids[i], cur);
+      snprintf(line, sizeof(line), "%s %s",
+               is_cur ? (g_ascii ? ">" : "›") : " ", fitted);
+      draw_ansi_at(s, y, x, mw, line,
+                   cur[0] && !strcmp(ids[i], cur) ? CP_SIDE_BRIGHT : CP_SIDE_MUTED,
+                   cur[0] && !strcmp(ids[i], cur), 0);
+      y++;
       shown++;
     }
-    if (shown == 0 && y < bottom)
-      draw_ansi_at(s, y++, x, mw, g_ascii ? "(none — /new)" : "(空 — /new)",
-                   CP_SIDE_MUTED, 0, 0);
-    else if (ns > shown && y < bottom) {
-      snprintf(line, sizeof(line), g_ascii ? "  +%d  /session" : "  +%d  /session",
-               ns - shown);
-      draw_ansi_at(s, y++, x, mw, line, CP_SIDE_MUTED, 0, 0);
+    if (shown == 0 && y < sess_end)
+      draw_ansi_at(s, y++, x, mw, cst_tr(CST_STR_EMPTY_SESSIONS),
+                   CP_SIDE_MUTED, 0, 1);
+    else if (ns > shown && y < sess_end) {
+      char more[96];
+      cst_trf(CST_STR_MORE_SESSIONS_FMT, more, sizeof(more), ns - shown);
+      draw_ansi_at(s, y++, x, mw, more, CP_SIDE_MUTED, 0, 1);
     }
-    y++;
+    side_draw_rule(s, y++, x, mw);
   }
 
-  /* Changes — todo + modified files. */
+  /* 4. Changes: todo progress + modified files with total +adds -dels. */
   if (y + 2 < bottom) {
-    draw_ansi_at(s, y++, x, mw, g_ascii ? "changes" : "改动", CP_SIDE_MUTED, 0,
-                 0);
+    mod_file_t mods[16];
+    int nm = collect_modified(t, mods, 16);
+    int add_sum = 0, del_sum = 0;
+    for (int i = 0; i < nm; i++) {
+      add_sum += mods[i].add;
+      del_sum += mods[i].del;
+    }
+    draw_ansi_at(s, y, x, mw, cst_tr(CST_STR_CHANGES), CP_SIDE_MUTED, 0, 0);
+    if (nm > 0) {
+      char sums[40];
+      snprintf(sums, sizeof(sums), "+%d -%d", add_sum, del_sum);
+      int sw = utf8_cols(sums, strlen(sums));
+      draw_ansi_at(s, y, x + mw - sw, sw, sums, CP_SIDE_SUCCESS, 0, 0);
+    }
+    y++;
+
+    int todo_rows = 0;
     int total = 0;
-    int todo_n = 0;
-    if (t->show_todo && t->todo && todo_open_items(t->todo, &total) >= 0 &&
-        total > 0) {
-      for (const char *p = t->todo; *p && y < bottom - 1 && todo_n < 3;) {
+    if (t->show_todo && t->todo &&
+        todo_open_items(t->todo, &total) >= 0 && total > 0) {
+      for (const char *p = t->todo; *p && y < bottom - 1 && todo_rows < 2;) {
         const char *nl = strchr(p, '\n');
         size_t len = nl ? (size_t)(nl - p) : strlen(p);
         if (len >= 3) {
-          int pair = CP_SIDE;
-          const char *mark = "[ ]";
+          int pair = CP_SIDE_MUTED;
+          const char *mark = g_ascii ? "-" : "○";
           if (strncmp(p, "[x]", 3) == 0)
-            pair = CP_SIDE_MUTED, mark = g_ascii ? "[x]" : "[✓]";
+            pair = CP_SIDE_MUTED, mark = g_ascii ? "x" : "✓";
           else if (strncmp(p, "[~]", 3) == 0)
-            pair = CP_SIDE_PRIMARY, mark = g_ascii ? "[~]" : "[•]";
+            pair = CP_SIDE_PRIMARY, mark = g_ascii ? "*" : "•";
           const char *txt = p + 3;
           while (txt < p + len && *txt == ' ')
             txt++;
-          snprintf(line, sizeof(line), "%s %.*s", mark, (int)(p + len - txt),
-                   txt);
+          char raw[200], fit_txt[160];
+          snprintf(raw, sizeof(raw), "%.*s", (int)(p + len - txt), txt);
+          side_fit_label(raw, fit_txt, sizeof(fit_txt), mw - 2);
+          snprintf(line, sizeof(line), "%s %s", mark, fit_txt);
           draw_ansi_at(s, y++, x, mw, line, pair, 0, 0);
-          todo_n++;
+          todo_rows++;
         }
         p = nl ? nl + 1 : p + len;
       }
     }
-    mod_file_t mods[16];
-    int nm = collect_modified(t, mods, 16);
-    if (nm > 4)
-      nm = 4;
-    for (int i = 0; i < nm && y < bottom; i++) {
-      char pl[16], mi[16];
-      snprintf(pl, sizeof(pl), "+%d", mods[i].add);
-      snprintf(mi, sizeof(mi), "-%d", mods[i].del);
-      int sw = (int)strlen(pl) + 1 + (int)strlen(mi);
-      draw_ansi_at(s, y, x, mw - sw - 1, mods[i].path, CP_SIDE_MUTED, 0, 0);
-      int px = x + mw - sw;
-      px += draw_ansi_at(s, y, px, (int)strlen(pl), pl, CP_SIDE_SUCCESS, 0, 0);
-      draw_ansi_at(s, y, px + 1, (int)strlen(mi), mi, CP_SIDE_PRIMARY, 0, 0);
-      y++;
+    if (nm > 0 && y < bottom) {
+      cst_trf(CST_STR_FILES_MODIFIED_FMT, line, sizeof(line), nm);
+      draw_ansi_at(s, y++, x, mw, line, CP_SIDE_MUTED, 0, 0);
+    } else if (todo_rows == 0 && y < bottom) {
+      draw_ansi_at(s, y++, x, mw, cst_tr(CST_STR_NO_CHANGES), CP_SIDE_MUTED, 0,
+                   1);
     }
-    if (todo_n == 0 && nm == 0 && y < bottom)
-      draw_ansi_at(s, y++, x, mw, "idle", CP_SIDE_MUTED, 0, 0);
-    y++;
+    side_draw_rule(s, y++, x, mw);
   }
 
-  /* Seat / peers — compact; only expand when parliament is live. */
+  /* 5. Seat / peers — compact single status row. */
   if (y + 1 < bottom) {
     char sid[64] = {0};
     int sess = cst_parliament_session_ok(sid, sizeof(sid));
     int chair = sess && cst_parliament_is_chair();
-    const char *role = !sess ? "solo" : chair ? "chair" : "member";
+    const char *role = !sess ? cst_tr(CST_STR_SIDE_SOLO)
+                       : chair ? cst_tr(CST_STR_SIDE_CHAIR)
+                               : cst_tr(CST_STR_SIDE_MEMBER);
     int pair = !sess ? CP_SIDE_MUTED
                      : chair ? CP_SIDE_SUCCESS : CP_SIDE_PRIMARY;
-    int dx = x;
-    dx += draw_ansi_at(s, y, dx, mw, g_ascii ? "seat " : "座位 ", CP_SIDE_MUTED,
-                       0, 0);
-    dx += draw_ansi_at(s, y, dx, 2, seat_pulse_dot(t), pair, 0, 0);
-    dx += draw_ansi_at(s, y, dx, 1, " ", pair, 0, 0);
-    draw_ansi_at(s, y, dx, mw - (dx - x), role, pair, 1, 0);
+    draw_ansi_at(s, y, x, mw, cst_tr(CST_STR_SEAT), CP_SIDE_MUTED, 0, 0);
+    char rline[96];
+    snprintf(rline, sizeof(rline), "%s %s",
+             g_ascii ? "*" : "●", role);
+    int rw = utf8_cols(rline, strlen(rline));
+    draw_ansi_at(s, y, x + mw - rw, rw, rline, pair, 0, 0);
     y++;
-    if (cst_parliament_is_active() && y + 1 < bottom) {
+    if (cst_parliament_is_active() && y < bottom) {
       int pid = 0, port = 0;
       char diid[64] = {0};
-      int svc = cst_parliament_daemon_info(&pid, diid, sizeof(diid), &port) == 0;
-      cst_peer_info_t peers[8];
-      int np = cst_discover_local_list(NULL, peers, 8);
-      if (!svc)
-        draw_ansi_at(s, y++, x, mw, "offline", CP_SIDE_MUTED, 0, 0);
-      else {
-        if (g_ascii)
-          snprintf(line, sizeof(line), ":%d  %d peer%s", port, np,
-                   np == 1 ? "" : "s");
-        else
-          snprintf(line, sizeof(line), ":%d  %d 同伴", port, np);
-        draw_ansi_at(s, y++, x, mw, line, CP_SIDE, 0, 0);
-        if (t->motion_on && np > 0 && y < bottom)
-          draw_ansi_at(s, y++, x, mw, motion_fleet_frame(t), CP_SIDE_PRIMARY, 0,
-                       0);
+      int svc =
+          cst_parliament_daemon_info(&pid, diid, sizeof(diid), &port) == 0;
+      if (!svc) {
+        draw_ansi_at(s, y++, x, mw, cst_tr(CST_STR_SIDE_OFFLINE),
+                     CP_SIDE_MUTED, 0, 1);
+      } else {
+        cst_peer_info_t peers[8];
+        int np = cst_discover_local_list(NULL, peers, 8);
+        {
+          char peers[128];
+          if (g_ascii || cst_i18n_active() != CST_LANG_ZH)
+            snprintf(peers, sizeof(peers), cst_tr(CST_STR_SIDE_PEERS_FMT),
+                     port, np, np == 1 ? "" : "s");
+          else
+            snprintf(peers, sizeof(peers), cst_tr(CST_STR_SIDE_PEERS_FMT),
+                     port, np);
+          draw_ansi_at(s, y++, x, mw, peers, CP_SIDE_MUTED, 0, 0);
+        }
       }
     }
-    y++;
   }
 
-  /* Hint row */
-  if (y + 1 < bottom) {
-    draw_ansi_at(s, y++, x, mw,
-                 g_ascii ? "tab plan  ^p  /settings" : "tab 计划  ^p  /settings",
-                 CP_SIDE_MUTED, 0, 0);
-  }
-
-  if (h >= 4) {
-    draw_ansi_at(s, h - 3, x, mw, t->where, CP_SIDE_MUTED, 0, 0);
-    snprintf(line, sizeof(line), "Hermit %s", CST_VERSION);
-    draw_ansi_at(s, h - 2, x, mw, line, CP_SIDE_MUTED, 0, 0);
+  /* Bottom key hints in two aligned columns + version. */
+  if (h >= 6) {
+    int colw = mw / 2;
+    struct { const char *k1, *k2; cst_str_t l1, l2; } rows[2] = {
+        {"Tab", "Enter", CST_STR_K_MODE, CST_STR_K_EXPAND},
+        {"^P", "/lang", CST_STR_K_CMDS, CST_STR_K_LANG},
+    };
+    for (int r = 0; r < 2; r++) {
+      int ry = h - 4 + r;
+      draw_ansi_at(s, ry, x, 4, rows[r].k1, CP_SIDE_BRIGHT, 0, 0);
+      draw_ansi_at(s, ry, x + 4, colw - 4, cst_tr(rows[r].l1),
+                   CP_SIDE_MUTED, 0, 0);
+      draw_ansi_at(s, ry, x + colw, 6, rows[r].k2, CP_SIDE_BRIGHT, 0, 0);
+      draw_ansi_at(s, ry, x + colw + 6, mw - colw - 6, cst_tr(rows[r].l2),
+                   CP_SIDE_MUTED, 0, 0);
+    }
+    draw_ansi_at(s, h - 1, x, mw, "Hermit " CST_VERSION, CP_SIDE_MUTED, 0, 1);
   }
   wnoutrefresh(s);
 }
@@ -942,7 +1016,7 @@ static void draw_topbar(tui_t *t) {
   int bw = getmaxx(w);
   const cst_agent_config_t *cfg = cst_agent_config(t->agent);
   char left[256];
-  const char *title = t->title[0] ? t->title : "New session";
+  const char *title = t->title[0] ? t->title : cst_tr(CST_STR_NEW_SESSION);
   /* Session store ids look like hex prefixes — keep chrome human. */
   {
     int hexish = 1;
@@ -960,7 +1034,7 @@ static void draw_topbar(tui_t *t) {
       hexish = 0;
     }
     if (hexish)
-      title = "New session";
+      title = cst_tr(CST_STR_NEW_SESSION);
   }
   /* HERMIT · workspace · title | Plan · mode · model */
   int x = 1;
@@ -1167,22 +1241,23 @@ static int drain_job_completions(tui_t *t) {
   cst_job_completion_t comps[8];
   int n = cst_runtime_take_ui_completions(cfg->runtime, comps, 8);
   for (int i = 0; i < n; i++) {
-    const char *mark =
-        !strcmp(comps[i].status, "completed")
-            ? (g_ascii ? "*" : "✓")
-            : (!strcmp(comps[i].status, "cancelled") ? "-"
-                                                     : (g_ascii ? "x" : "✗"));
-    if (comps[i].ms > 0)
-      push_system_line(t, "%s job %s %s exit=%d %.1fs%s%s", mark, comps[i].id,
-                       comps[i].status, comps[i].exit_code,
-                       comps[i].ms / 1000.0,
-                       comps[i].summary[0] ? " — " : "",
-                       comps[i].summary[0] ? comps[i].summary : "");
-    else
-      push_system_line(t, "%s job %s %s exit=%d%s%s", mark, comps[i].id,
-                       comps[i].status, comps[i].exit_code,
-                       comps[i].summary[0] ? " — " : "",
-                       comps[i].summary[0] ? comps[i].summary : "");
+    /* Compact collapsible card instead of a long "job id status exit=..."
+     * line that duplicates the exit code and spills raw output across the
+     * screen. Expanded body strips "exit=N " and restores newlines. */
+    char clean[512];
+    job_summary_clean(clean, sizeof(clean), comps[i].summary);
+    tui_lock(t);
+    block_t *b = blocks_push(&t->hist);
+    if (b) {
+      b->kind = BLK_JOB;
+      block_set_title(b, comps[i].id);
+      snprintf(b->meta, sizeof(b->meta), "%s|%d|%ld", comps[i].status,
+               comps[i].exit_code, comps[i].ms);
+      block_set_body(b, clean, strlen(clean));
+      b->finished = 1;
+      b->expanded = 0;
+    }
+    tui_unlock(t);
   }
   if (n > 0)
     t->jobs_done += n;
@@ -2807,7 +2882,7 @@ void tui_side_ask_inject(tui_t *t) {
   }
   free(ans);
   set_status(t, "已注入旁问结论到主会话");
-  push_system_line(t, "(旁问结论已注入主链)");
+  push_system_line(t, "%s", cst_tr(CST_STR_SIDE_ASK_INJECTED));
 }
 
 int tui_side_ask_submit(tui_t *t) {
@@ -2917,7 +2992,7 @@ static int begin_turn(tui_t *t, char *prompt) {
     t->busy = 0;
     free(prompt);
     free(ta);
-    push_system_line(t, "Error: failed to start turn thread");
+    push_system_line(t, "%s", cst_tr(CST_STR_ERR_FAILED_TURN_THREAD));
     status_idle(t);
     redraw_all(t);
     return -1;
@@ -2975,9 +3050,11 @@ static int submit_input(tui_t *t, int busy) {
   if (!busy && !tui_is_slash_command(t->inbuf) && !cfg->api_key[0]) {
     char key[512];
     if (obtain_key(t, cfg->provider, key, sizeof(key), 0) != 0) {
-      push_system_line(t, "No API key for %s yet — /key to enter one, or "
-                          "/provider to switch",
-                       cfg->provider);
+      {
+        char nk[512];
+        cst_trf(CST_STR_NO_API_KEY_FMT, nk, sizeof(nk), cfg->provider);
+        push_system_line(t, "%s", nk);
+      }
       return 0;
     }
     snprintf(cfg->api_key, sizeof(cfg->api_key), "%s", key);
@@ -2999,7 +3076,7 @@ static int submit_input(tui_t *t, int busy) {
   }
   if (busy) {
     cst_agent_steer(t->agent, prompt, -1, -1);
-    push_system_line(t, "New instruction sent; conflicting queued actions stopped.");
+    push_system_line(t, "%s", cst_tr(CST_STR_NEW_INSTR_SENT));
     set_status(t, "applying new instruction");
     free(prompt);
     draw_status_f(t);
@@ -3104,7 +3181,7 @@ static int handle_click(tui_t *t, int y, int x, int busy) {
     if (b->kind == BLK_THINK) {
       t->focus_think_idx = bi;
       b->expanded = !b->expanded;
-    } else if (b->kind == BLK_TOOL) {
+    } else if (b->kind == BLK_TOOL || b->kind == BLK_JOB) {
       t->last_tool_idx = bi;
       b->expanded = !b->expanded;
     } else {
@@ -3321,11 +3398,15 @@ static int run_palette(tui_t *t, int busy, int *quit) {
   for (int i = 0; i < nc && n < 96; i++, n++) {
     slash_binding(t, tab[i].name, keys, sizeof(keys));
     char d[64];
-    snprintf(d, sizeof(d), "/%-12s %.30s", tab[i].name, tab[i].desc);
+    {
+      const char *sd = slash_desc_i18n(tab[i].name);
+      size_t sfit = utf8_fit_cols(sd, strlen(sd), 26);
+      snprintf(d, sizeof(d), "/%-12s %.*s", tab[i].name, (int)sfit, sd);
+    }
     snprintf(items[n], sizeof(items[n]), "%-44s %s", d, keys);
     map[n] = i;
   }
-  int pick = picker_run(t, "Commands", items, n, -1);
+  int pick = picker_run(t, cst_tr(CST_STR_PALETTE_TITLE), items, n, -1);
   if (pick < 0)
     return 0;
   if (map[pick] < 0) {
@@ -3550,7 +3631,7 @@ int run_keys_panel(tui_t *t, int busy, int *quit) {
   }
   char conf[512];
   if (cst_keymap_conflicts(&t->km, conf, sizeof(conf)) > 0)
-    push_system_line(t, "Key conflicts (the first binding wins):\n%s", conf);
+    { char kc[4096]; cst_trf(CST_STR_KEY_CONFLICTS_FMT, kc, sizeof(kc), conf); push_system_line(t, "%s", kc); }
   int pick = picker_run(t, "Keys  (* = keybinds.json)", items, n, -1);
   if (pick < 0 || map[pick] == 0)
     return 0;
@@ -4140,6 +4221,7 @@ int cst_tui_run(cst_agent_t *agent) {
     cst_settings_t st;
     cst_settings_load(&st);
     t.show_thinking = st.show_thinking;
+    cst_i18n_init(st.lang);
   }
   keys_init();
   char key_err[256] = "";
@@ -4149,7 +4231,7 @@ int cst_tui_run(cst_agent_t *agent) {
     int sk = cst_sandbox_probe();
     t.sandbox_name = sk == CST_SANDBOX_NONE ? "rules" : cst_sandbox_name(sk);
   }
-  t.tip = TIPS[(unsigned)time(NULL) % (sizeof(TIPS) / sizeof(TIPS[0]))];
+  t.tip = cst_tr((cst_str_t)(CST_STR_TIP_0 + (int)((unsigned)time(NULL) % 11u)));
   where_label(cst_agent_config(agent)->workspace_root, t.where,
               sizeof(t.where));
   pthread_mutexattr_t ma;
@@ -4456,8 +4538,7 @@ int cst_tui_run(cst_agent_t *agent) {
         input_changed(&t);
         after_edit(&t);
         if (tr) {
-          push_system_line(&t, "(pasted text was truncated to fit the input "
-                               "limit)");
+          push_system_line(&t, "%s", cst_tr(CST_STR_PASTE_TRUNCATED));
           redraw_all(&t);
         }
         continue;

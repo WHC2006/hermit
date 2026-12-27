@@ -3,6 +3,7 @@
  * Split out of tui.c, which keeps the driver (turn worker, keys, main loop). */
 
 #include "tui_internal.h"
+#include "cst_i18n.h"
 
 #include "cst_clipboard.h"
 #include "cst_realm.h"
@@ -951,6 +952,52 @@ char *clean_tool_body(const char *body) {
   return NULL;
 }
 
+
+/* Turn fill_completion()'s "exit=N line1 | line2" back into readable body text:
+ * drop the redundant exit= prefix and un-flatten the " | " separators into
+ * real newlines. Leaves `body` (the original summary) untouched on the block
+ * so /export and copy still see what the runtime recorded. */
+void job_summary_clean(char *dst, size_t n, const char *summary) {
+  if (!dst || n == 0)
+    return;
+  dst[0] = 0;
+  if (!summary)
+    return;
+  const char *s = summary;
+  while (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t')
+    s++;
+  if (strncmp(s, "exit=", 5) == 0) {
+    const char *p = s + 5;
+    if (*p == '-')
+      p++;
+    if (isdigit((unsigned char)*p)) {
+      while (isdigit((unsigned char)*p))
+        p++;
+      if (*p == ' ') {
+        while (*p == ' ')
+          p++;
+        s = p;
+      } else if (*p == 0) {
+        return;
+      }
+    }
+  }
+  size_t o = 0;
+  for (size_t i = 0; s[i] && o + 1 < n;) {
+    if (s[i] == ' ' && s[i + 1] == '|' && s[i + 2] == ' ') {
+      while (o > 0 && dst[o - 1] == ' ')
+        o--;
+      dst[o++] = '\n';
+      i += 3;
+    } else {
+      dst[o++] = s[i++];
+    }
+  }
+  while (o > 0 && (dst[o - 1] == '\n' || dst[o - 1] == ' '))
+    o--;
+  dst[o] = 0;
+}
+
 void attach_tool_output_from_session(tui_t *t, block_t *b) {
   if (!b || b->kind != BLK_TOOL || !b->tool_id[0])
     return;
@@ -1088,8 +1135,16 @@ static wchar_t ascii_glyph(wchar_t wc) {
   case 0x2502: /* │ */
     return L'|';
   case 0x2500: /* ─ */
+  case 0x254c: /* ╌ */
   case 0x00b7: /* · */
     return L'-';
+  case 0x2501: /* ━ */
+    return L'=';
+  case 0x256d: /* ╭ */
+  case 0x256e: /* ╮ */
+  case 0x2570: /* ╰ */
+  case 0x256f: /* ╯ */
+    return L'+';
   case 0x25bc: /* ▼ */
   case 0x2193: /* ↓ */
     return L'v';
@@ -1626,9 +1681,11 @@ static void push_structured_diff(dlines_t *dl, const char *body, int width,
   }
 
   if (!unlimited && total_content > shown) {
-    char more[96];
-    snprintf(more, sizeof(more), "│ … %d more lines · /details",
-             total_content - shown);
+    char more[160];
+    snprintf(more, sizeof(more), "│ %s", "");
+    char mf[128];
+    cst_trf(CST_STR_MORE_LINES_FMT, mf, sizeof(mf), total_content - shown);
+    snprintf(more, sizeof(more), "│ %s", mf);
     dlines_push(dl, more, CP_MUTED, 0, 1);
   }
 }
@@ -1655,7 +1712,7 @@ void push_diff_or_body(dlines_t *dl, const char *body, int width,
 
 static void block_to_lines(const block_t *b, int width, int details_all,
                            dlines_t *dl) {
-  char head[512];
+  char head[1024];
 
   switch (b->kind) {
   case BLK_USER: {
@@ -1680,7 +1737,7 @@ static void block_to_lines(const block_t *b, int width, int details_all,
 
   case BLK_THINK:
     snprintf(head, sizeof(head), "%s %s", b->expanded ? "-" : "+",
-             b->title ? b->title : "Thought");
+             b->title ? b->title : cst_tr(CST_STR_THOUGHT));
     dlines_push(dl, head, CP_PRIMARY, 0, 0);
     if (b->expanded)
       push_wrapped(dl, "  ", b->body ? b->body : "", width, CP_MUTED, 0, 1, 0);
@@ -1699,12 +1756,14 @@ static void block_to_lines(const block_t *b, int width, int details_all,
     int denied = (strncmp(b->meta, "denied", 6) == 0);
     int is_write = (strcmp(b->tool_name, "write_file") == 0);
     int is_file_edit = cst_tool_is_write(b->tool_name);
-    const char *verb_done = is_write ? "Wrote" : "Edit";
-    const char *verb_run = is_write ? "Write" : "Edit";
+    const char *verb_done =
+        is_write ? cst_tr(CST_STR_V_WROTE) : cst_tr(CST_STR_V_EDIT_DONE);
+    const char *verb_run =
+        is_write ? cst_tr(CST_STR_V_WRITE) : cst_tr(CST_STR_V_EDIT);
     if (strcmp(b->tool_name, "delete_file") == 0)
-      verb_done = "Deleted", verb_run = "Delete";
+      verb_done = cst_tr(CST_STR_V_DELETED), verb_run = cst_tr(CST_STR_V_DELETE);
     else if (strcmp(b->tool_name, "move_file") == 0)
-      verb_done = "Moved", verb_run = "Move";
+      verb_done = cst_tr(CST_STR_V_MOVED), verb_run = cst_tr(CST_STR_V_MOVE);
     int done = (strncmp(b->meta, "exit=", 5) == 0) ||
                (strcmp(b->meta, "done") == 0) ||
                (b->body && body_looks_like_diff(b->body));
@@ -1715,7 +1774,7 @@ static void block_to_lines(const block_t *b, int width, int details_all,
       if (!path[0] && b->title && b->title[0])
         snprintf(path, sizeof(path), "%s", b->title);
       if (!path[0])
-        snprintf(path, sizeof(path), "file");
+        snprintf(path, sizeof(path), "%s", cst_tr(CST_STR_FILE));
 
       diff_stats_t st = {0};
       if (b->body)
@@ -1743,8 +1802,9 @@ static void block_to_lines(const block_t *b, int width, int details_all,
                    strncmp(b->meta, "exit=0", 6) != 0;
       int ok = !denied && !failed && (strncmp(b->meta, "exit=0", 6) == 0 ||
                                       strcmp(b->meta, "done") == 0);
-      const char *dot = (denied || failed) ? "✗" : ok ? "✓" : "◌";
-      int dot_pair = (denied || failed) ? CP_ERROR : ok ? CP_SUCCESS : CP_TOOL;
+      const char *dot = (denied || failed) ? (g_ascii ? "x" : "✗")
+                           : ok ? (g_ascii ? "*" : "✓")
+                                : (g_ascii ? "o" : "◌");
       char status_short[96];
       status_short[0] = 0;
       if (denied) {
@@ -1764,11 +1824,17 @@ static void block_to_lines(const block_t *b, int width, int details_all,
                              ? (g_ascii ? "  \033[2m>\033[22m"
                                         : "  \033[2m▸\033[22m")
                              : "";
-      snprintf(head, sizeof(head), "%s %s%s%s%s%s", dot,
-               b->tool_name[0] ? b->tool_name : "tool", title,
-               status_short[0] ? "  " : "", status_short, hint);
+      {
+        char sub[768];
+        snprintf(sub, sizeof(sub), "%s\033[90m%s%s\033[39m%s", title,
+                 status_short[0] ? "  " : "", status_short, hint);
+        snprintf(head, sizeof(head),
+                 "\033[%sm%s\033[39m \033[97m%s\033[39m%s",
+                 denied || failed ? "31" : ok ? "32" : "33", dot,
+                 b->tool_name[0] ? b->tool_name : cst_tr(CST_STR_TOOL), sub);
+      }
       int h0 = dl->n;
-      dlines_push(dl, head, dot_pair, 0, 0);
+      dlines_push(dl, head, CP_PANEL, 0, 0);
       /* Thin left rail ties the summary and its expanded output together.
        * Indent 2 leaves one column of air between the rail and the status dot. */
       dl->lines[h0].bar = CP_BOX_ACCENT;
@@ -1785,6 +1851,57 @@ static void block_to_lines(const block_t *b, int width, int details_all,
       }
       dlines_push(dl, "", 0, 0, 0);
     }
+    break;
+  }
+
+  case BLK_JOB: {
+    int exp = details_all || b->expanded;
+    char st[32] = "completed";
+    int exit_code = 0;
+    long ms = 0;
+    if (b->meta[0])
+      sscanf(b->meta, "%31[^|]|%d|%ld", st, &exit_code, &ms);
+    int cancelled = strcmp(st, "cancelled") == 0;
+    int ok = !cancelled && exit_code == 0 && strcmp(st, "completed") == 0;
+    const char *dot = ok ? (g_ascii ? "*" : "✓")
+                         : cancelled ? "-" : (g_ascii ? "x" : "✗");
+    const char *dot_c = ok ? "32" : cancelled ? "90" : "31";
+    const char *state_txt = cancelled ? cst_tr(CST_STR_JOB_CANCELLED)
+                            : ok ? cst_tr(CST_STR_JOB_DONE)
+                                 : cst_tr(CST_STR_JOB_FAILED);
+    char time_part[24];
+    if (ms >= 100)
+      snprintf(time_part, sizeof(time_part), " · %.1fs", ms / 1000.0);
+    else if (ms > 0)
+      snprintf(time_part, sizeof(time_part), " · <0.1s");
+    else
+      time_part[0] = 0;
+    char exit_part[24] = "";
+    if (exit_code != 0 && !cancelled)
+      snprintf(exit_part, sizeof(exit_part), " exit %d", exit_code);
+    char state_part[256];
+    snprintf(state_part, sizeof(state_part), "\033[%sm%s%s%s\033[39m",
+             ok ? "90" : cancelled ? "90" : "31", state_txt, exit_part,
+             time_part);
+    const char *hint = (!exp && b->body && b->body[0])
+                           ? (g_ascii ? "  \033[2m>\033[22m"
+                                      : "  \033[2m▸\033[22m")
+                           : "";
+    snprintf(head, sizeof(head),
+             "\033[%sm%s\033[39m \033[97m%s\033[39m \033[90m%s\033[39m  %s%s",
+             dot_c, dot, cst_tr(CST_STR_JOB_LABEL),
+             b->title ? b->title : "", state_part, hint);
+    int h0 = dl->n;
+    dlines_push(dl, head, CP_PANEL, 0, 0);
+    dl->lines[h0].bar = ok ? CP_BOX_ACCENT : CP_ERROR;
+    if (exp && b->body && b->body[0]) {
+      int b0 = dl->n;
+      push_diff_or_body(dl, b->body, width, cancelled ? CP_MUTED : CP_PANEL, 1,
+                        TOOL_PREVIEW_LINES, details_all);
+      for (int i = b0; i < dl->n; i++)
+        dl->lines[i].bar = CP_BOX_MUTED;
+    }
+    dlines_push(dl, "", 0, 0, 0);
     break;
   }
 
@@ -2138,12 +2255,12 @@ void approval_label(const tui_t *t, char *out, size_t sz) {
   if (a == CST_APPROVAL_YOLO)
     snprintf(out, sz, "YOLO");
   else if (a == CST_APPROVAL_AUTO)
-    snprintf(out, sz, "auto%s%s", dot_sep(), t->sandbox_name);
+    snprintf(out, sz, "auto%s%s", dot_sep(), t->sandbox_name ? t->sandbox_name : "rules");
   else
     snprintf(out, sz, "ask");
 }
 
-/* Bottom row: path / status left; palette hint right. CTX lives in Seat Deck. */
+/* Bottom row: contextual status or key hints left; palette hint right. */
 void draw_status(tui_t *t) {
   if (!t->status)
     return;
@@ -2151,34 +2268,34 @@ void draw_status(tui_t *t) {
   if (HAS_COLOR())
     wbkgd(t->status, COLOR_PAIR(CP_PANEL));
   int w = getmaxx(t->status);
-  int sx = getbegx(t->status);
   char right[160];
   int rw;
   t->cmd_x0 = t->cmd_x1 = -1;
   if (t->home) {
     snprintf(right, sizeof(right), "%s", CST_VERSION);
     rw = utf8_cols(right, strlen(right));
-    draw_ansi_at(t->status, 0, w - rw, rw, right, CP_MUTED, 0, 0);
+    draw_ansi_at(t->status, 0, w - rw - 1, rw, right, CP_MUTED, 0, 0);
   } else {
-    snprintf(right, sizeof(right),
-             g_ascii ? "\033[97mctrl+p\033[39m  /settings"
-                     : "\033[97mctrl+p\033[39m  /settings");
-    rw = vis_cols(right);
-    if (rw > w)
-      rw = w;
-    draw_ansi_at(t->status, 0, w - rw, rw, right, CP_MUTED, 0, 0);
-    t->cmd_x1 = sx + w - 1;
-    t->cmd_x0 = t->cmd_x1 - (int)strlen("ctrl+p  /settings") + 1;
+    snprintf(right, sizeof(right), "%s", cst_tr(CST_STR_PALETTE_HINT));
+    rw = utf8_cols(right, strlen(right));
+    if (rw > w - 2)
+      rw = w - 2 > 0 ? w - 2 : 0;
+    if (rw > 0)
+      draw_ansi_at(t->status, 0, w - rw - 1, rw, right, CP_MUTED, 0, 0);
+    t->cmd_x1 = w - rw - 1;
+    t->cmd_x0 = t->cmd_x1 - rw + 1;
   }
-  int lw = w - rw - 2;
-  if (lw < 1)
-    return (void)wnoutrefresh(t->status);
+  int lw = w - rw - 4;
+  if (lw < 1) {
+    wnoutrefresh(t->status);
+    return;
+  }
   if (t->busy) {
     char line[600];
     if (t->attach_prog_active) {
       if (t->attach_cancelling) {
-        snprintf(line, sizeof(line), "\033[33m%s\033[39m cancelling…",
-                 spinner_frame(t));
+        snprintf(line, sizeof(line), "%s %s", spinner_frame(t),
+                 cst_tr(CST_STR_CANCELLING));
       } else {
         long long total = t->attach_prog_total;
         int pct = 0;
@@ -2192,11 +2309,9 @@ void draw_status(tui_t *t) {
         int barw = lw >= 72 ? 24 : lw >= 52 ? 16 : lw >= 36 ? 10 : 4;
         char bar[80];
         int fill = pct * barw / 100;
-        const char *fullc = g_ascii ? "#" : "█";
-        const char *emptyc = g_ascii ? "-" : "░";
         int o = 0;
         for (int i = 0; i < barw && o + 4 < (int)sizeof(bar); i++) {
-          const char *g = i < fill ? fullc : emptyc;
+          const char *g = i < fill ? (g_ascii ? "#" : "━") : (g_ascii ? "-" : "─");
           size_t gl = strlen(g);
           memcpy(bar + o, g, gl);
           o += (int)gl;
@@ -2207,34 +2322,26 @@ void draw_status(tui_t *t) {
                                    strlen(t->attach_prog_name),
                                    lw >= 72 ? 24 : 14);
         snprintf(nm, sizeof(nm), "%.*s", (int)fit, t->attach_prog_name);
-        snprintf(line, sizeof(line),
-                 "\033[36mattaching\033[39m %s [%s] %d%%  esc cancel", nm,
-                 bar, pct);
+        snprintf(line, sizeof(line), "%s %s %s [%s] %d%%",
+                 cst_tr(CST_STR_ATTACHING), spinner_frame(t), nm, bar, pct);
       }
-      draw_ansi_at(t->status, 0, 0, lw, line, CP_MUTED, 0, 0);
+      draw_ansi_at(t->status, 0, 1, lw - 1, line, CP_MUTED, 0, 0);
     } else {
-      snprintf(line, sizeof(line), "\033[33m%s\033[39m %s", spinner_frame(t),
-               t->status_msg[0] ? t->status_msg : "working");
-      draw_ansi_at(t->status, 0, 0, lw, line, CP_MUTED, 0, 0);
+      snprintf(line, sizeof(line), "%s %s", spinner_frame(t),
+               t->status_msg[0] ? t->status_msg : cst_tr(CST_STR_WORKING));
+      draw_ansi_at(t->status, 0, 1, lw - 1, line, CP_MUTED, 0, 0);
     }
   } else if (t->status_msg[0]) {
-    draw_ansi_at(t->status, 0, 0, lw, t->status_msg, CP_MUTED, 0, 0);
+    draw_ansi_at(t->status, 0, 1, lw - 1, t->status_msg, CP_MUTED, 0, 0);
   } else {
-    /* Idle: workspace path first so navigation stays visible without the side
-     * deck (narrow terminals hide it). */
-    char left[360];
-    const cst_agent_config_t *cfg = cst_agent_config(t->agent);
-    if (cfg && cfg->plan_mode)
-      snprintf(left, sizeof(left), "%s  %s", t->where,
-               g_ascii ? "[Plan]" : "[Plan]");
-    else
-      snprintf(left, sizeof(left), "%s", t->where);
-    draw_ansi_at(t->status, 0, 0, lw, left, CP_MUTED, 0, 0);
+    draw_ansi_at(t->status, 0, 1, lw - 1, cst_tr(CST_STR_HINT_ROW),
+                 CP_MUTED, 0, 1);
   }
   wnoutrefresh(t->status);
 }
 
-/* Short mode row: Build/Plan · effort — model lives in the topbar. */
+/* Mode row inside the composer: Build/Plan · mode · effort left; approval /
+ * sandbox (or live progress) right — all on one baseline, nothing floating. */
 static void draw_mode_line(tui_t *t, WINDOW *w, int y, int maxw) {
   const cst_agent_config_t *cfg = cst_agent_config(t->agent);
   if (!cfg)
@@ -2242,38 +2349,51 @@ static void draw_mode_line(tui_t *t, WINDOW *w, int y, int maxw) {
   const char *eff = cst_effort_wire(cfg->provider, cfg->model, cfg->effort)
                         ? cfg->effort
                         : NULL;
+  const char *sb = t->sandbox_name ? t->sandbox_name : "rules";
+  int mode_id = approval_mode(t);
+
   char right[160];
   int rpair = CP_BOX_MUTED;
   if (t->busy) {
-    snprintf(right, sizeof(right), "%s %.0fs  esc", spinner_frame(t),
-             since_ms(&t->turn_t0) / 1000.0);
+    snprintf(right, sizeof(right), "%s %.0fs · %s", spinner_frame(t),
+             since_ms(&t->turn_t0) / 1000.0, cst_tr(CST_STR_ESC_CANCEL_SHORT));
     rpair = CP_BOX_PRIMARY;
+  } else if (mode_id == CST_APPROVAL_YOLO) {
+    snprintf(right, sizeof(right), "YOLO · %s", sb);
+    rpair = CP_BOX_PRIMARY;
+  } else if (mode_id == CST_APPROVAL_AUTO) {
+    snprintf(right, sizeof(right), "auto · %s", sb);
   } else {
-    approval_label(t, right, sizeof(right));
-    if (approval_mode(t) == CST_APPROVAL_YOLO)
-      rpair = CP_BOX_PRIMARY;
+    snprintf(right, sizeof(right), "ask · %s", sb);
   }
   int rw = utf8_cols(right, strlen(right));
-  int x = 2, room = maxw - x - rw - 2;
+  int right_room = rw > 0 ? rw + 2 : 0;
+
+  int x = 2, room = maxw - x - right_room - 2;
   if (room < 8) {
-    rw = 0;
+    right_room = 0;
     room = maxw - x - 1;
   }
-  x += draw_ansi_at(w, y, x, room, cfg->plan_mode ? "Plan" : "Build",
-                    cfg->plan_mode ? CP_BOX_PRIMARY : CP_BOX_ACCENT, 1, 0);
-  if (eff) {
-    x += draw_ansi_at(w, y, x, room - x + 2, dot_sep(), CP_BOX_MUTED, 0, 0);
-    x += draw_ansi_at(w, y, x, room - x + 2, eff, CP_BOX_PRIMARY, 0, 0);
+  x += draw_ansi_at(w, y, x, room, cfg->plan_mode ? cst_tr(CST_STR_PLAN)
+                                                  : cst_tr(CST_STR_BUILD),
+                    CP_BOX_PRIMARY, 1, 0);
+  x += draw_ansi_at(w, y, x, maxw - x - right_room - 1, dot_sep(), CP_BOX_MUTED, 0, 0);
+  x += draw_ansi_at(w, y, x, maxw - x - right_room - 1,
+                    cst_mode_name(cfg->mode), CP_BOX_MUTED, 0, 0);
+  if (eff && x + 4 < maxw - right_room) {
+    x += draw_ansi_at(w, y, x, maxw - x - right_room - 1, dot_sep(), CP_BOX_MUTED, 0, 0);
+    x += draw_ansi_at(w, y, x, maxw - x - right_room - 1, eff, CP_BOX_MUTED, 0, 0);
   }
   int npick = cst_agent_pending_count(t->agent);
-  if (npick > 0) {
+  if (npick > 0 && x + 6 < maxw - right_room) {
     char mark[32];
-    snprintf(mark, sizeof(mark), "%d img", npick);
-    x += draw_ansi_at(w, y, x, room - x + 2, dot_sep(), CP_BOX_MUTED, 0, 0);
-    draw_ansi_at(w, y, x, room - x + 2, mark, CP_BOX_PRIMARY, 0, 0);
+    cst_trf(CST_STR_IMG_COUNT_FMT, mark, sizeof(mark), npick);
+    x += draw_ansi_at(w, y, x, maxw - x - right_room - 1, dot_sep(), CP_BOX_MUTED, 0, 0);
+    draw_ansi_at(w, y, x, maxw - x - right_room - 1, mark, CP_BOX_PRIMARY, 0, 0);
   }
-  if (rw)
-    draw_ansi_at(w, y, maxw - rw - 2, rw, right, rpair, 0, 0);
+  if (right_room && rw > 0)
+    draw_ansi_at(w, y, maxw - rw - 2, rw, right, rpair,
+                 !t->busy && mode_id == CST_APPROVAL_YOLO, 0);
 }
 
 /* Visual position of every byte offset: soft wrap at the window edge plus
@@ -2353,19 +2473,20 @@ void draw_input(tui_t *t) {
     pad = 0;
   int bar = HAS_COLOR() ? (int)COLOR_PAIR(CP_BOX_ACCENT) : 0;
   int edge = HAS_COLOR() ? (int)COLOR_PAIR(CP_BOX_MUTED) : 0;
-  /* Composer card frame. */
+  /* Rounded composer card: left rail in accent, rest quiet, corners kept
+   * intact (never overwrite top-left/bottom-left with a side bar). */
   if (bh >= 2 && bw >= 4) {
-    put_wc(w, 0, 0, g_ascii ? L'+' : L'┌', bar);
+    put_wc(w, 0, 0, g_ascii ? L'+' : L'╭', bar);
     for (int x = 1; x < bw - 1; x++)
       put_wc(w, 0, x, g_ascii ? L'-' : L'─', edge);
-    put_wc(w, 0, bw - 1, g_ascii ? L'+' : L'┐', edge);
-    put_wc(w, bh - 1, 0, g_ascii ? L'+' : L'└', edge);
+    put_wc(w, 0, bw - 1, g_ascii ? L'+' : L'╮', bar);
+    put_wc(w, bh - 1, 0, g_ascii ? L'+' : L'╰', bar);
     for (int x = 1; x < bw - 1; x++)
       put_wc(w, bh - 1, x, g_ascii ? L'-' : L'─', edge);
-    put_wc(w, bh - 1, bw - 1, g_ascii ? L'+' : L'┘', edge);
+    put_wc(w, bh - 1, bw - 1, g_ascii ? L'+' : L'╯', bar);
   }
   for (int r = 1; r < bh - 1; r++) {
-    put_wc(w, r, 0, L'┃', bar);
+    put_wc(w, r, 0, g_ascii ? L'|' : L'│', bar);
     put_wc(w, r, bw - 1, g_ascii ? L'|' : L'│', edge);
   }
   draw_mode_line(t, w, pad + h, bw);
@@ -2376,11 +2497,9 @@ void draw_input(tui_t *t) {
     put_wc(w, pad, 1, g_ascii ? L'^' : L'↑',
            HAS_COLOR() ? (int)COLOR_PAIR(CP_BOX_MUTED) : 0);
   if (t->in_len == 0) {
-    const char *hint =
-        t->busy ? "Enter redirects the active task"
-                : (g_ascii ? "Ask anything... \"Fix a TODO in this repo\""
-                           : "Ask anything… \"Fix a TODO in this repo\"");
-    draw_ansi_at(w, pad, IN_COL, bw - IN_COL - 1, hint, CP_BOX_MUTED, 0, 0);
+    const char *hint = t->busy ? cst_tr(CST_STR_INPUT_BUSY_HINT)
+                               : cst_tr(CST_STR_INPUT_PLACEHOLDER);
+    draw_ansi_at(w, pad, IN_COL, bw - IN_COL - 2, hint, CP_BOX_MUTED, 0, 0);
     wmove(w, pad, IN_COL);
     wnoutrefresh(w);
     return;

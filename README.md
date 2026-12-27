@@ -50,6 +50,10 @@ hermit --headless -p 'fix the build'   # one prompt, output to stdout
 hermit -M math                # derivation mode: steps to derivation.md, checked by calc
 ```
 
+The TUI interface language follows the OS locale by default. Switch it live with
+`/lang` (`auto`, `zh`, `en`), persist it in `settings.json` (`"lang"`), or set
+`HERMIT_LANG` (`auto`, `zh`, `en`). Model prompts and tool outputs stay unchanged.
+
 `/mode` (or `-M`) switches the whole system prompt shape. Prefer a new session when
 the work shape changes; flipping coding/general/math mid-task scrambles tools and
 principles for the next turn.
