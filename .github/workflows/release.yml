@@ -7,9 +7,8 @@ name: release
 #   hermit-<ver>-arm64-v8a.apk                       JNI engine + assets
 #
 # Pushing a formal version tag (vMAJOR.MINOR.PATCH) builds all of them and
-# attaches the set to the release of the same name -- on GitHub, and on Gitea
-# too when the GITEA_TOKEN secret is present. Any other tag, including
-# pre-release names, builds nothing: workflow_dispatch is for a build-only
+# attaches the set to the GitHub release of the same name. Any other tag,
+# including pre-release names, builds nothing: workflow_dispatch is for a build-only
 # run and never publishes.
 
 on:
@@ -381,14 +380,7 @@ jobs:
     needs: [linux, windows, appimage, android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    # The Gitea mirror moves 14 assets to a distant host and that leg alone
-    # took 20 minutes on the v1.2.25 run -- the old 20-minute limit cancelled
-    # the job with the APK still queued.
-    timeout-minutes: 45
-    # Job-level so the step's `if:` can see it: a step's own `env:` is not part
-    # of the `env` context its condition is evaluated against.
-    env:
-      GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -430,50 +422,3 @@ jobs:
               --verify-tag
           fi
           gh release view "$TAG" --json assets --jq '.assets[].name' | sort
-
-      # The same release on the Gitea side, so both remotes carry the assets of
-      # one tag. Skipped unless the repository defines GITEA_TOKEN (a Gitea
-      # token with write:repository).
-      #
-      # Gitea often lags GitHub: create-release fails with "could not create or
-      # find release" when target_commitish is missing there. Push the tag
-      # (and its objects) first, then upload assets. Soft-fail the mirror so a
-      # Gitea outage never hides a successful GitHub publish.
-      # Soft-fail: GitHub Release is already published above. A lagging or
-      # shallow-rejecting Gitea must not mark the whole publish job failed
-      # (v1.4.5/1.4.6 concluded failure solely on "shallow update not allowed").
-      - name: Sync tag to Gitea
-        if: ${{ env.GITEA_TOKEN != '' }}
-        continue-on-error: true
-        env:
-          CST_GITEA: https://git.whcself.xyz
-          CST_REPO: WHC/Hermit
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          host="${CST_GITEA#https://}"
-          host="${host#http://}"
-          ask="$(mktemp)"
-          trap 'rm -f "$ask"' EXIT
-          printf '%s\n' '#!/bin/sh' \
-            'case "$1" in' \
-            '  *Username*) printf "oauth2\n" ;;' \
-            '  *) printf "%s\n" "$GITEA_TOKEN" ;;' \
-            'esac' >"$ask"
-          chmod 700 "$ask"
-          # Actions checkouts are shallow; Gitea rejects shallow tag updates.
-          git fetch --unshallow --tags 2>/dev/null || git fetch --tags || true
-          echo "==> push $TAG to $CST_GITEA/$CST_REPO"
-          GIT_ASKPASS="$ask" GIT_TERMINAL_PROMPT=0 \
-            git push --force "https://${host}/${CST_REPO}.git" \
-            "refs/tags/${TAG}:refs/tags/${TAG}"
-
-      - name: Mirror to Gitea
-        if: ${{ env.GITEA_TOKEN != '' }}
-        continue-on-error: true
-        env:
-          CST_GITEA: https://git.whcself.xyz
-          CST_REPO: WHC/Hermit
-        run: |
-          bash scripts/release.sh dist/*.tar.gz dist/*.zip \
-            dist/*-setup.exe dist/*.AppImage dist/*.apk

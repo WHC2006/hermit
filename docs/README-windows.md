@@ -220,20 +220,17 @@ scripts/bootstrap_msys2.sh
 
 ### 发布
 
-CI：推 `main` 或 `v*` tag 且 `windows` 任务成功后，自动把 zip、安装包和各自的 `.sha256` 发到
-GitHub Release `vVERSION`（版本来自 `include/cst_version.h`；同名资源替换）。仓库 Secrets
-可设 `RELEASE_TOKEN`（`write:repository`），没有则用 Actions 自带 token。
+CI：推与 `include/cst_version.h` 一致的正式版本 tag `vX.Y.Z` 会触发 `release.yml`，构建全部平台
+安装包（含 Windows zip、NSIS 安装包和各自的 `.sha256`），全部构建成功后统一发布到 GitHub Release。
 
-本地：
+本地手动补传：
 
 ```bash
 scripts/bootstrap_windows.sh
-GITEA_TOKEN=... scripts/release.sh dist/hermit-*-windows-x86_64.zip dist/hermit-*-windows-x86_64-setup.exe
+gh release upload vX.Y.Z --clobber dist/hermit-*-windows-x86_64.zip dist/hermit-*-windows-x86_64-setup.exe
 ```
 
-创建（或复用）`vVERSION` Release，上传给出的文件和旁边的 `.sha256`。token 只从环境变量读取，经 stdin
-交给 curl，不会出现在命令行参数、磁盘或输出里。发版前先 bump `cst_version.h`；推
-`vX.Y.Z` tag 时必须与头文件一致。
+发版前先 bump `cst_version.h`；推 `vX.Y.Z` tag 时必须与头文件一致。
 
 ## 已知限制
 
