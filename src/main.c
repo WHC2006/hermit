@@ -195,8 +195,8 @@ static int list_models(const char *only) {
     shown++;
     printf("\n%s  %s  (%s; key %s)\n", p->name, p->api_base,
            cst_provider_source(p), p->key_env[0] ? p->key_env : "-");
-    char listed[16][128];
-    int nl = cst_provider_models(p, listed, 16);
+    char listed[32][128];
+    int nl = cst_provider_models(p, listed, 32);
     for (int k = 0; k < nl; k++)
       list_one_model(p->name, listed[k],
                      strcmp(listed[k], p->model) == 0 ? "default" : "listed");
@@ -1070,6 +1070,7 @@ int main(int argc, char **argv) {
       cfg.api_base_explicit = 0;
     }
   }
+  int model_explicit = cfg.model[0] != 0;
   if (!cfg.model[0]) {
     const char *env_model = hermit_getenv("MODEL");
     if (!env_model || !env_model[0])
@@ -1182,6 +1183,36 @@ int main(int argc, char **argv) {
   if (!cfg.api_key[0])
     fprintf(stderr, "no API key for %s: enter one in the web UI (/key)\n",
             cfg.provider);
+  /* WorkBuddy: probe /v3/config (fresh cache first) before falling back to
+   * providers.toml. If the preset/saved model is gone from the live list, move
+   * to the preset default or the first live model. */
+  if (!model_explicit && strcmp(cfg.provider, "workbuddy") == 0 &&
+      cfg.api_key[0] && (cfg.headless || web_mode)) {
+    static cst_model_meta_t wlist[512];
+    char werr[256] = "";
+    long wage = 0;
+    int wn = cst_models_cache_load(cfg.provider, wlist, 512, &wage);
+    if (wn <= 0 || wage >= CST_MODELS_CACHE_TTL) {
+      int r = cst_llm_list_models_meta(cfg.api_base, cfg.api_key, wlist, 512,
+                                       werr, sizeof(werr));
+      if (r > 0) {
+        cst_models_cache_save(cfg.provider, cfg.api_base, wlist, r);
+        wn = r;
+      }
+    }
+    if (wn > 0) {
+      int found = 0, pref = 0;
+      for (int i = 0; i < wn; i++) {
+        if (strcmp(wlist[i].id, cfg.model) == 0)
+          found = 1;
+        if (prov && prov->model[0] && strcmp(wlist[i].id, prov->model) == 0)
+          pref = i + 1;
+      }
+      if (!found)
+        snprintf(cfg.model, sizeof(cfg.model), "%s",
+                 pref > 0 ? wlist[pref - 1].id : wlist[0].id);
+    }
+  }
   /* Router presets have no fixed model: take the first one the API lists
    * (the TUI does the same after its /models probe). */
   if (!cfg.model[0] && (cfg.headless || web_mode)) {

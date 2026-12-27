@@ -91,6 +91,21 @@ models = ["hy4-preview", "hy3", "deepseek-v4-flash", "deepseek-v4-pro", "deepsee
 api_style = "openai-compat"
 effort = "passthrough"
 
+# WorkBuddy exported API: personal API key (ck_<id>.<secret>) from ~/.bashrc
+# WORKBUDDY_KEY (or env / saved credentials). The gateway only serves SSE
+# streams, which is what Hermit already sends. Override the endpoint with
+# HERMIT_API_BASE or -b if WorkBuddy changes the export URL.
+# Models are probed live from {origin}/v3/config (the CLI catalog) and cached
+# in <config>/models-cache/workbuddy.json; the list below is the hardcoded
+# fallback snapshot of that catalog when probing fails.
+[providers.workbuddy]
+api_base = "https://www.workbuddy.cn/v2"
+key_env = "WORKBUDDY_KEY"
+default_model = "kimi-k3.2-flash"
+models = ["fast-model", "balanced-model", "deep-model", "hy4std", "hy4.1-flash", "hy4.1-flash-paid", "deepseek-v4.1-flash", "kimi-k3.2-flash", "minimax-m4", "qwen4-max", "glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2", "minimax-m4-highspeed", "space-bunny", "minimax-m3.1-flash", "minimax-m3-pay", "kimi-k3.1-pro-highspeed", "kimi-k3.1-pro", "kimi-k3-2", "kimi-k2.8-preview", "deepseek-v4-pro", "step-5", "mimo-v2.6-pro"]
+api_style = "openai-compat"
+effort = "passthrough"
+
 [[models]]
 match = "deepseek"
 context = 1000000
@@ -331,3 +346,21 @@ context = 204800
 [[models]]
 match = "kinfra-text-embedding"
 context = 32000
+
+[[models]]
+match = "fast-model"
+context = 300000
+vision = true
+reasoning = true
+
+[[models]]
+match = "balanced-model"
+context = 300000
+vision = true
+reasoning = true
+
+[[models]]
+match = "deep-model"
+context = 300000
+vision = true
+reasoning = true

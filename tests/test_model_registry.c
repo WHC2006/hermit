@@ -157,8 +157,8 @@ static void test_user(void) {
                  &caps);
   EXPECT(caps.reasoning_passback && caps.prefix_completion, "caps by name");
 
-  char names[32][128];
-  int n = cst_models_list(NULL, names, 32);
+  char names[128][128];
+  int n = cst_models_list(NULL, names, 128);
   int seen = 0;
   for (int i = 0; i < n; i++)
     seen += strcmp(names[i], "my-vl") == 0;

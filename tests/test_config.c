@@ -108,6 +108,42 @@ static void test_creds(void) {
   CHECK(cst_creds_resolve("deepseek", key, sizeof(key), NULL) != 0);
   unsetenv("GOOGLE_API_KEY");
   unsetenv("GEMINI_API_KEY");
+
+#ifndef _WIN32
+  /* WorkBuddy exported API key in ~/.bashrc: found even when the process
+   * environment lacks it, and overridden by a real process env var. */
+  {
+    char old_home[1024];
+    const char *h = getenv("HOME");
+    snprintf(old_home, sizeof(old_home), "%s", h ? h : "");
+    char bashrc[600];
+    snprintf(bashrc, sizeof(bashrc), "%s/.bashrc", g_dir);
+    FILE *fp = fopen(bashrc, "wb");
+    CHECK(fp != NULL);
+    fputs("[[ $- != *i* ]] && return\n"
+          "# export WORKBUDDY_KEY=ck_commented\n"
+          "export WORKBUDDY_KEY='ck_bashrc.secret'\n"
+          "WORKBUDDY_KEY=\"ck_bashrc.last\"  # last wins\n",
+          fp);
+    fclose(fp);
+    setenv("HOME", g_dir, 1);
+    unsetenv("WORKBUDDY_KEY");
+    unsetenv("HERMIT_WORKBUDDY_KEY");
+    unsetenv("CST_WORKBUDDY_KEY");
+    CHECK(cst_creds_resolve("workbuddy", key, sizeof(key), &from) == 0);
+    CHECK(strcmp(key, "ck_bashrc.last") == 0);
+    CHECK(from && strcmp(from, "WORKBUDDY_KEY") == 0);
+    setenv("WORKBUDDY_KEY", "ck_from_env", 1);
+    CHECK(cst_creds_resolve("workbuddy", key, sizeof(key), &from) == 0);
+    CHECK(strcmp(key, "ck_from_env") == 0);
+    unsetenv("WORKBUDDY_KEY");
+    if (old_home[0])
+      setenv("HOME", old_home, 1);
+    else
+      unsetenv("HOME");
+    unlink(bashrc);
+  }
+#endif
 }
 
 static void test_settings(void) {

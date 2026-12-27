@@ -221,6 +221,93 @@ int main(void) {
   n = cst_llm_list_models(base, "sk-test", ids, 8, err, sizeof(err));
   CHECK(n == -1);
 
+  /* --- WorkBuddy live catalog probe via /v3/config ----------------------- */
+  const cst_provider_t *wb = cst_provider_find("workbuddy");
+  CHECK(wb != NULL);
+  char fb[32][128];
+  int nfb = cst_provider_models(wb, fb, 32);
+  CHECK(nfb == 26); /* hardcoded fallback snapshot */
+  int has_def = 0;
+  for (int i = 0; i < nfb; i++)
+    if (strcmp(fb[i], wb->model) == 0)
+      has_def = 1;
+  CHECK(has_def);
+
+  g_responses[0] = RESP("200 OK",
+      "{\"code\":0,\"data\":{"
+      "\"models\":["
+      "{\"id\":\"m-a\",\"contextWindow\":128000,\"supportsImages\":false},"
+      "{\"id\":\"m-b\",\"maxInputTokens\":200000,\"supportsImages\":true},"
+      "{\"id\":\"extra-tool\",\"supportsToolCall\":true},"
+      "{\"id\":\"hunyuan-image-alpha\",\"tags\":[\"text-to-image\"]}],"
+      "\"agents\":["
+      "{\"name\":\"craft\",\"models\":[\"m-x\"]},"
+      "{\"name\":\"cli\",\"models\":[\"m-b\",\"m-a\",\"unknown-id\",\"m-b\"]}]}}");
+  g_responses[1] = RESP("401 Unauthorized", "{\"error\":\"bad key\"}");
+  /* No `cli` agent: filter data.models down to chat/tool entries. */
+  g_responses[2] = RESP("200 OK",
+      "{\"code\":0,\"data\":{"
+      "\"models\":["
+      "{\"id\":\"t1\",\"supportsToolCall\":true,\"maxInputTokens\":64000},"
+      "{\"id\":\"t2\",\"supportsToolCall\":false},"
+      "{\"id\":\"img1\",\"supportsToolCall\":true,\"tags\":[\"text-to-image\"]},"
+      "{\"id\":\"codewise-jump\",\"supportsToolCall\":true}],"
+      "\"agents\":[]}}");
+  g_responses[3] = RESP("500 Internal Server Error", "{}");
+  g_responses[4] = RESP("200 OK", "{\"data\":[{\"id\":\"proxy-m1\"}]}");
+  g_responses[5] = RESP("500 Internal Server Error", "{}");
+  g_responses[6] = RESP("500 Internal Server Error", "{}");
+  g_nresp = 7;
+  int wb_port = start_server();
+  pthread_t wb_th;
+  CHECK(pthread_create(&wb_th, NULL, serve, NULL) == 0);
+
+  char wb_base[64];
+  snprintf(wb_base, sizeof(wb_base), "http://127.0.0.1:%d/v2", wb_port);
+  cst_model_meta_t wmeta[8];
+  n = cst_llm_list_models_meta(wb_base, "ck-test", wmeta, 8, err, sizeof(err));
+  CHECK(n == 3);
+  CHECK(strcmp(wmeta[0].id, "m-b") == 0 && wmeta[0].context == 200000 &&
+        wmeta[0].vision == 1);
+  CHECK(strcmp(wmeta[1].id, "m-a") == 0 && wmeta[1].context == 128000 &&
+        wmeta[1].vision == 0);
+  CHECK(strcmp(wmeta[2].id, "unknown-id") == 0 && wmeta[2].vision == -1);
+  CHECK(strncmp(g_request, "GET /v3/config ", 15) == 0);
+  CHECK(strstr(g_request, "Authorization: Bearer ck-test") != NULL);
+  CHECK(strstr(g_request, "User-Agent: WorkBuddy/") != NULL &&
+        strstr(g_request, "CLI/") != NULL);
+
+  /* Auth rejection is reported as such without trying GET /models. */
+  n = cst_llm_list_models(wb_base, "ck-bad", ids, 8, err, sizeof(err));
+  CHECK(n == CST_MODELS_AUTH);
+
+  /* Missing cli agent: filter data.models by tool support / media tags. */
+  n = cst_llm_list_models_meta(wb_base, "ck-test", wmeta, 8, err, sizeof(err));
+  CHECK(n == 1 && strcmp(wmeta[0].id, "t1") == 0 && wmeta[0].context == 64000);
+
+  /* A custom /v2 proxy that does not serve /v3/config falls back to /models. */
+  n = cst_llm_list_models(wb_base, "ck-test", ids, 8, err, sizeof(err));
+  CHECK(n == 1 && strcmp(ids[0], "proxy-m1") == 0);
+  CHECK(strncmp(g_request, "GET /v2/models ", 15) == 0);
+
+  /* Probed list saved to cache overrides model metadata for lookups. */
+  CHECK(cst_models_cache_save("workbuddy", "https://www.workbuddy.cn/v2",
+                              wmeta, 1) == 0);
+  cst_model_meta_t loaded[4];
+  long age = -1;
+  int nc = cst_models_cache_load("workbuddy", loaded, 4, &age);
+  CHECK(nc == 1 && strcmp(loaded[0].id, "t1") == 0 && age >= 0 && age < 60);
+  cst_model_info_t mi;
+  cst_model_info("workbuddy", "t1", &mi);
+  CHECK(mi.context == 64000);
+
+  /* Both endpoints failing -> error (caller uses built-in fallback list). */
+  n = cst_llm_list_models(wb_base, "ck-test", ids, 8, err, sizeof(err));
+  CHECK(n == -1 && err[0]);
+
+  pthread_join(wb_th, NULL);
+  test_sock_close(g_listen);
+
   test_rmrf(cfgdir);
   puts("test_models: ok");
   return 0;

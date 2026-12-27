@@ -58,7 +58,7 @@ Useful flags:
 
 | Flag | Meaning |
 |---|---|
-| `-P, --provider` | `minimax` (default), `deepseek`, `kimi`, `kimi-code`, `openai`, `anthropic`, `gemini` (native), `gemini-openai`, `teamorouter`, `tokenhub` |
+| `-P, --provider` | `minimax` (default), `deepseek`, `kimi`, `kimi-code`, `openai`, `anthropic`, `gemini` (native), `gemini-openai`, `teamorouter`, `tokenhub`, `workbuddy` |
 | `-m, --model` | model name for the provider |
 | `-A, --approval` | `ask`, `auto` (default), `yolo` |
 | `-w, --workspace` | project directory (default: current) |
@@ -152,7 +152,14 @@ Cross builds: `scripts/package_linux.sh x86_64|x86|aarch64`,
   with password-derived keys and revision ordering.
 
 Provider presets cover the OpenAI-compatible endpoints of MiniMax, DeepSeek,
-Kimi, OpenAI, Gemini, TeamoRouter and Tencent TokenHub. Built-in data lives in
+Kimi, OpenAI, Gemini, TeamoRouter, Tencent TokenHub and WorkBuddy's exported
+API (`workbuddy`, `https://www.workbuddy.cn/v2`). For `workbuddy`, the key is
+a personal API key (`ck_<id>.<secret>`) read from `WORKBUDDY_KEY` — including
+`export WORKBUDDY_KEY=...` in `~/.bashrc` when Hermit runs outside an
+interactive shell — or saved via `/key`. Its model list is probed live from
+`{origin}/v3/config` (cached in `<config>/models-cache/workbuddy.json`) and
+falls back to the 26 built-in models in `providers.toml` when probing fails.
+Built-in data lives in
 `src/providers.toml` (embedded); override or add providers in
 `<config>/providers.toml`. Legacy `<config>/models.json` is still read at
 lower precedence.

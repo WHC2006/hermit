@@ -22,7 +22,7 @@ const char *cst_models_builtin(void) { return BUILTIN; }
 const char *cst_models_builtin_json(void) { return BUILTIN; }
 
 #define MAX_PROV 32
-#define MAX_PMODELS 16
+#define MAX_PMODELS 32
 #define MAX_RULES 256
 
 typedef struct {

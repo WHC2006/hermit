@@ -2484,6 +2484,178 @@ int cst_llm_list_models(const char *api_base, const char *api_key,
   return n;
 }
 
+/* 0 on completed HTTP exchange (status in *http_out), -1 on transport error. */
+static int models_http_get(const char *url, const char *api_key,
+                           const char *user_agent, cst_buf_t *body,
+                           long *http_out, char *err, size_t err_sz) {
+  CURL *curl = curl_easy_init();
+  if (!curl) {
+    snprintf(err, err_sz, "curl init failed");
+    return -1;
+  }
+  cst_curl_apply_ca(curl);
+  struct curl_slist *hdrs = curl_slist_append(NULL, "Accept: application/json");
+  char auth[1024];
+  if (api_key && api_key[0]) {
+    snprintf(auth, sizeof(auth), "Authorization: Bearer %s", api_key);
+    hdrs = curl_slist_append(hdrs, auth);
+  }
+  curl_easy_setopt(curl, CURLOPT_URL, url);
+  curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, models_write_cb);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, body);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+  if (user_agent && user_agent[0])
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent);
+  CURLcode rc = curl_easy_perform(curl);
+  long http = 0;
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
+  curl_slist_free_all(hdrs);
+  curl_easy_cleanup(curl);
+  memset(auth, 0, sizeof(auth));
+  *http_out = http;
+  if (rc != CURLE_OK) {
+    snprintf(err, err_sz, "curl: %s", curl_easy_strerror(rc));
+    return -1;
+  }
+  return 0;
+}
+
+/* WorkBuddy's gateway has no GET /v2/models (404); its live model list is the
+ * cloud product config GET {origin}/v3/config. The server only returns the
+ * coding model catalog (`agents: ["cli"]`) when the UA carries `CLI/`. */
+static int workbuddy_base_origin(const char *api_base, char *origin,
+                                 size_t origin_sz, int *is_wb_host) {
+  *is_wb_host = 0;
+  origin[0] = 0;
+  if (!api_base || !api_base[0])
+    return 0;
+  const char *scheme = strstr(api_base, "://");
+  if (!scheme)
+    return 0;
+  const char *host = scheme + 3;
+  const char *slash = strchr(host, '/');
+  const char *host_end = slash ? slash : api_base + strlen(api_base);
+  size_t hlen = (size_t)(host_end - host);
+  if ((hlen == 12 && strncmp(host, "workbuddy.cn", 12) == 0) ||
+      (hlen > 12 && strncmp(host_end - 13, ".workbuddy.cn", 13) == 0))
+    *is_wb_host = 1;
+  /* A custom proxy may keep WorkBuddy's /v2 path on another host. */
+  if (!*is_wb_host && (!slash || strcmp(slash, "/v2") != 0))
+    return 0;
+  size_t olen = (size_t)(host_end - api_base);
+  if (olen == 0 || olen >= origin_sz)
+    return 0;
+  memcpy(origin, api_base, olen);
+  origin[olen] = 0;
+  return 1;
+}
+
+static const cJSON *wb_find_model(const cJSON *models, const char *id) {
+  if (!cJSON_IsArray(models) || !id)
+    return NULL;
+  const cJSON *it;
+  cJSON_ArrayForEach(it, models) {
+    const cJSON *mid = cJSON_GetObjectItemCaseSensitive(it, "id");
+    if (cJSON_IsString(mid) && strcmp(mid->valuestring, id) == 0)
+      return it;
+  }
+  return NULL;
+}
+
+static int wb_media_tag(const cJSON *it) {
+  const cJSON *tags = cJSON_GetObjectItemCaseSensitive(it, "tags");
+  if (!cJSON_IsArray(tags))
+    return 0;
+  const cJSON *t;
+  cJSON_ArrayForEach(t, tags) {
+    if (cJSON_IsString(t) && t->valuestring &&
+        (strstr(t->valuestring, "image") || strstr(t->valuestring, "video") ||
+         strstr(t->valuestring, "completion")))
+      return 1;
+  }
+  return 0;
+}
+
+static int wb_add_model(cst_model_meta_t *out, int n, int max_out,
+                        const char *id, const cJSON *it) {
+  if (!id || !id[0] || n >= max_out || strlen(id) >= sizeof(out->id))
+    return n;
+  if (!model_id_is_chat(id))
+    return n;
+  for (int i = 0; i < n; i++)
+    if (strcmp(out[i].id, id) == 0)
+      return n;
+  memset(&out[n], 0, sizeof(out[n]));
+  out[n].vision = -1;
+  snprintf(out[n].id, sizeof(out[n].id), "%s", id);
+  if (cJSON_IsObject(it)) {
+    const cJSON *ctx = cJSON_GetObjectItemCaseSensitive(it, "maxInputTokens");
+    if (!cJSON_IsNumber(ctx) || ctx->valuedouble <= 0)
+      ctx = cJSON_GetObjectItemCaseSensitive(it, "contextWindow");
+    if (cJSON_IsNumber(ctx) && ctx->valuedouble > 0)
+      out[n].context = (long)ctx->valuedouble;
+    const cJSON *vis = cJSON_GetObjectItemCaseSensitive(it, "supportsImages");
+    if (cJSON_IsBool(vis))
+      out[n].vision = cJSON_IsTrue(vis) ? 1 : 0;
+  }
+  return n + 1;
+}
+
+/* Prefer the curated `cli` agent model order; fall back to chat-tool models
+ * in data.models when that agent entry is absent. */
+static int parse_workbuddy_config(const char *json, cst_model_meta_t *out,
+                                  int max_out) {
+  cJSON *root = cJSON_Parse(json ? json : "");
+  if (!root)
+    return -1;
+  const cJSON *code = cJSON_GetObjectItemCaseSensitive(root, "code");
+  const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
+  int n = -1;
+  if (cJSON_IsObject(data) &&
+      (!cJSON_IsNumber(code) || code->valuedouble == 0)) {
+    const cJSON *models = cJSON_GetObjectItemCaseSensitive(data, "models");
+    const cJSON *agents = cJSON_GetObjectItemCaseSensitive(data, "agents");
+    n = 0;
+    const cJSON *ag;
+    cJSON_ArrayForEach(ag, agents) {
+      const cJSON *name = cJSON_GetObjectItemCaseSensitive(ag, "name");
+      if (!cJSON_IsString(name) || strcmp(name->valuestring, "cli") != 0)
+        continue;
+      const cJSON *ids = cJSON_GetObjectItemCaseSensitive(ag, "models");
+      const cJSON *id;
+      cJSON_ArrayForEach(id, ids) {
+        if (!cJSON_IsString(id) || !id->valuestring)
+          continue;
+        n = wb_add_model(out, n, max_out, id->valuestring,
+                         wb_find_model(models, id->valuestring));
+      }
+      break;
+    }
+    if (n == 0 && cJSON_IsArray(models)) {
+      const cJSON *it;
+      cJSON_ArrayForEach(it, models) {
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
+        if (!cJSON_IsString(id) || !id->valuestring)
+          continue;
+        if (cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(it,
+                                                         "supportsToolCall")) ||
+            wb_media_tag(it) || strncmp(id->valuestring, "codewise-", 9) == 0 ||
+            strncmp(id->valuestring, "completion", 10) == 0)
+          continue;
+        n = wb_add_model(out, n, max_out, id->valuestring, it);
+      }
+    }
+    if (n <= 0)
+      n = -1;
+  }
+  cJSON_Delete(root);
+  return n;
+}
+
 int cst_llm_list_models_meta(const char *api_base, const char *api_key,
                              cst_model_meta_t *out, int max_out, char *err,
                              size_t err_sz) {
@@ -2497,12 +2669,46 @@ int cst_llm_list_models_meta(const char *api_base, const char *api_key,
     snprintf(err, err_sz, "bad request");
     return -1;
   }
+  char origin[600], cfg_url[700], err_keep[256] = "";
+  int is_wb_host = 0;
+  if (workbuddy_base_origin(api_base, origin, sizeof(origin), &is_wb_host)) {
+    snprintf(cfg_url, sizeof(cfg_url), "%s/v3/config", origin);
+    cst_buf_t body = {0};
+    long http = 0;
+    int grc = models_http_get(cfg_url, api_key,
+                              "WorkBuddy/5.11.8 CLI/2.176.0", &body, &http,
+                              err, err_sz);
+    int n = -1;
+    if (grc == 0) {
+      if (http == 401 || http == 403) {
+        snprintf(err, err_sz, "HTTP %ld: the API key was rejected", http);
+        cst_buf_free(&body);
+        return CST_MODELS_AUTH;
+      }
+      if (http < 400) {
+        n = parse_workbuddy_config(body.buf ? body.buf : "", out, max_out);
+        if (n <= 0)
+          snprintf(err, err_sz, "unexpected /v3/config response");
+      } else {
+        snprintf(err, err_sz, "HTTP %ld from %s", http, cfg_url);
+      }
+    }
+    cst_buf_free(&body);
+    if (n > 0)
+      return n;
+    /* WorkBuddy itself has no /models route; report the /v3/config failure so
+     * callers fall back to their built-in model list. A custom /v2 proxy may
+     * still implement /models, so try that below. */
+    if (is_wb_host)
+      return n;
+    snprintf(err_keep, sizeof(err_keep), "%s", err);
+  }
+
   CURL *curl = curl_easy_init();
   if (!curl) {
     snprintf(err, err_sz, "curl init failed");
     return -1;
   }
-  cst_curl_apply_ca(curl);
   char url[1024];
   size_t bl = strlen(api_base);
   while (bl && api_base[bl - 1] == '/')
@@ -2537,7 +2743,10 @@ int cst_llm_list_models_meta(const char *api_base, const char *api_key,
     snprintf(err, err_sz, "HTTP %ld: the API key was rejected", http);
     n = CST_MODELS_AUTH;
   } else if (http >= 400) {
-    snprintf(err, err_sz, "HTTP %ld from %s", http, url);
+    if (err_keep[0])
+      snprintf(err, err_sz, "%s", err_keep);
+    else
+      snprintf(err, err_sz, "HTTP %ld from %s", http, url);
   } else {
     n = parse_models(body.buf ? body.buf : "", out, max_out);
     if (n < 0)

@@ -148,6 +148,75 @@ static const char *key_env_alias(const char *provider) {
   return NULL;
 }
 
+/* Non-interactive shells and desktop launchers never source ~/.bashrc (and
+ * many .bashrc files return early for non-interactive shells anyway), so a
+ * key exported there — e.g. WorkBuddy's exported WORKBUDDY_KEY — is missing
+ * from getenv(). Read a simple `export KEY=...` assignment from ~/.bashrc as
+ * a last-resort fallback without executing shell code. */
+static int key_from_bashrc(const char *key_env, char *out, size_t out_sz) {
+#ifdef _WIN32
+  (void)key_env;
+  (void)out;
+  (void)out_sz;
+  return -1;
+#else
+  const char *home = getenv("HOME");
+  if (!home || !home[0] || !key_env || !key_env[0])
+    return -1;
+  char path[OS_PATH_MAX];
+  if (snprintf(path, sizeof(path), "%s/.bashrc", home) >= (int)sizeof(path))
+    return -1;
+  FILE *fp = fopen(path, "rb");
+  if (!fp)
+    return -1;
+  size_t kl = strlen(key_env);
+  char line[2048];
+  int found = 0;
+  while (fgets(line, sizeof(line), fp)) {
+    const char *p = line;
+    while (*p == ' ' || *p == '\t')
+      p++;
+    if (*p == '#')
+      continue;
+    if (strncmp(p, "export", 6) == 0 && (p[6] == ' ' || p[6] == '\t')) {
+      p += 6;
+      while (*p == ' ' || *p == '\t')
+        p++;
+    }
+    if (strncmp(p, key_env, kl) != 0)
+      continue;
+    const char *v = p + kl;
+    while (*v == ' ' || *v == '\t')
+      v++;
+    if (*v != '=')
+      continue;
+    v++;
+    while (*v == ' ' || *v == '\t')
+      v++;
+    char val[1024];
+    size_t n = 0;
+    if (*v == '"' || *v == '\'') {
+      char q = *v++;
+      while (*v && *v != q && *v != '\n' && n + 1 < sizeof(val))
+        val[n++] = *v++;
+      if (*v != q)
+        continue; /* unterminated quote */
+    } else {
+      while (*v && *v != ' ' && *v != '\t' && *v != '\r' && *v != '\n' &&
+             *v != '#' && *v != ';' && n + 1 < sizeof(val))
+        val[n++] = *v++;
+    }
+    val[n] = 0;
+    if (n > 0 && n < out_sz) {
+      memcpy(out, val, n + 1);
+      found = 1; /* keep scanning so the last assignment wins, like bash */
+    }
+  }
+  fclose(fp);
+  return found ? 0 : -1;
+#endif
+}
+
 int cst_creds_resolve(const char *provider, char *out, size_t out_sz,
                       const char **from) {
   if (from)
@@ -171,6 +240,11 @@ int cst_creds_resolve(const char *provider, char *out, size_t out_sz,
       env = getenv(alt);
     if (env && env[0]) {
       snprintf(out, out_sz, "%s", env);
+      if (from)
+        *from = p->key_env;
+      return 0;
+    }
+    if (key_from_bashrc(p->key_env, out, out_sz) == 0) {
       if (from)
         *from = p->key_env;
       return 0;

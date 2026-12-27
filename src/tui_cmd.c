@@ -307,12 +307,28 @@ static void cmd_model(tui_t *t, char *arg, int *quit) {
       else
         status_idle(t);
     }
+    if (strcmp(cfg->provider, "workbuddy") == 0 && cfg->api_key[0]) {
+      /* Probe first for WorkBuddy; on failure keep cached/built-in entries. */
+      char err[256];
+      char got[AM_MAX][128];
+      int r = cst_ps_fetch(cfg->provider, cfg->api_base, cfg->api_key, got,
+                           AM_MAX, err, sizeof(err));
+      if (r > 0) {
+        memcpy(names, got, (size_t)r * sizeof(names[0]));
+        na = r;
+        am_store(cfg->provider, na, names, "");
+      } else if (na < 0 && cfg->model[0]) {
+        am_store(cfg->provider, -1, NULL, err);
+      }
+    }
     if (na < 0)
       na = 0;
     for (int i = 0; i < na; i++)
       model_label(cfg->provider, names[i], 1, labels[i], 128);
-    char builtin[32][128];
-    int nb = cst_models_list(cfg->model, builtin, 32);
+    char builtin[128][128];
+    int nb = 0;
+    if (!(na > 0 && strcmp(cfg->provider, "workbuddy") == 0))
+      nb = cst_models_list(cfg->model, builtin, 128);
     int n = na;
     for (int i = 0; i < nb && n < AM_MAX + 32; i++) {
       int dup = 0;

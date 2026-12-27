@@ -141,8 +141,14 @@ int cst_ps_models(const cst_agent_config_t *cfg, int refresh,
     out[n].api = 1;
     cst_model_info(cfg->provider, ids[i], &out[n].info);
   }
-  char builtin[32][128];
-  int nb = cst_models_list(cfg->model, builtin, 32);
+  /* WorkBuddy already probed its live catalog: show only that list, using
+   * the built-in models as a fallback when the probe did not return one. */
+  if (na > 0 && strcmp(cfg->provider, "workbuddy") == 0) {
+    free(ids);
+    return n;
+  }
+  char builtin[128][128];
+  int nb = cst_models_list(cfg->model, builtin, 128);
   for (int i = 0; i < nb && n < max; i++) {
     int dup = 0;
     for (int k = 0; k < na && !dup; k++)
