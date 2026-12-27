@@ -3,6 +3,28 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.5.4 — 2026-12-27
+
+WorkBuddy exported API provider and the `after_answer` hook.
+
+- Added the `workbuddy` provider preset (`https://www.workbuddy.cn/v2`) for
+  WorkBuddy's exported personal API keys (`ck_<id>.<secret>`). The key is read
+  from `WORKBUDDY_KEY`, saved credentials, or `export WORKBUDDY_KEY=...` in
+  `~/.bashrc` (useful when the shell is non-interactive and `.bashrc` returns
+  early). Both text streaming and tool calling run over the SSE-only
+  `/v2/chat/completions` endpoint.
+- WorkBuddy model lists are probed live from `{origin}/v3/config` (CLI catalog
+  with `maxInputTokens` / `supportsImages` metadata) and cached in
+  `<config>/models-cache/workbuddy.json`. A hardcoded snapshot of the 26 CLI
+  models in `providers.toml` is used as fallback when probing fails; when
+  probing succeeds, pickers and startup model selection use the live list.
+- Added the `after_answer` hook (both `plugin.json` shell hooks and `.hmpk`
+  Lua package hooks): it runs before a tool-free final answer ends the turn,
+  can rewrite the output, or return `retry` to continue the same turn (up to 8
+  retries per turn), with optional per-retry `effort` override and `shadow`
+  mode that keeps the rejected answer out of session history. `turn_begin`
+  remains observation-only.
+
 ## 1.5.3 — 2026-12-21
 
 WebUI composer and package-contribution improvements.
