@@ -530,10 +530,24 @@ int cst_tool_run_shell_ex(const char *workspace_root,
   if (os_realpath(workspace_root, root_real, sizeof(root_real)) != 0)
     return tool_set_result(r, "error: bad workspace", 1);
 
+  /* Honor timeout_s / timeout_ms here too: non-runtime callers (including
+   * sub-agents and compact==0 contexts) otherwise ignore the parameter and
+   * run with no timeout at all. */
+  long tms = tool_arg_long(call, "timeout_ms", 0);
+  long ts = tool_arg_long(call, "timeout_s", 0);
+  int prev_timeout = os_get_run_timeout();
+  int eff_timeout = 0;
+  if (tms > 0)
+    eff_timeout = (int)((tms + 999) / 1000);
+  else if (ts > 0)
+    eff_timeout = (int)ts;
+  if (eff_timeout > 0)
+    os_set_run_timeout(eff_timeout);
   os_run_result_t rr = {0};
   int rc = sandboxed
                ? cst_sandbox_run_shell(root_real, cmd, SHELL_OUT_MAX, &rr)
                : os_run_shell_c(root_real, cmd, SHELL_OUT_MAX, &rr);
+  os_set_run_timeout(prev_timeout);
   if (rc != 0) {
     os_run_result_free(&rr);
     return tool_set_result(r, "error: shell exec failed", 1);

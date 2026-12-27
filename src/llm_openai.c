@@ -2107,6 +2107,9 @@ int cst_llm_openai_chat_stream(const cst_llm_request_t *req, char *err,
   const int retry_429_max = cst_retry_429_default();
   const long body_tokens = body ? (long)(strlen(body) / 4) : 0;
   int n429 = 0;
+  int ever_emitted = 0; /* sticky across sse_reset(): once any delta/tool reaches
+                         * the caller, re-sending the request would duplicate
+                         * text or replay side effects. */
   for (int attempt = 0;; attempt++) {
     if (req->request_gate && !req->request_gate(req->request_gate_ud)) {
       snprintf(err, err_sz, "budget: worker request budget exhausted");
@@ -2193,7 +2196,9 @@ int cst_llm_openai_chat_stream(const cst_llm_request_t *req, char *err,
      * one second (the old behaviour) spends the same budget again and fails
      * the turn, so wait out Retry-After -- or a long exponential backoff when
      * the gateway sends none -- with a budget of its own. */
-    if (http == 429 && !s.emitted_any && n429 < retry_429_max &&
+    if (s.emitted_any)
+      ever_emitted = 1;
+    if (http == 429 && !ever_emitted && n429 < retry_429_max &&
         !flag_set(req->cancel_flag)) {
       /* The ceiling was already learned from the accepted traffic above;
        * wait for room inside it -- a retry into the same saturated minute is
@@ -2221,28 +2226,32 @@ int cst_llm_openai_chat_stream(const cst_llm_request_t *req, char *err,
         break;
       continue;
     }
-    if (!s.emitted_any && attempt < LLM_MAX_RETRIES && retryable(rc, http)) {
+    if (!ever_emitted && attempt < LLM_MAX_RETRIES && retryable(rc, http)) {
       st->retries++;
       sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
       continue;
     }
-    /* Truncated stream: the gateway (TokenHub does this on long reasoning
-     * runs) closed the connection mid-run -- bytes arrived, no [DONE] and no
-     * finish_reason, so the turn would silently hang forever. Treat a clean
-     * transport end without a completion marker like a network error and
-     * retry. Nothing is emitted on the dead attempt: the caller sees the
-     * retry, not a half answer, because emitted deltas from the aborted run
-     * have already flowed to the UI -- only attempt 0 can hit this branch
-     * cleanly, so surface what happened through the status hook. */
+    /* Truncated stream (no [DONE] and no finish_reason). Only retry when the
+     * dead attempt emitted nothing to the caller: once deltas or tool calls
+     * have been delivered (including eager tool side effects), a blind retry
+     * appends a second answer onto the first and repeats tool calls. Fail
+     * loudly with ret=-1 so finish: also skips flushing partial tool slots. */
     if (rc == CURLE_OK && http < 400 && !s.done && !s.stopped &&
-        attempt < LLM_MAX_RETRIES && !flag_set(req->cancel_flag)) {
-      st->retries++;
+        !flag_set(req->cancel_flag)) {
+      if (ever_emitted) {
+        snprintf(err, err_sz, "api: stream cut off after partial output");
+        ret = -1;
+        break;
+      }
       st->error[0] = 0;
       snprintf(st->error, sizeof(st->error),
                "stream cut off before completion (attempt %d/%d)", attempt + 1,
                LLM_MAX_RETRIES + 1);
-      sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
-      continue;
+      if (attempt < LLM_MAX_RETRIES) {
+        st->retries++;
+        sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
+        continue;
+      }
     }
     if (rc != CURLE_OK) {
       snprintf(err, err_sz, "curl: %s", curl_easy_strerror(rc));

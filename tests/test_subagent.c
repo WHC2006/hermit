@@ -242,7 +242,7 @@ static void handle(test_sock_t fd, const char *body_txt) {
       /* the verify case: give it the problem only, never a derivation */
       const char *calls[] = {
           "task", "{\"description\":\"re-solve\",\"prompt\":\"Solve problem C\","
-                  "\"agent\":\"verify\"}"};
+                  "\"agent\":\"math-verify\"}"};
       reply_calls(fd, calls, 1);
     } else if (strcmp(last_role, "user") == 0 && strstr(user, "cancel test")) {
       const char *calls[] = {
@@ -424,19 +424,24 @@ int main(void) {
   /* roles */
   cst_agent_role_t roles[CST_ROLES_MAX];
   int nr = cst_roles_list(ws, roles, CST_ROLES_MAX);
-  CHECK(nr == 5, "four built-ins + reviewer (explore overridden)");
-  CHECK(nr == 5 && strcmp(roles[0].name, "general") == 0 &&
-            strcmp(roles[4].name, "reviewer") == 0 &&
-            strcmp(roles[4].tools, ",read_file,grep,") == 0 &&
-            roles[4].read_only && roles[4].max_steps == 4 &&
-            strcmp(roles[4].prompt, "Review carefully.\n") == 0,
+  CHECK(nr == 6, "five built-ins + reviewer (explore overridden)");
+  CHECK(nr == 6 && strcmp(roles[0].name, "general") == 0 &&
+            strcmp(roles[5].name, "reviewer") == 0 &&
+            strcmp(roles[5].tools, ",read_file,grep,") == 0 &&
+            roles[5].read_only && roles[5].max_steps == 4 &&
+            strcmp(roles[5].prompt, "Review carefully.\n") == 0,
         "custom role parsed");
-  /* verify is a built-in review role: read-only, or it could "check" the
-   * first derivation by quietly editing it. */
-  CHECK(nr == 5 && strcmp(roles[3].name, "verify") == 0 && roles[3].read_only &&
-            strcmp(roles[3].source, "builtin") == 0,
-        "verify is a built-in read-only role");
-  CHECK(nr == 5 && strcmp(roles[1].name, "explore") == 0 &&
+  /* verify is a built-in read-only verifier: read-only so it cannot quietly
+   * edit the work it checks. */
+  CHECK(nr == 6 && strcmp(roles[3].name, "verify") == 0 && roles[3].read_only &&
+            strcmp(roles[3].source, "builtin") == 0 &&
+            roles[3].prompt && !strstr(roles[3].prompt, "derivation.md"),
+        "verify is a general code verifier, not math-only blind re-solver");
+  CHECK(nr == 6 && strcmp(roles[4].name, "math-verify") == 0 &&
+            roles[4].read_only && roles[4].prompt &&
+            strstr(roles[4].prompt, "derivation.md"),
+        "math-verify keeps the blind math re-solve contract");
+  CHECK(nr == 6 && strcmp(roles[1].name, "explore") == 0 &&
             strcmp(roles[1].source, "workspace") == 0 &&
             strcmp(roles[1].desc, "Custom explorer.") == 0,
         "workspace overrides a built-in");
@@ -534,7 +539,7 @@ int main(void) {
   memset(&r, 0, sizeof(r));
   cst_tool_run(&ctx, &c, &r);
   CHECK(r.exit_code == 1 && r.out &&
-            strstr(r.out, "available: general, explore, plan, verify, reviewer"),
+            strstr(r.out, "available: general, explore, plan, verify, math-verify, reviewer"),
         "unknown role lists the roles");
   cst_tool_result_free(&r);
   cst_agent_config_mut(a)->depth = 1;

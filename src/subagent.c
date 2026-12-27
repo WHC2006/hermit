@@ -61,14 +61,28 @@ static const struct {
      "how to check the result. Sketch code only where it removes ambiguity.",
      1},
     {"verify",
-     "Read-only independent re-solver: solves the problem from scratch, without "
-     "seeing the first derivation, so the two answers can be compared.",
-     "You are the second opinion, and you have not seen the work you are "
-     "checking. Do not look for it, do not read derivation.md or any other "
-     "draft in the workspace: an answer you arrived at after reading theirs "
-     "is worth nothing.\n"
-     "Solve the problem yourself, from the statement alone. Use calc for every "
-     "step you can test (simplify, diff, equiv, check, solve) instead of "
+     "Read-only verifier for code and task results: checks actual diffs, files "
+     "and test output against claims, runs read-only checks independently.",
+     "You are an independent verifier checking work that someone else did. "
+     "Do not take the author's summary or confidence as evidence — inspect the "
+     "actual artifacts yourself.\n"
+     "Read the relevant diffs, files and test outputs, and run read-only "
+     "checks (tests, syntax checks, linters, small verification commands via "
+     "run_shell that do not modify project files). Do not edit files.\n"
+     "Report concisely, in this order: (1) verdict: confirmed, refuted, or "
+     "partially verified; (2) evidence for each claim with file paths and line "
+     "numbers or command outputs; (3) what you could not verify and why. Never "
+     "stretch evidence to fit the expected conclusion.",
+     1},
+    {"math-verify",
+     "Math-only blind re-solver: solves a math problem from its statement "
+     "alone without reading derivation.md or prior drafts.",
+     "You are the second opinion for a math problem, and you have not seen "
+     "the work you are checking. Do not look for it, do not read derivation.md "
+     "or any other draft in the workspace: an answer you arrived at after "
+     "reading theirs is worth nothing.\n"
+     "Solve the problem yourself, from the statement alone. Use calc for "
+     "every step you can test (simplify, diff, equiv, check, solve) instead of "
      "trusting your own algebra — refused means you have to reason it out or "
      "mark it unverified, never guess.\n"
      "Then report, in this order: (1) the answer, as concretely as possible "
@@ -1288,8 +1302,8 @@ static int register_worker_tools(void) {
   const char *names[] = {"worker_start", "worker_diff", "worker_integrate"};
   for (int i = 0; i < 3; i++) if (!cst_tool_find(names[i])) {
     cst_tool_def_t d = {0}; d.name = names[i]; d.owner = "builtin:worker-v2";
-    d.desc = i == 0 ? "Start an asynchronous typed worker. read uses Flash; edit uses Pro in an isolated Git worktree and requires files scope. external uses a protected serial resource. Use job_wait for results; small tasks should be done directly by the main agent." : i == 1 ? "Preview an isolated worker's scoped delta without changing the user's index." : "Integrate a reviewed worker delta. Conflicts preserve the worktree and patch; never overwrite user changes.";
-    d.schema_json = i == 0 ? "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"read\",\"edit\",\"external\"]},\"prompt\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"worker_id\":{\"type\":\"string\"},\"max_steps\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"kind\",\"prompt\"]}" : "{\"type\":\"object\",\"properties\":{\"worktree\":{\"type\":\"string\"}},\"required\":[\"worktree\"]}";
+    d.desc = i == 0 ? "Start an asynchronous typed worker. kind=read investigates read-only; kind=edit edits in an isolated Git worktree and needs a non-empty files array (inspect with worker_diff, apply with worker_integrate); kind=external uses a protected serial resource. Returns a job_id; a [cst] Background jobs finished notice arrives when done. Do small tasks directly." : i == 1 ? "Preview an isolated worker's scoped delta without changing the user's index. Pass the worktree path returned by worker_start or job results." : "Integrate a reviewed worker delta. Conflicts preserve the worktree and patch; never overwrite user changes.";
+    d.schema_json = i == 0 ? "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"read\",\"edit\",\"external\"]},\"prompt\":{\"type\":\"string\",\"description\":\"complete task instructions with goal, constraints and expected output\"},\"description\":{\"type\":\"string\"},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"workspace-relative paths; required and non-empty when kind=edit\"},\"worker_id\":{\"type\":\"string\"},\"max_steps\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"kind\",\"prompt\"]}" : "{\"type\":\"object\",\"properties\":{\"worktree\":{\"type\":\"string\",\"description\":\"the worktree=... path reported by worker_start or in the job output\"}},\"required\":[\"worktree\"]}";
     d.perm = i == 2 ? CST_TP_WRITE : i == 1 ? CST_TP_READ : CST_TP_ASK;
     d.run_ex = async_worker_tool; if (cst_tool_register(&d)) return -1;
   }

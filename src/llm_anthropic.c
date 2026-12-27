@@ -1072,13 +1072,24 @@ int cst_llm_anthropic_chat_stream(const cst_llm_request_t *req, char *err,
       continue;
     }
     if (rc == CURLE_OK && http < 400 && !s.done && !s.stopped &&
-        attempt < LLM_MAX_RETRIES && !flag_set(req->cancel_flag)) {
-      st->retries++;
+        !flag_set(req->cancel_flag)) {
+      /* emitted_any is sticky across sse_reset() here; never resend once the
+       * caller already received deltas or tool calls. ret=-1 also skips the
+       * finish: flush of partial tool blocks. */
+      if (s.emitted_any) {
+        snprintf(err, err_sz, "api: stream cut off after partial output");
+        ret = -1;
+        break;
+      }
+      st->error[0] = 0;
       snprintf(st->error, sizeof(st->error),
                "stream cut off before completion (attempt %d/%d)", attempt + 1,
                LLM_MAX_RETRIES + 1);
-      sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
-      continue;
+      if (attempt < LLM_MAX_RETRIES) {
+        st->retries++;
+        sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
+        continue;
+      }
     }
     if (rc != CURLE_OK) {
       snprintf(err, err_sz, "curl: %s", curl_easy_strerror(rc));

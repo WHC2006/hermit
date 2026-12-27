@@ -3,7 +3,59 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
-## Unreleased
+## 1.5.6 — 2026-12-28
+
+Prompt-engineering pass, loop/transport correctness fixes, and TUI/i18n polish.
+
+- Fixed foreground `run_shell` (default tool profile) returning a `status:"running"`
+  job snapshot with `exit_code=0` after only 250 ms. Foreground commands now block
+  until the command actually finishes, return the real combined output and exit
+  code, and enforce a default 600 s timeout (`timeout_s`/`timeout_ms`/`SHELL_TIMEOUT`
+  override it; timeout kills the process group and reports exit 124). Synchronous
+  foreground jobs no longer also enqueue a model "Background jobs finished" note.
+- Fixed `run_shell` ignoring `timeout_s`/`timeout_ms` on the non-runtime path
+  (sub-agents and non-compact contexts).
+- Fixed truncated-stream retries corrupting answers or replaying side effects in
+  OpenAI, Anthropic and Gemini backends: once any delta or tool call has been
+  delivered to the caller, a cut stream is never blindly resent (it fails cleanly
+  without flushing half-parsed tool arguments). Streams cut before emitting any
+  output still retry with backoff as before.
+- Fixed `steer`/cancel being swallowed during attachment preparation by removing
+  the unconditional cancel reset inside `run_turn_once`.
+- Local context token estimate now includes the system prompt and `tools[]`
+  schema, so auto-compact and 85% window trimming trigger reliably when large
+  prompts or MCP schemas are attached.
+- `tools[]` signature now covers registered external/MCP tool schemas, so an MCP
+  server that finishes connecting after session start becomes callable on the
+  next step instead of staying invisible for the rest of the session.
+- Prompt and tool-contract alignment (`PROMPT_VERSION` 8):
+  - `task_finish` is no longer suggested with a nonexistent `evidence` argument or
+    as a required extra round-trip on normal completion; its description matches
+    the real `status`/`summary`/`action` schema.
+  - `evidence_read` also accepts `job_id` as an alias and all loop notices refer to
+    the correct `evidence_id` parameter.
+  - Background job completion notices (`[cst] Background jobs finished`) are now
+    also injected between steps while the model keeps working, not only at turn
+    boundaries, and completion ring entries consumed synchronously are not repeated.
+  - Unified runtime notices under the `[cst]` prefix (nudges, repair messages,
+    permission/plan/index changes) and explicitly told the model what `[cst]`
+    means. Replaced `[system]` user-role nudges and softened the idle nudge so
+    questions and approach discussions are not forced into tool calls.
+  - Runtime permission changes (`read_only`/`delegation`/`paused`) now emit a
+    single concise note via `sync_notes` only when a flag changes, replacing the
+    noisy JSON task-controls block appended every turn.
+  - Split sub-agent roles: `verify` is a general read-only code/results verifier;
+    new `math-verify` keeps the math blind re-solve contract (math prompt updated).
+  - Broke the dense S9 Task control and S11 Delegation walls of text into short
+    bullets; removed duplicate Worker contract in sub-agents and placed `Role
+    instructions` last; removed repetitive/accusatory todo phrasing and repeated
+    ask_user boilerplate; scoped verification-command reporting to real work.
+  - Project instructions now merge `AGENTS.md`, `CLAUDE.md`, and `CST.md` with a
+    precedence note that they never override safety rules or direct user
+    instructions; language guidance covers short follow-ups and code/commit style.
+  - Skills and sub-agent catalog changes mid-session are delivered via a
+    replacing `[cst]` note; `skill` tool results are exempt from middle evidence
+    truncation so skill instructions are not cut in half.
 
 TUI job cards, sidebar and composer polish, and UI string internationalization.
 

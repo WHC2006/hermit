@@ -57,19 +57,29 @@ int main(void) {
   need(solo, "Across turns", "multi-turn reuse");
   need(solo, "do not restart exploration from scratch", "continue context");
   need(solo, "Task control:", "solo task path");
+  need(solo, "`[cst]` are authoritative runtime notices",
+       "runtime notices are explicitly marked and explained");
+  need(solo, "task_finish(status, summary, action)",
+       "task_finish is described with its real parameters");
+  need(solo, "evidence_id", "evidence_read parameter named correctly");
+  EXPECT(solo && !strstr(solo, "with job_id for full output"),
+         "prompt never suggests nonexistent evidence_read job_id argument");
   need(solo, "goes through Exa", "web_search names the Exa backend");
   need(solo, "which URL each claim came from", "search results must be cited");
-  /* G2 / G3 execution levers: verify naming + todo unticked discipline */
+  /* Verification discipline without the accusatory repetition. */
   need(solo, "name the run_shell/test commands you actually ran",
        "claim-done must name verify commands");
-  need(solo, "not run:", "or explicitly say what was not run");
-  need(solo, "unticked item is a step you are about to skip",
-       "default coding shares math todo discipline");
-  /* G4 / G5 / G7: clarify budget, first act, Build-after-Plan */
-  need(solo, "never loop on clarifying questions",
+  need(solo, "what you did not run and why",
+       "or explicitly say what was not run");
+  need(solo, "tick items as each step is completed",
+       "neutral todo tracking instruction");
+  EXPECT(solo && !strstr(solo, "about to skip"),
+         "prompt does not accuse the model of skipping steps");
+  /* Clarify budget + question-vs-action distinction */
+  need(solo, "do not loop on clarifying questions",
        "clarify budget forbids ask loops");
-  need(solo, "first substantive act this turn should be a tool",
-       "first act is tool or artifact");
+  need(solo, "For questions or approach discussions, answer directly",
+       "plain questions do not force a tool call");
   need(solo, "start executing immediately",
        "Build after approved plan starts immediately");
   EXPECT(solo && !strstr(solo, "Parliament control:"), "solo not parliament");
@@ -81,9 +91,11 @@ int main(void) {
   need(gen, "Across turns", "general multi-turn");
   /* general mode still names the refactor loop: it may touch a codebase */
   need(gen, "Renaming or moving a symbol", "general keeps refactor guidance");
-  need(gen, "unticked item is a step you are about to skip",
-       "general keeps todo unticked discipline");
+  need(gen, "tick items as each step is completed",
+       "general keeps neutral todo tracking discipline");
   need(gen, "not run:", "general finish names unverified gaps");
+  EXPECT(gen && !strstr(gen, "unticked item is a step you are about to skip"),
+         "general also drops accusatory todo phrasing");
   free(gen);
 
   /* math mode: the derivation frame is there and the refactor loop is not.
@@ -115,12 +127,28 @@ int main(void) {
    * registered — the guidance must not vanish just because nothing set it up. */
   assert(cst_subagent_register_tool(dir) == 0);
   char *math2 = cst_agent_build_prompt(&cfg, CST_PROTO_NATIVE_EOS, NULL);
-  need(math2, "agent=verify", "math mode offers the verify role");
-  need(math2, "the disagreement is the lead",
-       "a disagreement names the suspect step, not an average");
+  need(math2, "agent=math-verify", "math mode offers the math blind re-solver");
+  need(math2, "disagreement shows where to look",
+       "a disagreement points to the step to settle with calc");
   need(math2, "never your derivation",
        "the verifier must not see the first derivation");
   free(math2);
+  cfg.mode[0] = 0;
+
+  /* Sub-agent prompt: one worker contract, role instructions last so they
+   * are not buried by generic scope language. */
+  {
+    cst_agent_config_t wc = cfg;
+    wc.depth = 1;
+    wc.role_prompt = "You only read.";
+    char *wp = cst_agent_build_prompt(&wc, CST_PROTO_NATIVE_EOS, NULL);
+    const char *wc1 = wp ? strstr(wp, "Worker contract:") : NULL;
+    const char *wc2 = wc1 ? strstr(wc1 + 1, "Worker contract:") : NULL;
+    const char *rp = wp ? strstr(wp, "Role instructions:") : NULL;
+    EXPECT(wc1 && !wc2, "sub-agent has exactly one Worker contract");
+    EXPECT(wc1 && rp && rp > wc1, "Role instructions come after contract");
+    free(wp);
+  }
   cfg.mode[0] = 0;
 
   setenv("CST_COLLABORATION", "parliament", 1);

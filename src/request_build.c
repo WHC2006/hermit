@@ -137,15 +137,24 @@ int cst_message_is_note(const cst_message_t *m) {
  * fires. Chars/4 over the same frames the request will carry. */
 long agent_approx_tokens(cst_agent_t *a, int start, int n) {
   long bytes = 0;
+  if (start > 0 && n > 0) {
+    const cst_message_t *m0 = cst_session_get(a->session, 0);
+    if (m0 && m0->role == CST_ROLE_SYSTEM && m0->content)
+      bytes += (long)strlen(m0->content); /* rides along as msgs[0] */
+  }
   for (int i = start; i < n; i++) {
     const cst_message_t *m = cst_session_get(a->session, i);
-    if (!m || m->role == CST_ROLE_SYSTEM)
+    if (!m)
       continue;
     if (m->content)
       bytes += (long)strlen(m->content);
     if (m->tool_calls_json)
       bytes += (long)strlen(m->tool_calls_json);
   }
+  /* tools[] schema always occupies the prefix; with MCP servers attached it
+   * can be tens of KB, so leaving it out badly underestimates the context. */
+  if (a->tools_json)
+    bytes += (long)strlen(a->tools_json);
   return bytes / 4;
 }
 
@@ -392,12 +401,26 @@ uint64_t agent_tools_sig(const cst_agent_t *a) {
   h = cst_fnv1a64(h, &c->orchestrate, sizeof(c->orchestrate));
   int blind = agent_images_blocked(a);
   h = cst_fnv1a64(h, &blind, sizeof(blind));
-  return cst_fnv1a64(h, &c->tool_profile, sizeof(c->tool_profile));
+  h = cst_fnv1a64(h, &c->tool_profile, sizeof(c->tool_profile));
+  /* Include registered tool schemas (built-in + external/MCP) so an MCP
+   * server that finishes connecting after the initial wait becomes callable
+   * on the next step instead of staying invisible for the whole session. */
+  int nt = cst_tool_count();
+  h = cst_fnv1a64(h, &nt, sizeof(nt));
+  for (int i = 0; i < nt; i++) {
+    const cst_tool_def_t *d = cst_tool_at(i);
+    if (!d || !d->name)
+      continue;
+    h = agent_hash_str(h, d->name);
+    if (d->schema_json)
+      h = agent_hash_str(h, d->schema_json);
+  }
+  return h;
 }
 
-/* tools[] as sent, frozen for the session: rebuilt only when the tool
- * settings change or at a rebase, so MCP servers that come up later do not
- * reshuffle the cached prefix mid-session. */
+/* tools[] as sent, frozen while tool settings and the registered tool set
+ * stay unchanged. A late-connecting MCP server changes the signature once
+ * and triggers a controlled one-time prefix rebuild. */
 const char *agent_tools_json(cst_agent_t *a) {
   uint64_t sig = agent_tools_sig(a);
   if (a->tools_json && sig == a->tools_sig)

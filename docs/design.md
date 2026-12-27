@@ -148,18 +148,20 @@ Cordis 式可覆盖 section 引擎。段标签只服务 PE A/B 与代码导航�
 
 | 段 | 内容 | 缓存角色 |
 |---|---|---|
-| S1–S11 | intro / 协议 / workflow / refactor / tool-use / safety / 任务控制等 | **稳定前缀**：同 mode、同 tool set、同 protocol 时跨 turn 字节应一致 |
-| S12–S14 | skills 索引、subagent 角色、`AGENTS.md` | **半稳定**：工作区级，会话内很少变 |
-| S15–S16 | Environment、PLAN MODE 块 | **可变尾**：日期/分支/审批/计划开关可以变 |
+| S1–S11 | intro / 协议 / workflow / refactor / tool-use / safety / 任务控制等 | **稳定前缀**：同 mode、同 tool set、同 protocol 时跨 turn 字节一致 |
+| S12–S14 | skills 索引、subagent 角色、项目规则（合并 `AGENTS.md`/`CLAUDE.md`/`CST.md`） | **创建时冻结进 system**；会话中途变更由 `sync_notes` 追加 `[cst]` user note 下发新索引/新规则，不重建 system |
+| S15–S16 | Environment、PLAN MODE 块 | 运行时 `agent_frozen_prompt` 强制 `plan_mode=0`，S15 冻结为创建快照，S16 不在正常会话触发；分支/日期/审批/Plan 开关的实际变化全部由 `sync_notes` 以 `[cst]` note 同步 |
 
 约束（PE 改文案时遵守）：
 
 1. **不要**在稳定前缀中段插入会随 turn 变化的事实（日期、分支、用户最新指令）。
 2. 纠偏与「下一步怎么想」走 **request-only** nudge / deferred CoT 槽
-   （`agent_build_request_msgs` 的 `NUDGE_*`），**禁止** `append_msg` 进会话历史。
-3. Plan mode **不**从 `tools[]` 里删工具（稳 cache）；运行时拒绝 WRITE/SHELL。
-4. 插件 `prompt` 钩子若整体替换 system，等同于自担 cache miss；追加执行力段落时
-   应落在可变尾或约定的半稳定区，而不是改写 S1 中段。
+   （`agent_build_request_msgs` 的 `NUDGE_*`，统一带 `[cst]` 前缀且不入库），**禁止** `append_msg` 进会话历史。
+   持久化运行时通知统一以 `[cst]` 开头，S9 已向模型声明其权威来源。
+3. Plan mode **不**从 `tools[]` 里删工具（稳 cache）；运行时拒绝 WRITE 工具和 `run_shell`（只读 grep/glob/read_file 可用）。
+4. 插件 `prompt` 钩子若整体替换 system，等同于自担 cache miss。
+5. `task_finish(status, summary, action)` 只在显式标记 partial/blocked 或收尾失败动作时使用；正常收尾直接输出文本总结。
+   `evidence_read` 参数为 `evidence_id`（兼容 `job_id` 别名）。子代理角色分通用代码核验 `verify` 与数学盲解 `math-verify`。
 
 验收锚定：`tests/test_prefix_stable.c`（多 turn 请求前缀逐字节延伸）。
 

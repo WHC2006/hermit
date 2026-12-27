@@ -186,17 +186,19 @@ typedef struct {
 
 /* Bumped when the frozen system prompt's shape changes: sessions written by
  * an older version get a new system message (a one-time cache miss). */
-#define PROMPT_VERSION 7
+#define PROMPT_VERSION 8
 
 /* The state the frozen system prompt was written in, so a later change can be
  * reported as a note instead of rewriting the prompt. */
 typedef struct {
   int plan;
+  int ro, del, paused; /* runtime read-only / delegation / pause flags */
   char approval[96];
   char mode[16];
   char branch[128];
   char day[16];
-  char notes[24]; /* hash of AGENTS.md, "" = none */
+  char notes[24]; /* hash of project notes, "" = none */
+  char idx[40];   /* "%llx:%llx" hashes of skills / subagent indexes */
   unsigned long parl_rev; /* shared parliament context revision */
 } pstate_t;
 

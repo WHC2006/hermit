@@ -33,6 +33,7 @@ unsigned long cst_runtime_revision(cst_runtime_t *r);
 int cst_runtime_steer(cst_runtime_t *r, const char *message, int readonly, int delegation);
 char *cst_runtime_take_steering(cst_runtime_t *r);
 int cst_runtime_controls(cst_runtime_t *r, int readonly, int delegation, int paused);
+void cst_runtime_flags(cst_runtime_t *r, int *readonly, int *delegation, int *paused);
 int cst_runtime_check(cst_runtime_t *r, unsigned long revision, int mutating, int delegate);
 void cst_runtime_cancel(cst_runtime_t *r, const char *source, int force);
 char *cst_runtime_evidence(cst_runtime_t *r, const char *tool, int exit_code,

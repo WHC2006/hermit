@@ -146,16 +146,16 @@ static void test_idle_default(const char *root) {
   cJSON *r0 = load_req(rec, 0);
   cJSON *r1 = load_req(rec, 1);
   EXPECT(r0 && r1, "two requests (reply + idle nudge)");
-  EXPECT(r1 && last_msg_has(r1, "Your previous reply had no tool calls"),
+  EXPECT(r1 && last_msg_has(r1, "Your previous reply ended without tool calls"),
          "second request carries NUDGE_IDLE");
   EXPECT(r1 && any_msg_has(r1, "run make test locally"),
          "idle assistant text was persisted as progress");
-  /* Nudge is request-only: session must not keep the [system] idle string. */
+  /* Nudge is request-only: session must not keep the [cst] idle string. */
   int nudge_in_session = 0;
   cst_session_t *sess = cst_agent_session(a);
   for (int i = 0; i < cst_session_count(sess); i++) {
     const cst_message_t *m = cst_session_get(sess, i);
-    if (m->content && strstr(m->content, "Your previous reply had no tool calls"))
+    if (m->content && strstr(m->content, "Your previous reply ended without tool calls"))
       nudge_in_session = 1;
   }
   EXPECT(!nudge_in_session, "NUDGE_IDLE is not persisted in the session");
@@ -218,7 +218,7 @@ static void test_idle_after_tools(const char *root) {
   cJSON *r2 = load_req(rec, 2);
   EXPECT(r0 && r1, "tool call + summary requests");
   EXPECT(r2 == NULL, "no idle after tools already ran");
-  EXPECT(r1 && !last_msg_has(r1, "Your previous reply had no tool calls"),
+  EXPECT(r1 && !last_msg_has(r1, "Your previous reply ended without tool calls"),
          "summary request is not an idle nudge");
   cJSON_Delete(r0);
   cJSON_Delete(r1);

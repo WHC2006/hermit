@@ -67,10 +67,11 @@ static int run_shell(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
 static const cst_tool_def_t TOOLS[] = {
     {"read_file",
      "Read a text file. Output starts with `path · lines a-b of N` and "
-     "prefixes lines with `N|` (not part of the file — never copy it into "
-     "edits). Returns up to 2000 lines and at most 256 KiB per response; "
-     "continue with the offset it prints. Files over " STR(READ_FILE_MAX_KIB)
-     " KiB are refused (read them with offset/limit or run_shell).",
+     "prefixes lines with `N|` (line labels, not file content — never copy "
+     "them into edits). Returns up to 2000 lines and at most 256 KiB per "
+     "response; continue with the offset it prints. Use offset/limit for "
+     "large files (a full-file read with no offset/limit is refused above "
+     STR(READ_FILE_MAX_KIB) " KiB).",
      "Read a UTF-8 text file under the workspace.",
      {{"path", S, 1, "file path relative to the workspace"},
       {"offset", I, 0, "first line to return (1-based)"},
@@ -99,15 +100,15 @@ static const cst_tool_def_t TOOLS[] = {
      CST_TP_READ, 0, cst_tool_deliver_file, NULL, NO_DYN, NO_META},
     {"run_shell",
      "Run a non-interactive shell command in the workspace root: builds, "
-     "tests, git, scripts, computations, data processing, other CLIs "
-     "(stdin is empty; long runs are killed). "
-     "Returns stdout+stderr with colors stripped and long output cut to head "
-     "+ tail. background=true returns a job_id immediately without blocking "
-     "the turn or locking the workspace; ordinary commands run concurrently "
-     "unless they share an explicit resource. Prefer read_file/grep/glob/"
-     "list_dir over cat/grep/find.",
+     "tests, git, scripts, computations, other CLIs (stdin is empty). By "
+     "default runs synchronously and returns the real stdout+stderr (colors "
+     "stripped, long output cut to head + tail) and exit code; default timeout "
+     "is 600s unless timeout_s/timeout_ms is set. background=true returns a "
+     "job_id immediately without blocking; a [cst] Background jobs finished "
+     "notice arrives later. Prefer read_file/grep/glob/list_dir over "
+     "cat/grep/find.",
      "Run a shell command in the workspace root (non-interactive, stdin is "
-     "empty, killed after a timeout). Returns combined stdout+stderr.",
+     "empty; default timeout 600s). Returns combined stdout+stderr.",
      {{"cmd", S, 1, "shell command"},
       {"effect", S, 0, "workspace (interruptible) or external (protected; default)"},
       {"resource", S, 0, "explicit serialization key such as a device identifier; use workspace for exclusive workspace access"},

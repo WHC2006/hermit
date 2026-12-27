@@ -251,6 +251,7 @@ TESTS = \
 	tests/test_llm_retry \
 	tests/test_prefix_stable \
 	tests/test_idle_nudge \
+	tests/test_loop_guards \
 	tests/test_sse_decode \
 	tests/test_apply_patch \
 	tests/test_session_roundtrip \

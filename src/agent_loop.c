@@ -50,18 +50,19 @@
  *   5) plugin next_cot (queued from a prior turn_end; only if 1–4 idle)
  */
 static const char NUDGE_EMPTY[] =
-    "[system] Your previous reply was empty. Call a tool now if work remains "
-    "(read_file / edit_file / run_shell / …), or reply with a short final "
-    "answer in the user's language. Do not send another blank message.";
+    "[cst] Your previous reply was empty. If work remains on the task, make "
+    "the next tool call now; otherwise give a short final answer in the user's "
+    "language. Do not send a blank message.";
 static const char NUDGE_IDLE[] =
-    "[system] Your previous reply had no tool calls. If workspace work "
-    "remains, call a tool now (read_file / edit_file / run_shell / …). Do "
-    "not end by only telling the user what to run locally. If nothing in "
-    "the workspace needs doing, reply briefly that the answer stands.";
+    "[cst] Your previous reply ended without tool calls. If this task still "
+    "requires file changes, commands, or verification that you can do with "
+    "your tools, continue with those tool calls now rather than handing steps "
+    "to the user. If you were answering a question, discussing an approach, "
+    "or already done, finish normally in the user's language.";
 static const char NUDGE_FINAL[] =
-    "[system] The tool budget for this turn is exhausted. Do NOT call any "
-    "tools. Answer now in plain text, in the user's language: summarize what "
-    "was done and what remains.";
+    "[cst] The step budget for this turn is exhausted. Do NOT call any tools. "
+    "Answer now in plain text, in the user's language: summarize what was done, "
+    "what evidence exists, and what remains.";
 
 static int par_max_cap(void) {
   const char *e = hermit_getenv("PAR_MAX");
@@ -877,7 +878,7 @@ static void exec_end(turn_t *t, pcall_t *pc, exec_t *x) {
     }
   }
   pc->t_exec_end = rel_ms(t);
-  if (strcmp(c->name, "task_state") && strcmp(c->name, "task_finish") && strcmp(c->name, "job_read") && strcmp(c->name, "job_wait") && strcmp(c->name, "evidence_read")) {
+  if (strcmp(c->name, "task_state") && strcmp(c->name, "task_finish") && strcmp(c->name, "job_read") && strcmp(c->name, "job_wait") && strcmp(c->name, "evidence_read") && strcmp(c->name, "skill")) {
     char *ref = cst_runtime_evidence(a->cfg.runtime, c->name, pc->exit_code, pc->output, x->mutating);
     if (ref && pc->output_len > 8192 && a->cfg.tool_profile != CST_TOOLS_MINIMAL) {
       size_t full = pc->output_len;
@@ -1301,8 +1302,9 @@ static void inject_job_completions(cst_agent_t *a, cst_protocol_t proto) {
     cst_buf_puts(&note, "\n");
   }
   cst_buf_puts(&note,
-               "Do not job_wait again for these ids. Inspect with job_read / "
-               "evidence_read only if you still need output, then continue.\n");
+               "These background jobs are done; do not job_wait for them again. "
+               "Use job_read or evidence_read(evidence_id) only if you still "
+               "need full output.\n");
   append_msg(a, CST_ROLE_USER, note.buf, NULL, NULL, NULL,
              meta_json("job_completions", proto));
   cst_buf_free(&note);
@@ -1939,7 +1941,9 @@ void cst_agent_reload_notes(cst_agent_t *a) {
   const char *e = hermit_getenv("NO_PROJECT_NOTES");
   if (e && e[0] == '1')
     return;
-  static const char *const names[] = {"AGENTS.md", "CST.md"};
+  static const char *const names[] = {"AGENTS.md", "CLAUDE.md", "CST.md"};
+  cst_buf_t merged = {0};
+  size_t nfiles = 0;
   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
     char p[4200];
     snprintf(p, sizeof(p), "%s/%s", a->cfg.workspace_root, names[i]);
@@ -1950,17 +1954,31 @@ void cst_agent_reload_notes(cst_agent_t *a) {
     char tmp[4096];
     size_t n;
     while ((n = fread(tmp, 1, sizeof(tmp), fp)) > 0 &&
-           b.len < PROJECT_NOTES_MAX)
+           merged.len < PROJECT_NOTES_MAX)
       cst_buf_append(&b, tmp, n);
     fclose(fp);
     if (b.len && b.buf) {
       size_t clean_len = 0;
       size_t bom = cst_bom_len(b.buf, b.len);
-      a->notes = cst_utf8_sanitize(b.buf + bom, b.len - bom, &clean_len);
+      char *clean = cst_utf8_sanitize(b.buf + bom, b.len - bom, &clean_len);
+      if (clean && clean[0]) {
+        if (nfiles++)
+          cst_buf_puts(&merged, "\n\n---\n\n");
+        if (strlen(names[i]) > 0 && nfiles > 1)
+          cst_buf_printf(&merged, "[from %s]\n", names[i]);
+        size_t room = merged.len < PROJECT_NOTES_MAX
+                          ? PROJECT_NOTES_MAX - merged.len
+                          : 0;
+        size_t put = (size_t)clean_len < room ? (size_t)clean_len : room;
+        cst_buf_append(&merged, clean, cst_utf8_floor(clean, put));
+      }
+      free(clean);
     }
     cst_buf_free(&b);
-    return;
   }
+  if (merged.len)
+    a->notes = cst_buf_steal(&merged);
+  cst_buf_free(&merged);
 }
 
 /* Latest todo_write result in the session (tool output lists `[ ] x`). */
@@ -2087,6 +2105,8 @@ int cst_agent_undo_available(const cst_agent_t *a) {
 static void state_now(const cst_agent_t *a, pstate_t *s) {
   memset(s, 0, sizeof(*s));
   s->plan = a->cfg.plan_mode;
+  if (a->cfg.runtime && !a->cfg.depth)
+    cst_runtime_flags(a->cfg.runtime, &s->ro, &s->del, &s->paused);
   snprintf(s->approval, sizeof(s->approval), "%s", agent_approval_desc(&a->cfg));
   snprintf(s->mode, sizeof(s->mode), "%s", cst_mode_name(a->cfg.mode));
   agent_git_branch(a->cfg.workspace_root, s->branch, sizeof(s->branch));
@@ -2095,6 +2115,22 @@ static void state_now(const cst_agent_t *a, pstate_t *s) {
     snprintf(s->notes, sizeof(s->notes), "%016llx",
              (unsigned long long)cst_fnv1a64(CST_FNV_INIT, a->notes,
                                              strlen(a->notes)));
+  uint64_t sk = 0, rl = 0;
+  if (cst_tool_active(&a->cfg, cst_tool_find("skill"))) {
+    char *ix = cst_skills_index(a->cfg.workspace_root);
+    if (ix && ix[0])
+      sk = cst_fnv1a64(CST_FNV_INIT, ix, strlen(ix));
+    free(ix);
+  }
+  if (cst_tool_active(&a->cfg, cst_tool_find("task")) &&
+      !cst_parliament_is_active()) {
+    char *ix = cst_subagent_index(a->cfg.workspace_root);
+    if (ix && ix[0])
+      rl = cst_fnv1a64(CST_FNV_INIT, ix, strlen(ix));
+    free(ix);
+  }
+  snprintf(s->idx, sizeof(s->idx), "%llx:%llx",
+           (unsigned long long)sk, (unsigned long long)rl);
   if (cst_parliament_is_active()) {
     cst_parliament_meta_t m;
     memset(&m, 0, sizeof(m));
@@ -2106,11 +2142,15 @@ static void state_now(const cst_agent_t *a, pstate_t *s) {
 static cJSON *state_json(const pstate_t *s) {
   cJSON *o = cJSON_CreateObject();
   cJSON_AddNumberToObject(o, "plan", s->plan);
+  cJSON_AddNumberToObject(o, "ro", s->ro);
+  cJSON_AddNumberToObject(o, "del", s->del);
+  cJSON_AddNumberToObject(o, "paused", s->paused);
   cJSON_AddStringToObject(o, "approval", s->approval);
   cJSON_AddStringToObject(o, "mode", s->mode);
   cJSON_AddStringToObject(o, "branch", s->branch);
   cJSON_AddStringToObject(o, "day", s->day);
   cJSON_AddStringToObject(o, "notes", s->notes);
+  cJSON_AddStringToObject(o, "idx", s->idx);
   cJSON_AddNumberToObject(o, "parl_rev", (double)s->parl_rev);
   return o;
 }
@@ -2119,6 +2159,12 @@ static void state_parse(const cJSON *o, pstate_t *s) {
   memset(s, 0, sizeof(*s));
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, "plan");
   s->plan = cJSON_IsNumber(v) ? v->valueint : 0;
+  v = cJSON_GetObjectItemCaseSensitive(o, "ro");
+  s->ro = cJSON_IsNumber(v) ? v->valueint : 0;
+  v = cJSON_GetObjectItemCaseSensitive(o, "del");
+  s->del = cJSON_IsNumber(v) ? v->valueint : 1;
+  v = cJSON_GetObjectItemCaseSensitive(o, "paused");
+  s->paused = cJSON_IsNumber(v) ? v->valueint : 0;
 #define STATE_STR(key, field)                                                  \
   v = cJSON_GetObjectItemCaseSensitive(o, key);                                \
   if (cJSON_IsString(v))                                                       \
@@ -2128,6 +2174,7 @@ static void state_parse(const cJSON *o, pstate_t *s) {
   STATE_STR("branch", branch)
   STATE_STR("day", day)
   STATE_STR("notes", notes)
+  STATE_STR("idx", idx)
 #undef STATE_STR
   v = cJSON_GetObjectItemCaseSensitive(o, "parl_rev");
   if (cJSON_IsNumber(v))
@@ -2256,27 +2303,27 @@ static void sync_notes(cst_agent_t *a) {
   last_state(a, &was);
   state_now(a, &now);
   cst_buf_t b = {0};
+  if (now.ro != was.ro || now.del != was.del || now.paused != was.paused) {
+    cst_buf_printf(&b,
+                   "[cst] Runtime task controls changed: read_only=%s, "
+                   "delegation=%s, paused=%s. These supersede earlier task "
+                   "control claims; the runtime enforces them regardless.\n",
+                   now.ro ? "true" : "false", now.del ? "true" : "false",
+                   now.paused ? "true" : "false");
+  }
   if (now.plan != was.plan)
     cst_buf_puts(&b,
                  now.plan
-                     ? "[cst] Plan mode is now ON: you may only read and "
-                       "research; tools that change files or run shell "
-                       "commands are refused. Investigate, then answer with a "
-                       "concrete step-by-step plan: files to touch, what to "
-                       "change, how to verify. The user switches to Build "
-                       "mode to carry it out.\n"
-                     : "[cst] Plan mode is now OFF (Build mode): every tool "
-                       "is available again.\n");
+                     ? "[cst] Plan mode is now ON: write_file, edit_file, "
+                       "apply_patch and run_shell are refused; read-only tools "
+                       "(read_file, grep, glob, list_dir) still work. "
+                       "Investigate, then answer with a concrete plan: files "
+                       "to touch, what to change, and how to verify. The user "
+                       "switches to Build mode to carry it out.\n"
+                     : "[cst] Plan mode is now OFF (Build mode): tools that "
+                       "change files and run_shell are allowed again.\n");
   if (strcmp(now.approval, was.approval) != 0)
     cst_buf_printf(&b, "[cst] Approval mode is now %s.\n", now.approval);
-  if (strcmp(now.mode, was.mode) != 0)
-    cst_buf_printf(&b,
-                   "[cst] Working mode is now %s%s. Earlier instructions about "
-                   "how to frame the work no longer apply.\n",
-                   now.mode,
-                   strcmp(now.mode, "general") == 0
-                       ? " (general: documents, data, research)"
-                       : " (coding: repo, build, tests)");
   if (strcmp(now.branch, was.branch) != 0)
     cst_buf_printf(&b, "[cst] The git branch is now %s.\n",
                    now.branch[0] ? now.branch : "(none)");
@@ -2287,14 +2334,36 @@ static void sync_notes(cst_agent_t *a) {
       size_t len = strlen(a->notes);
       if (len > PROJECT_NOTES_MAX)
         len = cst_utf8_floor(a->notes, PROJECT_NOTES_MAX);
-      cst_buf_puts(&b, "[cst] The workspace's AGENTS.md changed; follow "
-                       "these project instructions from now on:\n");
+      cst_buf_puts(&b, "[cst] Project instructions changed (supersedes earlier "
+                       "project-instruction notes; never override safety rules "
+                       "or the user's direct instructions):\n");
       cst_buf_append(&b, a->notes, len);
       cst_buf_puts(&b, "\n");
     } else {
-      cst_buf_puts(&b, "[cst] The workspace's AGENTS.md was removed; its "
-                       "earlier instructions no longer apply.\n");
+      cst_buf_puts(&b, "[cst] The project instructions files were removed; "
+                       "earlier project-instruction notes no longer apply.\n");
     }
+  }
+  if (strcmp(now.idx, was.idx) != 0 && was.idx[0] &&
+      strcmp(was.idx, "0:0") != 0) {
+    cst_buf_puts(&b, "[cst] The skills / sub-agent catalog below changed and "
+                     "replaces the earlier catalog in the system prompt:\n");
+    if (cst_tool_active(&a->cfg, cst_tool_find("skill"))) {
+      char *ix = cst_skills_index(a->cfg.workspace_root);
+      if (ix) {
+        cst_buf_puts(&b, ix);
+        free(ix);
+      }
+    }
+    if (cst_tool_active(&a->cfg, cst_tool_find("task")) &&
+        !cst_parliament_is_active()) {
+      char *ix = cst_subagent_index(a->cfg.workspace_root);
+      if (ix) {
+        cst_buf_puts(&b, ix);
+        free(ix);
+      }
+    }
+    cst_buf_puts(&b, "\n");
   }
   if (now.parl_rev != was.parl_rev && cst_parliament_is_active()) {
     cst_buf_printf(&b,
@@ -2716,7 +2785,9 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
   if (!a || !user_text)
     return -1;
 
-  a->cancel = 0;
+  /* Do not reset a->cancel here: the outer driver (run_turn_ex) clears it
+   * right before entering this function, so any cancel/steer arriving during
+   * attachment prep stays set and interrupts this run promptly. */
   if (cst_agent_prepare_pending(a, hooks, err, err_sz) != 0)
     return -1;
   if (!a->cfg.depth) {
@@ -2760,20 +2831,10 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
   }
 
   ensure_system(a);
+  /* sync_notes reports runtime permission changes (read_only/delegation/
+   * paused) alongside plan/approval/branch changes, so there is no need to
+   * inject a full task-controls JSON block on every turn. */
   sync_notes(a);
-  if (a->cfg.runtime && a->cfg.tool_profile != CST_TOOLS_MINIMAL) {
-    char *state = cst_runtime_json(a->cfg.runtime);
-    cJSON *json = state ? cJSON_Parse(state) : NULL;
-    if (json) {
-      cJSON_DeleteItemFromObject(json, "jobs"); cJSON_DeleteItemFromObject(json, "events");
-      cJSON_DeleteItemFromObject(json, "summary"); cJSON_DeleteItemFromObject(json, "goal");
-      char *small = cJSON_PrintUnformatted(json);
-      cst_buf_t note = {0}; cst_buf_printf(&note, "[cst authoritative task controls; supersede earlier permission claims]\n%s", small ? small : "{}");
-      append_msg(a, CST_ROLE_USER, note.buf, NULL, NULL, NULL, meta_json("task_controls", proto));
-      cst_buf_free(&note); free(small); cJSON_Delete(json);
-    }
-    free(state);
-  }
   cst_attachment_t *ready = NULL;
   int nready = a->npending;
   if (nready > 0) {
@@ -2834,8 +2895,10 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
       break;
     }
 
-    if (step > 0)
+    if (step > 0) {
+      inject_job_completions(a, proto);
       sync_notes(a);
+    }
     /* Refuse backends this build cannot speak (providers.toml api_style). */
     if (cst_provider_proto_check(a->cfg.provider, err, err_sz) != 0) {
       turn_free(&t);
@@ -3142,9 +3205,9 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
           else
             snprintf(note, sizeof(note),
                      "[cst] %d job(s) are still running after %ds: %s. Do not "
-                     "start another long wait: call job_read (with a timeout) to "
-                     "collect what they have, job_cancel to release a wedged one, "
-                     "or answer now and finish partial.",
+                     "start another long wait: call job_wait on one of them, "
+                     "job_read to check current output, job_cancel to stop a "
+                     "stuck one, or answer with partial results and report partial.",
                      still, budget / 1000, listed ? ids : "see task_state");
           append_msg(a, CST_ROLE_USER, note, NULL, NULL, NULL,
                      meta_json("job_wait_timeout", proto));
@@ -3181,7 +3244,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
           free(line);
         }
         char *jobs = cst_buf_steal(&results);
-        cst_buf_t note = {0}; cst_buf_printf(&note, "[cst] Current-revision jobs finished. Inspect actual results before reporting completion; use evidence_read with job_id for full output:\n%s", jobs ? jobs : "use task_state");
+        cst_buf_t note = {0}; cst_buf_printf(&note, "[cst] Jobs from the current instruction finished. Inspect actual results before reporting completion; to read full output pass the job id as evidence_read's evidence_id:\n%s", jobs ? jobs : "use task_state");
         append_msg(a, CST_ROLE_USER, note.buf, NULL, NULL, NULL, meta_json("job_results", proto));
         cst_buf_free(&note); free(jobs); cJSON_Delete(json); free(state);
         continue;
@@ -3195,17 +3258,17 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
         if (todo_has_open(a->todo) && !completion_repairs++) {
           append_reply(&t, body, NULL, meta_json("progress", proto));
           append_msg(a, CST_ROLE_USER,
-                     "Open todo items remain. Tick finished steps with "
-                     "todo_write, or complete them, before claiming done. "
-                     "An unticked item is a step you are about to skip.",
+                     "[cst] Open todo items remain. Tick finished steps with "
+                     "todo_write, or explain briefly to the user why they are "
+                     "deferred, before giving the final summary.",
                      NULL, NULL, NULL, meta_json("completion_repair", proto));
           turn_free(&t);
           continue;
         }
         if (cst_runtime_blocking_jobs_pending(a->cfg.runtime)) {
           snprintf(why, sizeof(why),
-                   "Earlier-revision jobs remain active; inspect task_state "
-                   "for their outcomes.");
+                   "[cst] Jobs started before the latest instruction change are "
+                   "still running; inspect task_state for their outcomes.");
           if (!completion_repairs++) {
             append_reply(&t, body, NULL, meta_json("progress", proto));
             append_msg(a, CST_ROLE_USER, why, NULL, NULL, NULL,
@@ -3359,6 +3422,7 @@ int cst_agent_run_turn_ex(cst_agent_t *a, const char *text,
   int rc;
   char *steering = NULL;
   do {
+    a->cancel = 0; /* clear previous leg's cancel before running new input */
     rc = run_turn_once(a, steering ? steering : text, hooks, err, n);
     free(steering);
     steering = !a->cfg.depth ? cst_runtime_take_steering(a->cfg.runtime) : NULL;

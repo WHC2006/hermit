@@ -649,7 +649,7 @@ set(_CST_CORE_TESTS test_llm_body test_llm_anthropic test_llm_gemini test_llm_re
     test_peer_auth test_parliament test_lowil
     test_win_utf8 test_os_dir test_tmpdir test_pty
     test_update test_lsp
-    test_tool_meta test_embed)
+    test_tool_meta test_embed test_loop_guards)
 if(CST_BUILD_WEBUI)
   # test_webui drives the real server; the stub has nothing to test.
   list(APPEND _CST_CORE_TESTS test_webui)

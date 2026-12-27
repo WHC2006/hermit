@@ -24,6 +24,7 @@ typedef struct {
   pthread_t thread;
   int created, finished, joined, interruptible, exit_code;
   int background, workspace_exclusive, timeout_ms, timed_out;
+  int model_silent; /* result already returned synchronously to the caller */
   volatile int cancel;
   unsigned long revision;
   double started_ms, finished_ms;
@@ -218,7 +219,8 @@ static void ring_push(cst_job_completion_t *ring, int *n, job_t *j) {
 }
 
 static void push_completion_locked(cst_runtime_t *r, job_t *j) {
-  ring_push(r->completions, &r->ncompletions, j);
+  if (!j->model_silent)
+    ring_push(r->completions, &r->ncompletions, j);
   ring_push(r->ui_completions, &r->nui_completions, j);
 }
 
@@ -589,6 +591,17 @@ char *cst_runtime_take_steering(cst_runtime_t *r) {
   if (!r) return NULL;
   pthread_mutex_lock(&r->mu); char *s = r->steering; r->steering = NULL; pthread_mutex_unlock(&r->mu); return s;
 }
+void cst_runtime_flags(cst_runtime_t *r, int *ro, int *delegate, int *paused) {
+  if (ro) *ro = 0;
+  if (delegate) *delegate = 1;
+  if (paused) *paused = 0;
+  if (!r) return;
+  pthread_mutex_lock(&r->mu);
+  if (ro) *ro = r->readonly;
+  if (delegate) *delegate = r->delegation;
+  if (paused) *paused = r->paused;
+  pthread_mutex_unlock(&r->mu);
+}
 int cst_runtime_controls(cst_runtime_t *r, int ro, int delegate, int paused) {
   if (!r) return -1;
   pthread_mutex_lock(&r->mu); r->revision++;
@@ -852,10 +865,10 @@ static void *job_main(void *p) {
   hook_enqueue(r, "job_finished", job_json_string(j));
   pthread_mutex_unlock(&r->mu); cst_tool_result_free(&result); return NULL;
 }
-int cst_job_start_ex(cst_runtime_t *r, const char *kind, const char *resource,
-                     int interruptible, int background, int timeout_ms,
-                     cst_job_fn fn, void *data, cst_job_free_fn destroy,
-                     char *id, size_t n) {
+static int job_start_internal(cst_runtime_t *r, const char *kind, const char *resource,
+                              int interruptible, int background, int timeout_ms,
+                              cst_job_fn fn, void *data, cst_job_free_fn destroy,
+                              char *id, size_t n, int model_silent) {
   if (!r || !fn) return -1;
   pthread_mutex_lock(&r->mu); int slot = -1;
   if (!r->closing && !r->paused) for (int i = 0; i < JOBS; i++) if (!r->jobs[i].created) { slot = i; break; }
@@ -868,6 +881,7 @@ int cst_job_start_ex(cst_runtime_t *r, const char *kind, const char *resource,
   job_t *j = &r->jobs[slot]; j->runtime = r; j->created = 1; j->revision = r->revision;
   j->run = fn; j->data = data; j->destroy = destroy; j->interruptible = interruptible;
   j->background = background != 0;
+  j->model_silent = model_silent != 0;
   j->timeout_ms = timeout_ms > 0 ? timeout_ms : 0;
   snprintf(j->id, sizeof(j->id), "job-%lu-%lu", r->revision, r->sequence + 1);
   snprintf(j->kind, sizeof(j->kind), "%s", kind); snprintf(j->resource, sizeof(j->resource), "%s", resource ? resource : "");
@@ -877,6 +891,13 @@ int cst_job_start_ex(cst_runtime_t *r, const char *kind, const char *resource,
   snprintf(id, n, "%s", j->id); event_locked(r, "job_queued", j->id); save_locked(r);
   hook_enqueue(r, "job_queued", job_json_string(j));
   pthread_mutex_unlock(&r->mu); return 0;
+}
+int cst_job_start_ex(cst_runtime_t *r, const char *kind, const char *resource,
+                     int interruptible, int background, int timeout_ms,
+                     cst_job_fn fn, void *data, cst_job_free_fn destroy,
+                     char *id, size_t n) {
+  return job_start_internal(r, kind, resource, interruptible, background,
+                            timeout_ms, fn, data, destroy, id, n, 0);
 }
 int cst_job_start(cst_runtime_t *r, const char *kind, const char *resource, int interruptible,
                   cst_job_fn fn, void *data, cst_job_free_fn destroy, char *id, size_t n) {
@@ -1057,21 +1078,31 @@ int cst_runtime_shell(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c, cst_t
   if (strstr(command, "fastboot") || strstr(command, "adb ") || strstr(command, "flash")) interruptible = 0;
   int background = !strcmp(argument(c, "background"), "true") ||
                    !strcmp(argument(c, "background"), "1");
-  int timeout_ms = 0;
+  /* Foreground shell calls block until the command finishes. Default to a
+   * generous 10-minute timeout so a hung child cannot wedge the turn forever;
+   * explicit timeout_ms/timeout_s (or SHELL_TIMEOUT env) override it. */
+  int timeout_ms = 600000;
   const char *tms = argument(c, "timeout_ms");
   const char *ts = argument(c, "timeout_s");
   if (*tms && atoi(tms) > 0)
     timeout_ms = atoi(tms);
   else if (*ts && atoi(ts) > 0)
     timeout_ms = atoi(ts) * 1000;
-  if (timeout_ms > 0)
-    s->timeout = (timeout_ms + 999) / 1000;
+  else {
+    const char *env_s = hermit_getenv("SHELL_TIMEOUT");
+    if (env_s && atoi(env_s) > 0)
+      timeout_ms = atoi(env_s) * 1000;
+  }
+  s->timeout = (timeout_ms + 999) / 1000;
   char id[32];
   /* No implicit workspace lock: jobs run concurrently unless the caller names
-   * an explicit resource (or the `workspace` sentinel for exclusive access). */
+   * an explicit resource (or the `workspace` sentinel for exclusive access).
+   * Synchronous foreground calls return their own result, so they must not
+   * also push a model completion ring entry. */
   const char *resource = argument(c, "resource");
-  if (cst_job_start_ex(cfg->runtime, "shell", resource, interruptible, background,
-                       timeout_ms, shell_run, s, shell_free, id, sizeof(id))) {
+  if (job_start_internal(cfg->runtime, "shell", resource, interruptible, background,
+                         timeout_ms, shell_run, s, shell_free, id, sizeof(id),
+                         !background)) {
     shell_free(s);
     return -1;
   }
@@ -1082,28 +1113,54 @@ int cst_runtime_shell(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c, cst_t
     out->exit_code = snap ? 0 : 1;
     return 0;
   }
-  char *text = cst_job_read(cfg->runtime, id, 250);
-  cJSON *j = text ? cJSON_Parse(text) : NULL;
-  const char *state = j ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(j, "status")) : NULL;
-  if (state && (!strcmp(state, "completed") || !strcmp(state, "failed") || !strcmp(state, "cancelled"))) {
-    const cJSON *body = cJSON_GetObjectItemCaseSensitive(j, "output");
-    out->out = strdup(cJSON_IsString(body) ? body->valuestring : "");
-    pthread_mutex_lock(&cfg->runtime->mu);
-    for (int i = 0; i < JOBS; i++) if (!strcmp(cfg->runtime->jobs[i].id, id)) {
-      const char *full = (cfg->runtime->jobs[i].output && cfg->runtime->jobs[i].output[0])
-                             ? cfg->runtime->jobs[i].output
-                             : cfg->runtime->jobs[i].live.buf;
-      if (full) { free(out->out); out->out = strdup(full); }
-      break;
-    }
-    pthread_mutex_unlock(&cfg->runtime->mu);
-    {
+  double deadline = os_now_ms() + (double)timeout_ms + 30000.0;
+  for (;;) {
+    char *text = cst_job_read(cfg->runtime, id, 500);
+    cJSON *j = text ? cJSON_Parse(text) : NULL;
+    const char *state = j ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(j, "status")) : NULL;
+    int done = state && (!strcmp(state, "completed") || !strcmp(state, "failed") || !strcmp(state, "cancelled"));
+    int timed_out = j && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "timed_out"));
+    int code = 1;
+    cst_buf_t body = {0};
+    if (done) {
       const cJSON *ex = cJSON_GetObjectItemCaseSensitive(j, "exit_code");
-      out->exit_code = cJSON_IsNumber(ex) ? ex->valueint : 1;
+      code = cJSON_IsNumber(ex) ? ex->valueint : 1;
+      pthread_mutex_lock(&cfg->runtime->mu);
+      for (int i = 0; i < JOBS; i++) if (!strcmp(cfg->runtime->jobs[i].id, id)) {
+        const char *full = (cfg->runtime->jobs[i].output && cfg->runtime->jobs[i].output[0])
+                               ? cfg->runtime->jobs[i].output
+                               : cfg->runtime->jobs[i].live.buf;
+        if (full)
+          cst_buf_puts(&body, full);
+        break;
+      }
+      pthread_mutex_unlock(&cfg->runtime->mu);
     }
+    cJSON_Delete(j);
     free(text);
-  } else { out->out = text; out->exit_code = 0; }
-  cJSON_Delete(j); out->out_len = out->out ? strlen(out->out) : 0; return 0;
+    if (done || os_now_ms() > deadline) {
+      if (!done) {
+        /* Watchdog fallback: release a wedged worker and report timeout. */
+        timed_out = 1;
+        pthread_mutex_lock(&cfg->runtime->mu);
+        for (int i = 0; i < JOBS; i++) if (!strcmp(cfg->runtime->jobs[i].id, id)) {
+          cfg->runtime->jobs[i].timed_out = 1;
+          cfg->runtime->jobs[i].cancel = 1;
+        }
+        pthread_mutex_unlock(&cfg->runtime->mu);
+      }
+      if (timed_out) {
+        cst_buf_printf(&body, "\n[cst: command timed out after %ds and was killed (exit 124)]\n",
+                       timeout_ms / 1000);
+        code = 124;
+      }
+      out->out = body.buf ? cst_buf_steal(&body) : strdup("");
+      out->exit_code = code;
+      out->out_len = out->out ? strlen(out->out) : 0;
+      cst_buf_free(&body);
+      return 0;
+    }
+  }
 }
 static int runtime_tool(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c, cst_tool_result_t *out, void *ud) {
   (void)ud;
@@ -1124,6 +1181,7 @@ static int runtime_tool(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c, cst
     text = strdup(code ? "error: active job not found" : "cancellation requested; check job status");
   } else if (!strcmp(c->name, "evidence_read")) {
     const char *id = argument(c, "evidence_id");
+    if (!id || !*id) id = argument(c, "job_id");
     long offset = atol(argument(c, "offset")), limit = atol(argument(c, "limit"));
     if (offset < 0) offset = 0;
     if (limit < 1 || limit > 16384) limit = 8192;
@@ -1164,18 +1222,18 @@ int cst_runtime_register_tools(void) {
   const char *desc[] = {
     "Read the authoritative task constraints, revision, job states and evidence. Do not infer permissions from old conversation.",
     "Read a job result without consuming it; output includes running/completed/failed and cancellation source.",
-    "Wait up to 30 seconds for a job result. Prefer this to repeated polling; the runtime also waits for pending jobs before finalizing.",
-    "Request cancellation of a job. Protected external operations keep running unless force=true is explicitly authorized by the user.",
-    "Finish the task with completed/partial/blocked/cancelled, summary and action flag. Action completion requires tool evidence; running jobs must finish first.",
-    "Read retained full tool/job output by evidence_id or job ID, using byte offset and limit. Use after a truncated result instead of re-running the command."
+    "Wait up to 30 seconds for one background job result. Prefer waiting for the [cst] Background jobs finished notice over repeated polling.",
+    "Request cancellation of a background job. Protected external operations keep running unless force=true (force requires explicit user authorization).",
+    "Mark the task completed/partial/blocked/cancelled with summary and action (whether file-changing or command actions ran). Do not call it just to finish normally; a plain final answer closes the task.",
+    "Read retained full tool or job output by evidence_id (an evidence-... id or a job-... id, also accepted as job_id), using byte offset and limit. Use after a truncated result instead of re-running the command."
   };
   const char *schemas[] = {
     "{\"type\":\"object\",\"properties\":{}}",
     "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\"}},\"required\":[\"job_id\"]}",
     "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\"}},\"required\":[\"job_id\"]}",
     "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\"},\"force\":{\"type\":\"boolean\"}},\"required\":[\"job_id\"]}",
-    "{\"type\":\"object\",\"properties\":{\"status\":{\"type\":\"string\",\"enum\":[\"completed\",\"partial\",\"blocked\",\"cancelled\"]},\"summary\":{\"type\":\"string\"},\"action\":{\"type\":\"boolean\"}},\"required\":[\"status\",\"summary\",\"action\"]}",
-    "{\"type\":\"object\",\"properties\":{\"evidence_id\":{\"type\":\"string\"},\"offset\":{\"type\":\"integer\",\"minimum\":0},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16384}},\"required\":[\"evidence_id\"]}"
+    "{\"type\":\"object\",\"properties\":{\"status\":{\"type\":\"string\",\"enum\":[\"completed\",\"partial\",\"blocked\",\"cancelled\"]},\"summary\":{\"type\":\"string\"},\"action\":{\"type\":\"boolean\",\"description\":\"true if file edits or shell commands were run; tool evidence is required for completed\"}},\"required\":[\"status\",\"summary\",\"action\"]}",
+    "{\"type\":\"object\",\"properties\":{\"evidence_id\":{\"type\":\"string\",\"description\":\"evidence-... id, or job-... id to read job output\"},\"job_id\":{\"type\":\"string\",\"description\":\"alias of evidence_id for job output\"},\"offset\":{\"type\":\"integer\",\"minimum\":0},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16384}}}"
   };
   for (int i = 0; i < 6; i++) if (!cst_tool_find(names[i])) {
     cst_tool_def_t d = {0}; d.name = names[i]; d.desc = desc[i]; d.schema_json = schemas[i];
