@@ -481,6 +481,7 @@ int draw_ansi_at(WINDOW *win, int y, int x0, int maxw, const char *s,
                  int base_pair, int base_bold, int base_dim);
 
 void tool_arg_summary(const ctl_tool_call_t *call, char *out, size_t out_sz);
+char * clean_tool_body(const char *body);
 void tool_result_view(const char *content, const char **body, size_t *len);
 int input_layout(const tui_t *t, input_cell_fn fn, void *ud, int *cur_row,
                  int *cur_col);

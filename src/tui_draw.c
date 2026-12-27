@@ -269,20 +269,6 @@ void block_render_assistant(block_t *b) {
   }
 }
 
-static const char *tool_prefix(const char *name) {
-  if (!name)
-    return "•";
-  if (strcmp(name, "run_shell") == 0)
-    return "$";
-  if (cst_tool_is_write(name))
-    return "←";
-  if (strcmp(name, "read_file") == 0)
-    return "✱";
-  if (strcmp(name, "web_fetch") == 0)
-    return "%";
-  return "•";
-}
-
 void tool_arg_summary(const ctl_tool_call_t *call, char *out,
                              size_t out_sz) {
   static const struct {
@@ -894,6 +880,75 @@ void tool_result_view(const char *content, const char **body,
     n = 0;
   *body = s;
   *len = n;
+}
+
+/* Strip transport noise from tool output before display: HTTP header blocks,
+ * wrapper JSON whose payload lives in an "output" or "frags" field, and
+ * oversized single-line blobs. Returns a malloc'd string (caller frees), or
+ * NULL when the body needs no cleaning. The block's body is left untouched so
+ * diff extraction and /export still see the original text. */
+char *clean_tool_body(const char *body) {
+  if (!body || !body[0])
+    return NULL;
+  size_t n = strlen(body);
+  if (n < 8)
+    return NULL;
+
+  /* HTTP response: drop status + headers up to the blank line, keep body. */
+  if (strncmp(body, "HTTP/", 5) == 0 || strncmp(body, "HTTP ", 5) == 0) {
+    const char *end = body + n;
+    const char *p = strchr(body, '\n');
+    if (p) {
+      p++;
+      while (p < end) {
+        const char *nl = strchr(p, '\n');
+        size_t llen = nl ? (size_t)(nl - p) : (size_t)(end - p);
+        if (llen == 0 || (llen == 1 && p[0] == '\r')) {
+          p = nl ? nl + 1 : end;
+          break;
+        }
+        if (!nl) {
+          p = end;
+          break;
+        }
+        p = nl + 1;
+      }
+      return xstrndup(p, (size_t)(end - p));
+    }
+  }
+
+  /* Wrapper JSON from job/shell tools: surface the actual payload only. */
+  const char *s = body;
+  while (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t')
+    s++;
+  if (*s == '{') {
+    cJSON *root = cJSON_ParseWithLength(s, n - (size_t)(s - body));
+    if (root) {
+      char *res = NULL;
+      const cJSON *op = cJSON_GetObjectItemCaseSensitive(root, "output");
+      if (cJSON_IsString(op) && op->valuestring && op->valuestring[0])
+        res = xstrdup(op->valuestring);
+      if (!res) {
+        const cJSON *fr = cJSON_GetObjectItemCaseSensitive(root, "frags");
+        if (cJSON_IsArray(fr)) {
+          cst_buf_t b = {0};
+          const cJSON *it = NULL;
+          cJSON_ArrayForEach(it, fr) {
+            const cJSON *tx = cJSON_GetObjectItemCaseSensitive(it, "text");
+            if (cJSON_IsString(tx) && tx->valuestring)
+              cst_buf_puts(&b, tx->valuestring);
+          }
+          if (b.buf)
+            res = cst_buf_steal(&b);
+          cst_buf_free(&b);
+        }
+      }
+      cJSON_Delete(root);
+      if (res)
+        return res;
+    }
+  }
+  return NULL;
 }
 
 void attach_tool_output_from_session(tui_t *t, block_t *b) {
@@ -1640,7 +1695,6 @@ static void block_to_lines(const block_t *b, int width, int details_all,
     break;
 
   case BLK_TOOL: {
-    const char *px = tool_prefix(b->tool_name);
     int exp = details_all || b->expanded;
     int denied = (strncmp(b->meta, "denied", 6) == 0);
     int is_write = (strcmp(b->tool_name, "write_file") == 0);
@@ -1681,23 +1735,55 @@ static void block_to_lines(const block_t *b, int width, int details_all,
       if (done || exp)
         push_diff_or_body(dl, b->body, width, CP_MUTED, b->expanded,
                           TOOL_PREVIEW_LINES, details_all);
+      dlines_push(dl, "", 0, 0, 0);
     } else {
+      /* Single-line summary by default; body is expanded only on demand
+       * (Enter on the last tool, /details, or /thinking-style toggle). */
+      int failed = !denied && strncmp(b->meta, "exit=", 5) == 0 &&
+                   strncmp(b->meta, "exit=0", 6) != 0;
+      int ok = !denied && !failed && (strncmp(b->meta, "exit=0", 6) == 0 ||
+                                      strcmp(b->meta, "done") == 0);
+      const char *dot = (denied || failed) ? "✗" : ok ? "✓" : "◌";
+      int dot_pair = (denied || failed) ? CP_ERROR : ok ? CP_SUCCESS : CP_TOOL;
       char status_short[96];
       status_short[0] = 0;
       if (denied) {
         snprintf(status_short, sizeof(status_short), "denied");
-      } else if (strncmp(b->meta, "exit=", 5) == 0) {
-        snprintf(status_short, sizeof(status_short), "done  %.80s", b->meta);
       } else if (b->meta[0]) {
         snprintf(status_short, sizeof(status_short), "%.80s", b->meta);
       }
-      snprintf(head, sizeof(head), "%s %s  %s%s%s", px,
-               b->tool_name[0] ? b->tool_name : "tool",
-               b->title ? b->title : "",
-               status_short[0] ? "  " : "", status_short);
-      dlines_push(dl, head, denied ? CP_ERROR : CP_TOOL, 1, 0);
-      push_diff_or_body(dl, b->body, width, denied ? CP_ERROR : CP_MUTED, exp,
-                        TOOL_PREVIEW_LINES, details_all);
+      /* utf8_fit_cols returns a byte offset; 64 display columns can be up to
+       * 256 UTF-8 bytes, so keep room for the leading space and NUL. */
+      char title[320];
+      title[0] = 0;
+      if (b->title && b->title[0]) {
+        size_t tw = utf8_fit_cols(b->title, strlen(b->title), 64);
+        snprintf(title, sizeof(title), " %.*s", (int)tw, b->title);
+      }
+      const char *hint = (!exp && !details_all && b->body && b->body[0])
+                             ? (g_ascii ? "  \033[2m>\033[22m"
+                                        : "  \033[2m▸\033[22m")
+                             : "";
+      snprintf(head, sizeof(head), "%s %s%s%s%s%s", dot,
+               b->tool_name[0] ? b->tool_name : "tool", title,
+               status_short[0] ? "  " : "", status_short, hint);
+      int h0 = dl->n;
+      dlines_push(dl, head, dot_pair, 0, 0);
+      /* Thin left rail ties the summary and its expanded output together.
+       * Indent 2 leaves one column of air between the rail and the status dot. */
+      dl->lines[h0].bar = CP_BOX_ACCENT;
+      dl->lines[h0].indent = 2;
+      if (exp) {
+        int b0 = dl->n;
+        char *clean = clean_tool_body(b->body);
+        push_diff_or_body(dl, clean ? clean : b->body, width,
+                          denied ? CP_ERROR : CP_MUTED, 1, TOOL_PREVIEW_LINES,
+                          details_all);
+        free(clean);
+        for (int i = b0; i < dl->n; i++)
+          dl->lines[i].bar = CP_BOX_MUTED;
+      }
+      dlines_push(dl, "", 0, 0, 0);
     }
     break;
   }
