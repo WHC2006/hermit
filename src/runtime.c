@@ -507,9 +507,9 @@ cst_runtime_t *cst_runtime_open(const char *session) {
     }
     cJSON_Delete(o);
   }
-  if (pthread_create(&r->watchdog, NULL, watchdog_main, r) == 0)
+  if (os_thread_create(&r->watchdog, watchdog_main, r) == 0)
     r->watchdog_started = 1;
-  if (pthread_create(&r->hook_thread, NULL, hook_main, r) == 0)
+  if (os_thread_create(&r->hook_thread, hook_main, r) == 0)
     r->hook_started = 1;
   return r;
 }
@@ -873,7 +873,7 @@ int cst_job_start_ex(cst_runtime_t *r, const char *kind, const char *resource,
   snprintf(j->kind, sizeof(j->kind), "%s", kind); snprintf(j->resource, sizeof(j->resource), "%s", resource ? resource : "");
   j->workspace_exclusive = !strcmp(j->resource, "workspace");
   snprintf(j->status, sizeof(j->status), "queued");
-  if (pthread_create(&j->thread, NULL, job_main, j) != 0) { memset(j, 0, sizeof(*j)); pthread_mutex_unlock(&r->mu); return -1; }
+  if (os_thread_create(&j->thread, job_main, j) != 0) { memset(j, 0, sizeof(*j)); pthread_mutex_unlock(&r->mu); return -1; }
   snprintf(id, n, "%s", j->id); event_locked(r, "job_queued", j->id); save_locked(r);
   hook_enqueue(r, "job_queued", job_json_string(j));
   pthread_mutex_unlock(&r->mu); return 0;

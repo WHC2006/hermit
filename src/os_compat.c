@@ -41,6 +41,22 @@
 #include <unistd.h>
 #endif
 
+int os_thread_create(pthread_t *th, void *(*fn)(void *), void *arg) {
+  pthread_attr_t attr;
+  if (pthread_attr_init(&attr) != 0)
+    return pthread_create(th, NULL, fn, arg);
+  /* 2 MiB virtual stack; only touched pages are committed. Roomy enough for
+   * the agent loop, skills scan, and nested lazybox shell frames on musl. */
+  int rc = pthread_attr_setstacksize(&attr, 2u * 1024u * 1024u);
+  if (rc != 0) {
+    pthread_attr_destroy(&attr);
+    return pthread_create(th, NULL, fn, arg);
+  }
+  rc = pthread_create(th, &attr, fn, arg);
+  pthread_attr_destroy(&attr);
+  return rc;
+}
+
 const char *hermit_getenv(const char *suffix) {
   char hk[96], ck[96];
   if (!suffix || !suffix[0])
@@ -1109,7 +1125,7 @@ void os_run_parallel(os_task_fn fn, void *const args[], int n) {
     if (!th[i])
       fn(args[i]);
 #else
-    if (pthread_create(&th[i], NULL, task_main, &tasks[i]) == 0)
+    if (os_thread_create(&th[i], task_main, &tasks[i]) == 0)
       started[i] = 1;
     else
       fn(args[i]);

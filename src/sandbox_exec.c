@@ -4,6 +4,7 @@
 
 #include "cst_sandbox.h"
 #include "cst_hermit_glyph.h"
+#include "os_compat.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -817,7 +818,7 @@ static int sc_prepare(const char *ws, const char *tmp, cst_sandbox_plan_t *p) {
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, s->sock) != 0 ||
       pipe2(s->stop, O_CLOEXEC) != 0)
     goto fail;
-  if (pthread_create(&s->th, NULL, sc_main, s) != 0)
+  if (os_thread_create(&s->th, sc_main, s) != 0)
     goto fail;
   s->started = 1;
   p->sc = s;

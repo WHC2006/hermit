@@ -1063,7 +1063,7 @@ static int task_run(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
   }
 
   pthread_t watcher;
-  int watching = pthread_create(&watcher, NULL, watch_main, &run) == 0;
+  int watching = os_thread_create(&watcher, watch_main, &run) == 0;
   double t0 = os_now_ms();
   char err[512] = "";
   int rc = cst_agent_run_turn_ex(run.child, prompt, &h, err, sizeof(err));

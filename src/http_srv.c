@@ -710,7 +710,7 @@ static void *accept_main(void *arg) {
     s->conns_first = c;
     pthread_mutex_unlock(&s->mu);
     pthread_t th;
-    if (pthread_create(&th, NULL, conn_main, c) != 0) {
+    if (os_thread_create(&th, conn_main, c) != 0) {
       pthread_mutex_lock(&s->mu);
       s->conns_first = c->next;
       if (c->next)
@@ -865,7 +865,7 @@ cst_http_server_t *cst_http_start(const cst_http_opts_t *o, char *err,
     return NULL;
   }
   s->port = os_net_port(s->listener);
-  if (pthread_create(&s->accept_th, NULL, accept_main, s) != 0) {
+  if (os_thread_create(&s->accept_th, accept_main, s) != 0) {
     os_net_close(s->listener);
     free(s->routes);
     free(s);

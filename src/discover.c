@@ -444,7 +444,7 @@ cst_discover_t *cst_discover_start(const char *realm_fp, const char *instance_id
     cst_discover_stop(d);
     return NULL;
   }
-  if (pthread_create(&d->thread, NULL, discover_main, d) != 0) {
+  if (os_thread_create(&d->thread, discover_main, d) != 0) {
     cst_discover_stop(d);
     return NULL;
   }

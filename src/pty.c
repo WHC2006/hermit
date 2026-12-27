@@ -1019,7 +1019,7 @@ int cst_pty_open(const cst_pty_open_opts_t *opts, char *id_out, size_t id_sz,
   s->alive = 1;
   s->reader_started = 1;
   s->reader_joinable = 1;
-  if (pthread_create(&s->reader, NULL, reader_main, s) != 0) {
+  if (os_thread_create(&s->reader, reader_main, s) != 0) {
 #ifdef _WIN32
     sess_kill_win(s);
     sess_close_handles_win(s);

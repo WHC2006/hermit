@@ -1742,7 +1742,7 @@ static int wui_start_turn(wui_t *w, const char *text, int claimed, char *err,
   pthread_mutex_lock(&w->mu);
   w->turn_live = 1;
   pthread_mutex_unlock(&w->mu);
-  if (pthread_create(&th, NULL, wui_turn_main, t) != 0) {
+  if (os_thread_create(&th, wui_turn_main, t) != 0) {
     free(t->prompt);
     free(t);
     pthread_mutex_lock(&w->mu);
@@ -1952,7 +1952,7 @@ static int wui_side_start_turn(wui_t *w, const char *text, char *err,
     return -1;
   }
   pthread_t th;
-  if (pthread_create(&th, NULL, wui_side_turn_main, t) != 0) {
+  if (os_thread_create(&th, wui_side_turn_main, t) != 0) {
     free(t->prompt);
     free(t);
     cst_side_ask_end_turn(ask);

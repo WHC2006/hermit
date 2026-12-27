@@ -177,9 +177,11 @@ static void theme_init(void) {
   short prompt_c = COLOR_CYAN;
 
   if (COLORS >= 256) {
+    /* Tokyo Night palette: #1a1b26 ground, #7aa2f7 blue accent,
+     * #bb9af7 purple thought, #9ece6a green, #e0af68 tool amber. */
     box = 235;
     side = 234;
-    accent = 75;     /* #277F94 brand teal */
+    accent = 75;
     bright = 255;
     logo_dim = 242;
     primary = 75;
@@ -187,32 +189,35 @@ static void theme_init(void) {
     muted = 244;
     success = 114;
     err = 167;
-    assist = 177;    /* #9957AD eye purple */
-    tool = 216;      /* #F68042 crab orange */
-    prompt_c = 152;  /* #A9D9D7 prompt cyan */
+    assist = 177;
+    tool = 216;
+    prompt_c = 152;
     text = 252;
     if (can_change_color()) {
-      init_color(75, 153, 498, 580);   /* #277F94 brand */
-      init_color(152, 663, 851, 843);  /* #A9D9D7 prompt */
-      init_color(216, 965, 502, 259);  /* #F68042 crab */
-      init_color(177, 600, 341, 678);  /* #9957AD eye */
-      init_color(167, 850, 320, 320);  /* error red */
-      init_color(168, 643, 341, 310);  /* #A4574F brick legs */
-      init_color(233, 55, 58, 70);     /* #0e0f12 panel */
-      init_color(244, 502, 520, 560);  /* muted */
-      init_color(252, 820, 830, 850);  /* body text */
-      init_color(114, 400, 750, 450);
-      init_color(235, 100, 105, 120);
-      init_color(234, 78, 82, 96);
+      init_color(75, 478, 635, 969);   /* #7aa2f7 blue accent */
+      init_color(152, 490, 812, 1000); /* #7dcfff prompt cyan */
+      init_color(216, 878, 686, 408);  /* #e0af68 tool amber */
+      init_color(177, 733, 604, 969);  /* #bb9af7 thought purple */
+      init_color(176, 733, 604, 969);  /* #bb9af7 SGR magenta */
+      init_color(167, 969, 463, 557);  /* #f7768e error red */
+      init_color(168, 878, 686, 408);  /* #e0af68 warm highlight */
+      init_color(233, 102, 106, 149);  /* #1a1b26 panel ground */
+      init_color(244, 455, 478, 635);  /* #747aa2 readable muted */
+      init_color(252, 753, 792, 961);  /* #c0caf5 body text */
+      init_color(255, 902, 918, 949);  /* #e6eaf2 bright */
+      init_color(114, 620, 808, 416);  /* #9ece6a success green */
+      init_color(235, 122, 137, 208);  /* #1f2335 raised box */
+      init_color(234, 86, 86, 118);    /* #16161e side rail */
+      init_color(242, 255, 282, 408);  /* #414868 logo dim */
     }
   } else if (can_change_color() && COLORS >= 8) {
-    init_color(COLOR_BLACK, 55, 58, 70);
-    init_color(COLOR_CYAN, 153, 498, 580);
-    init_color(COLOR_WHITE, 820, 830, 850);
-    init_color(COLOR_GREEN, 400, 750, 450);
-    init_color(COLOR_RED, 850, 320, 320);
-    init_color(COLOR_MAGENTA, 600, 341, 678);
-    init_color(COLOR_YELLOW, 965, 502, 259);
+    init_color(COLOR_BLACK, 102, 106, 149);
+    init_color(COLOR_CYAN, 478, 635, 969);
+    init_color(COLOR_WHITE, 753, 792, 961);
+    init_color(COLOR_GREEN, 620, 808, 416);
+    init_color(COLOR_RED, 969, 463, 557);
+    init_color(COLOR_MAGENTA, 733, 604, 969);
+    init_color(COLOR_YELLOW, 878, 686, 408);
     panel = COLOR_BLACK;
     primary = COLOR_CYAN;
     muted = COLOR_WHITE;
@@ -247,9 +252,9 @@ static void theme_init(void) {
    * Do NOT init_color() cube indices 16–21 — many terminals ignore it and leave
    * default blues, which made add/del rows unreadable (dark-on-blue). */
   if (COLORS >= 256) {
-    init_pair(CP_DIFF_ADD, 157, 22);  /* #afff87 on #005f00 */
-    init_pair(CP_DIFF_DEL, 203, 52);  /* #ff5f5f on #5f0000 */
-    init_pair(CP_DIFF_CTX, 252, panel); /* bright gray on panel */
+    init_pair(CP_DIFF_ADD, 114, 22);  /* #9ece6a on #005f00 */
+    init_pair(CP_DIFF_DEL, 167, 52);  /* #f7768e on #5f0000 */
+    init_pair(CP_DIFF_CTX, 252, panel); /* #c0caf5 on Tokyo Night ground */
   } else {
     init_pair(CP_DIFF_ADD, COLOR_GREEN, COLOR_BLACK);
     init_pair(CP_DIFF_DEL, COLOR_RED, COLOR_BLACK);
@@ -2485,7 +2490,7 @@ void start_probe(tui_t *t) {
   g_am_threads++;
   pthread_mutex_unlock(&g_am_mu);
   pthread_t th;
-  if (pthread_create(&th, NULL, probe_thread, a) != 0) {
+  if (os_thread_create(&th, probe_thread, a) != 0) {
     pthread_mutex_lock(&g_am_mu);
     g_am_threads--;
     pthread_mutex_unlock(&g_am_mu);
@@ -2849,7 +2854,7 @@ int tui_side_ask_submit(tui_t *t) {
   ta->t = t;
   ta->prompt = prompt;
   pthread_t th;
-  if (pthread_create(&th, NULL, tui_side_turn_main, ta) != 0) {
+  if (os_thread_create(&th, tui_side_turn_main, ta) != 0) {
     free(prompt);
     free(ta);
     cst_side_ask_end_turn(t->side_ask);
@@ -2908,7 +2913,7 @@ static int begin_turn(tui_t *t, char *prompt) {
   clock_gettime(CLOCK_MONOTONIC, &t->turn_t0);
   redraw_all(t);
   pthread_t th;
-  if (pthread_create(&th, NULL, turn_thread, ta) != 0) {
+  if (os_thread_create(&th, turn_thread, ta) != 0) {
     t->busy = 0;
     free(prompt);
     free(ta);

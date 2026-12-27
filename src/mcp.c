@@ -1190,7 +1190,7 @@ static void *starter_main(void *arg) {
       return NULL;
     }
     s->spawned = 1;
-    if (pthread_create(&s->reader, NULL, reader_main, s) != 0) {
+    if (os_thread_create(&s->reader, reader_main, s) != 0) {
       set_failed(s, CST_MCP_FAILED, "cannot create the reader thread");
       return NULL;
     }
@@ -1272,7 +1272,7 @@ void cst_mcp_start_all(const char *ws) {
       continue;
     }
     s->state = CST_MCP_STARTING;
-    if (pthread_create(&s->starter, NULL, starter_main, s) == 0)
+    if (os_thread_create(&s->starter, starter_main, s) == 0)
       s->starter_on = 1;
     else
       set_failed(s, CST_MCP_FAILED, "cannot create a thread");

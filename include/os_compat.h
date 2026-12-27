@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <time.h>
+#include <pthread.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -225,6 +226,14 @@ int os_utf8_decode(const char *s, size_t avail, unsigned long *cp);
 
 /* HERMIT_<suffix> then CST_<suffix>. Never NULL (may be ""). */
 const char *hermit_getenv(const char *suffix);
+
+/* --- threads -------------------------------------------------------------
+ * Spawn a worker thread with a roomy stack. musl's default pthread stack is
+ * 128 KiB (glibc's is 8 MiB), which overflows on the static release builds
+ * when a worker runs the agent loop's larger stack frames. This wrapper is a
+ * drop-in for pthread_create(th, NULL, fn, arg) with an explicit 2 MiB stack;
+ * return value matches pthread_create (0 on success). */
+int os_thread_create(pthread_t *th, void *(*fn)(void *), void *arg);
 
 /* --- libc gaps on Windows ------------------------------------------------
  * MinGW-w64 provides neither strcasestr() (a GNU extension) nor

@@ -374,7 +374,7 @@ int cst_parliament_daemon_run(const char *password, const char *instance_id,
 
 #ifndef _WIN32
   pthread_t ath;
-  int have_ath = pthread_create(&ath, NULL, accept_main, &ac) == 0;
+  int have_ath = os_thread_create(&ath, accept_main, &ac) == 0;
 #else
   int have_ath = 0;
 #endif
