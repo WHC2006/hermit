@@ -3,6 +3,20 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.5.5 — 2026-12-27
+
+Thread-stack crash fix and TUI visual refresh.
+
+- Fixed a SIGSEGV in the static musl release build where worker threads hit
+  the 128 KiB default pthread stack during the agent loop, skills scan, and
+  lazybox shell frames. All self-created threads now go through
+  `os_thread_create` with an explicit 2 MiB stack (`test_os_thread` verifies).
+- Refreshed the TUI with a Tokyo Night 256-color palette and calmer tool
+  cards: finished/failed tools collapse to a single status line by default
+  with a thin left rail, and expand on demand with HTTP headers and wrapper
+  JSON `output`/`frags` stripped so the real payload is shown
+  (`test_tui_tool_display` verifies).
+
 ## 1.5.4 — 2026-12-27
 
 WorkBuddy exported API provider and the `after_answer` hook.
