@@ -454,8 +454,9 @@ void agent_fill_request(cst_agent_t *a, cst_llm_request_t *req,
   }
   req->request_gate = a->cfg.request_gate;
   req->request_gate_ud = a->cfg.request_gate_ud;
-  req->reasoning_effort =
-      cst_effort_wire(a->cfg.provider, a->cfg.model, a->cfg.effort);
+  req->reasoning_effort = cst_effort_wire(
+      a->cfg.provider, a->cfg.model,
+      a->hook_effort[0] ? a->hook_effort : a->cfg.effort);
   /* A level this model already refused: ask for the deepest one it does
    * take instead of spending a 400 on every step of the turn. */
   if (a->effort_high_only && req->reasoning_effort &&

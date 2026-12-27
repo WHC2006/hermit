@@ -84,6 +84,7 @@ typedef enum {
   CST_PLUGIN_HOOK_TURN_END,        /* the turn finished (rc 0 = ok) */
   CST_PLUGIN_HOOK_PROMPT,          /* may rewrite the system prompt */
   CST_PLUGIN_HOOK_COMPACT,         /* may rewrite a compaction summary */
+  CST_PLUGIN_HOOK_AFTER_ANSWER,    /* final no-tool answer is about to end the turn */
   CST_PLUGIN_HOOK_COUNT
 } cst_plugin_hook_t;
 
@@ -94,13 +95,19 @@ typedef struct {
   const char *args;   /* before_tool: the arguments as a JSON object text */
   const char *output; /* after_tool: the result; prompt/compact: the text */
   int exit_code;      /* after_tool: the tool's exit code */
-  const char *text;   /* turn_begin: the user message */
+  const char *text;   /* turn_begin: the user message; after_answer: request text */
   int rc;             /* turn_end: the turn's return code */
+  int turn;           /* after_answer: current turn number */
+  int step;           /* after_answer: current model step index */
+  int tool_calls;     /* after_answer: tool calls in this answer */
+  int has_tool_history; /* after_answer: session already ran a tool */
 } cst_plugin_hook_in_t;
 
 /* Cap for plugin next_cot (bytes of text after trim). Longer values are
  * truncated at a UTF-8 boundary; the core never persists this string. */
 #define CST_PLUGIN_NEXT_COT_MAX 400
+/* Cap for a hook-requested same-turn answer retry text (after_answer). */
+#define CST_PLUGIN_RETRY_MAX 4096
 
 /* What a hook answered. Every pointer is malloc'd (free with
  * cst_plugin_hook_out_free) and NULL when the hook did not set it. */
@@ -112,6 +119,12 @@ typedef struct {
   /* Optional deferred CoT / nudge text for the next request (turn_end).
    * Request-only; never appended to the session. */
   char *next_cot;
+  /* after_answer: continue the same turn with one more model step. */
+  char *retry;
+  /* after_answer: optional reasoning effort for the retry step. */
+  char *effort;
+  /* after_answer: drop the refused answer from history before retrying. */
+  int shadow;
 } cst_plugin_hook_out_t;
 
 /* Run every plugin hook of this kind in plugin load order, each one seeing

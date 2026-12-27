@@ -118,6 +118,8 @@ struct cst_agent {
    * applies. Never persisted in the session. Sized for
    * CST_PLUGIN_NEXT_COT_MAX plus an optional "[system] " prefix. */
   char plugin_next_cot[448];
+  /* after_answer retry effort override; restored when the turn ends. */
+  char hook_effort[16];
 };
 
 typedef enum {

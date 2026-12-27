@@ -569,7 +569,7 @@ static int reg_find(pkg_reg_t *arr, int n, const char *id) {
 
 static const char *const HOOK_NAMES[] = {
     "before_tool", "after_tool", "turn_begin", "turn_end", "prompt",
-    "compact"};
+    "compact", "after_answer"};
 
 static int hook_event_valid(const char *s) {
   if (!s)
@@ -2715,6 +2715,12 @@ static char *pkg_hook_payload(loaded_pkg_t *lp, const char *event,
       cJSON_AddNumberToObject(o, "exit_code", in->exit_code);
     if (event && strcmp(event, "turn_end") == 0)
       cJSON_AddNumberToObject(o, "rc", in->rc);
+    if (event && strcmp(event, "after_answer") == 0) {
+      cJSON_AddNumberToObject(o, "turn", in->turn);
+      cJSON_AddNumberToObject(o, "step", in->step);
+      cJSON_AddNumberToObject(o, "tool_calls", in->tool_calls);
+      cJSON_AddBoolToObject(o, "has_tool_history", in->has_tool_history ? 1 : 0);
+    }
   }
   char *s = cJSON_PrintUnformatted(o);
   cJSON_Delete(o);
@@ -2789,6 +2795,23 @@ static int pkg_hook_apply(const char *json, cst_plugin_hook_out_t *out,
       out->next_cot = strdup(buf);
     }
   }
+  const cJSON *retry = cJSON_GetObjectItemCaseSensitive(root, "retry");
+  if (cJSON_IsString(retry) && retry->valuestring && retry->valuestring[0]) {
+    char buf[CST_PLUGIN_RETRY_MAX + 1]; size_t o = 0;
+    for (size_t i = 0; retry->valuestring[i] && o < CST_PLUGIN_RETRY_MAX; i++) {
+      unsigned char c = (unsigned char)retry->valuestring[i];
+      if (c == '\n' || c == '\t' || c >= 0x20) buf[o++] = (char)c;
+    }
+    o = cst_utf8_floor(buf, o);
+    while (o && (buf[o-1]==' '||buf[o-1]=='\n'||buf[o-1]=='\t'||buf[o-1]=='\r')) o--;
+    buf[o]=0;
+    if (o) { free(out->retry); out->retry = strdup(buf); }
+  }
+  const cJSON *eff = cJSON_GetObjectItemCaseSensitive(root, "effort");
+  if (cJSON_IsString(eff) && eff->valuestring && eff->valuestring[0]) {
+    free(out->effort); out->effort = strdup(eff->valuestring);
+  }
+  if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "shadow"))) out->shadow = 1;
   cJSON_Delete(root);
   return bad ? -1 : 0;
 }

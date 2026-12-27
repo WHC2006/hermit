@@ -253,7 +253,7 @@ an error text with exit code 1.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `event` | string | yes | one of `before_tool`, `after_tool`, `turn_begin`, `turn_end`, `prompt`, `compact` |
+| `event` | string | yes | one of `before_tool`, `after_tool`, `turn_begin`, `turn_end`, `prompt`, `compact`, `after_answer` |
 | `handler` | string | yes | same handler syntax as tools |
 | `priority` | integer | no | default `0`; higher runs first; ties keep package load order then declaration order |
 
@@ -272,10 +272,14 @@ The handler receives one table:
   package_dir = "/path/to/package",
   tool = "run_shell",                -- events with a tool (before/after_tool)
   args = { ... },                    -- decoded tool arguments (before_tool)
-  output = "...",                    -- after_tool: result text; prompt/compact: text
+  output = "...",                    -- after_tool: result text; prompt/compact/after_answer: answer text
   exit_code = 0,                     -- after_tool
-  text = "user message",             -- turn_begin
-  rc = 0                             -- turn_end
+  text = "user message",             -- turn_begin; after_answer: request text
+  rc = 0,                            -- turn_end
+  turn = 1,                          -- after_answer: current turn number
+  step = 0,                          -- after_answer: current model step index
+  tool_calls = 0,                    -- after_answer: tool calls in this answer
+  has_tool_history = false           -- after_answer: session already ran a tool
 }
 ```
 
@@ -287,9 +291,12 @@ table (JSON object text with a leading `{` is also accepted):
 | `action` | `"allow"` \| `"deny"` \| `"rewrite"` | `deny` rejects the tool/turn; `rewrite` updates with any provided fields |
 | `deny` | boolean | `true` is equivalent to `action = "deny"` |
 | `args` | object | rewritten arguments (before_tool) |
-| `output` | string | replacement result/prompt/compaction text |
+| `output` | string | replacement result/prompt/compaction/answer text |
 | `reason` | string | denial reason |
 | `next_cot` | string | deferred nudge for the next request (turn_end, max 400 bytes, not persisted) |
+| `retry` | string | after_answer: continue the same turn with one more model step using this prompt (max 4096 bytes, max 8 retries per turn) |
+| `effort` | string | after_answer: optional reasoning effort override for the retry step |
+| `shadow` | boolean | after_answer: drop the original answer from history when retrying (otherwise it is appended before `retry`) |
 
 Unknown `action` values make the answer invalid (diagnostic recorded, no
 change applied).

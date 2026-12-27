@@ -158,7 +158,7 @@
       "additionalProperties": true,
       "properties": {
         "event": {
-          "enum": ["before_tool", "after_tool", "turn_begin", "turn_end", "prompt", "compact"]
+          "enum": ["before_tool", "after_tool", "turn_begin", "turn_end", "prompt", "compact", "after_answer"]
         },
         "handler": { "$ref": "#/$defs/handler" },
         "priority": { "type": "integer", "default": 0 }

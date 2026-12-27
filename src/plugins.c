@@ -585,6 +585,7 @@ static const struct {
     {"turn_end", CST_PLUGIN_HOOK_TURN_END},
     {"prompt", CST_PLUGIN_HOOK_PROMPT},
     {"compact", CST_PLUGIN_HOOK_COMPACT},
+    {"after_answer", CST_PLUGIN_HOOK_AFTER_ANSWER},
 };
 
 #define HOOK_KEY_COUNT (sizeof(HOOK_KEYS) / sizeof(HOOK_KEYS[0]))
@@ -869,6 +870,8 @@ void cst_plugin_hook_out_free(cst_plugin_hook_out_t *out) {
   free(out->output);
   free(out->reason);
   free(out->next_cot);
+  free(out->retry);
+  free(out->effort);
   memset(out, 0, sizeof(*out));
 }
 
@@ -899,6 +902,12 @@ static char *hook_payload(const phook_t *ph, const cst_plugin_hook_in_t *in) {
       cJSON_AddNumberToObject(o, "exit_code", in->exit_code);
     if (ph->kind == CST_PLUGIN_HOOK_TURN_END)
       cJSON_AddNumberToObject(o, "rc", in->rc);
+    if (ph->kind == CST_PLUGIN_HOOK_AFTER_ANSWER) {
+      cJSON_AddNumberToObject(o, "turn", in->turn);
+      cJSON_AddNumberToObject(o, "step", in->step);
+      cJSON_AddNumberToObject(o, "tool_calls", in->tool_calls);
+      cJSON_AddBoolToObject(o, "has_tool_history", in->has_tool_history ? 1 : 0);
+    }
   }
   char *s = cJSON_PrintUnformatted(o);
   cJSON_Delete(o);
@@ -984,6 +993,23 @@ static int hook_apply(const char *json, size_t len, cst_plugin_hook_out_t *out,
       out->next_cot = strdup(buf);
     }
   }
+  const cJSON *retry = cJSON_GetObjectItemCaseSensitive(root, "retry");
+  if (cJSON_IsString(retry) && retry->valuestring && retry->valuestring[0]) {
+    char buf[CST_PLUGIN_RETRY_MAX + 1]; size_t o = 0;
+    for (size_t i = 0; retry->valuestring[i] && o < CST_PLUGIN_RETRY_MAX; i++) {
+      unsigned char c = (unsigned char)retry->valuestring[i];
+      if (c == '\n' || c == '\t' || c >= 0x20) buf[o++] = (char)c;
+    }
+    o = cst_utf8_floor(buf, o);
+    while (o && (buf[o-1]==' '||buf[o-1]=='\n'||buf[o-1]=='\t'||buf[o-1]=='\r')) o--;
+    buf[o]=0;
+    if (o) { free(out->retry); out->retry = strdup(buf); }
+  }
+  const cJSON *eff = cJSON_GetObjectItemCaseSensitive(root, "effort");
+  if (cJSON_IsString(eff) && eff->valuestring && eff->valuestring[0]) {
+    free(out->effort); out->effort = strdup(eff->valuestring);
+  }
+  if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "shadow"))) out->shadow = 1;
   cJSON_Delete(root);
   return bad ? -1 : 0;
 }
@@ -1008,7 +1034,7 @@ int cst_plugin_hook_run(cst_plugin_hook_t h, const cst_plugin_hook_in_t *in,
   char *args = in->args ? strdup(in->args) : NULL;
   char *text = NULL;
   if (h == CST_PLUGIN_HOOK_AFTER_TOOL || h == CST_PLUGIN_HOOK_PROMPT ||
-      h == CST_PLUGIN_HOOK_COMPACT)
+      h == CST_PLUGIN_HOOK_COMPACT || h == CST_PLUGIN_HOOK_AFTER_ANSWER)
     text = in->output ? strdup(in->output) : NULL;
   for (phook_t *ph = g_hooks; ph && !(out && out->deny); ph = ph->next) {
     if (ph->kind != h)

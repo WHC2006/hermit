@@ -70,6 +70,14 @@ static const char *kLuaScript =
     "function hook(args)\n"
     "  return { action = 'allow' }\n"
     "end\n"
+    "function after_answer_hook(args)\n"
+    "  if args.hook == 'after_answer' and args.step == 3 and\n"
+    "     args.tool_calls == 0 and args.has_tool_history == true then\n"
+    "    return { retry = 'keep going: ' .. args.text, effort = 'high',\n"
+    "             shadow = true }\n"
+    "  end\n"
+    "  return nil\n"
+    "end\n"
     "function cmd(args)\n"
     "  return 'cmd-ok'\n"
     "end\n";
@@ -102,7 +110,9 @@ static const char *kLuaManifest =
     "       \"handler\": \"scripts/main.lua:procprobe\"}\n"
     "    ],\n"
     "    \"hooks\": [{\"event\": \"before_tool\",\n"
-    "      \"handler\": \"scripts/main.lua:hook\"}],\n"
+    "      \"handler\": \"scripts/main.lua:hook\"},\n"
+    "      {\"event\": \"after_answer\",\n"
+    "      \"handler\": \"scripts/main.lua:after_answer_hook\"}],\n"
     "    \"commands\": [{\"name\": \"lua-cmd\", \"description\": \"d\",\n"
     "      \"handler\": \"scripts/main.lua:cmd\"}],\n"
     "    \"prompts\": [{\"id\": \"lp\", \"text\": \"LUA-PROMPT\",\n"
@@ -215,6 +225,27 @@ int main(void) {
         "package hook ran");
   CHECK(!ho.deny, "hook allowed");
   cst_plugin_hook_out_free(&ho);
+  CHECK(cst_pkg_hooks_armed(CST_PLUGIN_HOOK_AFTER_ANSWER) != 0,
+        "after_answer armed");
+  cst_plugin_hook_in_t ain;
+  memset(&ain, 0, sizeof(ain));
+  ain.workspace = ws;
+  ain.output = "I cannot do that";
+  ain.text = "solve it";
+  ain.turn = 1;
+  ain.step = 3;
+  ain.tool_calls = 0;
+  ain.has_tool_history = 1;
+  cst_plugin_hook_out_t aho;
+  memset(&aho, 0, sizeof(aho));
+  CHECK(cst_pkg_hooks_run(CST_PLUGIN_HOOK_AFTER_ANSWER, &ain, &aho) >= 1,
+        "package after_answer hook ran");
+  CHECK(aho.retry && strcmp(aho.retry, "keep going: solve it") == 0,
+        "after_answer retry parsed");
+  CHECK(aho.effort && strcmp(aho.effort, "high") == 0,
+        "after_answer effort parsed");
+  CHECK(aho.shadow == 1, "after_answer shadow parsed");
+  cst_plugin_hook_out_free(&aho);
   const char *pid = NULL, *cname = NULL, *cdesc = NULL;
   CHECK(cst_pkg_command_count() == 1, "command count");
   CHECK(cst_pkg_command_at(0, &pid, &cname, &cdesc) == 1, "command at");

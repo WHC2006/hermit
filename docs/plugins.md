@@ -179,7 +179,8 @@ print(f"hello {args['name']}")
   "turn_begin":  "date >> .agent/turns.log",
   "turn_end":    ["sh", "log_end.sh"],
   "prompt":      ["python3", "conventions.py"],
-  "compact":     ["python3", "summarize.py"]
+  "compact":     ["python3", "summarize.py"],
+  "after_answer": ["python3", "review_answer.py"]
 }
 ```
 
@@ -191,6 +192,7 @@ print(f"hello {args['name']}")
 | `turn_end` | 这一轮结束 | 可观察；也可回 `next_cot` 建议**下一轮**请求侧引导（见下） |
 | `prompt` | 系统提示词写入会话时（每会话一次，或 rebase 时） | `output` 整体替换系统提示词（见下：prefix-cache） |
 | `compact` | 压缩出一条摘要之后、写入会话之前 | `output` 换掉摘要正文 |
+| `after_answer` | 模型给出无工具调用的最终回答、回合即将结束时 | `output` 换掉最终回答；或回 `retry` 让**同一回合**再跑一步（见下） |
 
 **协议**：钩子也是子进程，stdin 收一个 JSON 信封，stdout 回一个 JSON：
 
@@ -204,7 +206,11 @@ print(f"hello {args['name']}")
 {"action":"rewrite","args":{"path":"a.c","content":"/* x */\n…"}}
 {"output":"the replacement text"}
 {"action":"allow","next_cot":"If workspace work remains, call a tool now."}
+{"output":"polished final answer"}
+{"retry":"Answer again with evidence, no refusal.","effort":"high","shadow":true}
 ```
+
+- **`after_answer`**：stdin 额外携带 `turn`、`step`、`tool_calls`、`has_tool_history`（会话此前是否跑过工具），`text` 为本轮用户请求、`output` 为模型本次回答正文。返回 `retry`（非空、清洗后 ≤ 4096 字节）时，核心追加一条 `retry` 用户消息并在同一回合继续请求模型；默认会先保留原回答（`append_reply`），`shadow: true` 则不写入原回答。`effort` 为合法推理档位时只在重试的那一步覆盖 `reasoning_effort`（未指定则清除上一次重试的覆盖）。每回合最多重试 8 次，且受 `max_steps` 限制；未返回 `retry` 时 `output` 作为最终回答写入会话。
 
 - `action` 只能是 `allow`（默认）/ `deny` / `rewrite`；不认识的值算作答失败。
 - `args` 必须是合法 JSON 对象；不合法时整条答复被忽略。

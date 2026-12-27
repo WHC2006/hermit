@@ -2691,6 +2691,19 @@ static void maybe_auto_compact(cst_agent_t *a, const cst_agent_hooks_t *hooks) {
   }
 }
 
+static int session_has_tool_history(const cst_agent_t *a) {
+  int n = cst_session_count(a->session);
+  for (int i = 0; i < n; i++) {
+    const cst_message_t *m = cst_session_get(a->session, i);
+    if (!m) continue;
+    if (m->role == CST_ROLE_TOOL && m->tool_call_id[0]) return 1;
+    if (m->role == CST_ROLE_ASSISTANT && m->tool_calls_json &&
+        m->tool_calls_json[0] && strcmp(m->tool_calls_json, "[]") != 0)
+      return 1;
+  }
+  return 0;
+}
+
 static int run_turn_once(cst_agent_t *a, const char *user_text,
                           const cst_agent_hooks_t *hooks, char *err,
                           size_t err_sz) {
@@ -2779,6 +2792,8 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
   int empty_retries = 0, idle_retries = 0, ctl_retries = 0, tools_ran = 0,
       completion_repairs = 0;
   int job_wait_timeouts = 0;
+  int plugin_retries = 0;
+  int has_tool_history = session_has_tool_history(a);
   const char *nudge = NULL;
   /* Consume a prior turn_end next_cot once, as lowest-priority nudge.
    * Keep the buffer alive until agent_req_msgs_free: request_build stores
@@ -3213,23 +3228,43 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
                              sizeof(why));
         }
       }
+      char *hooked_body = NULL, *retry_text = NULL, *retry_effort = NULL;
+      int retry_shadow = 0;
+      if (cst_pkg_hooks_armed(CST_PLUGIN_HOOK_AFTER_ANSWER)) {
+        cst_plugin_hook_in_t hin; memset(&hin, 0, sizeof(hin));
+        hin.workspace = a->cfg.workspace_root; hin.text = user_text;
+        hin.output = body; hin.turn = a->turn_no; hin.step = step;
+        hin.tool_calls = 0; hin.has_tool_history = has_tool_history || tools_ran;
+        cst_plugin_hook_out_t hout;
+        cst_pkg_hooks_run(CST_PLUGIN_HOOK_AFTER_ANSWER, &hin, &hout);
+        if (hout.output && hout.output[0]) hooked_body = strdup(hout.output);
+        if (hout.retry && hout.retry[0]) retry_text = strdup(hout.retry);
+        if (hout.effort && hout.effort[0] && cst_effort_valid(hout.effort)) retry_effort = strdup(hout.effort);
+        retry_shadow = hout.shadow;
+        cst_plugin_hook_out_free(&hout);
+      }
+      const char *use_body = hooked_body ? hooked_body : body;
+      if (retry_text && !a->cancel && step + 1 < a->cfg.max_steps && plugin_retries < 8) {
+        if (!retry_shadow) append_reply(&t, use_body, NULL, meta_json("refusal_retry_src", proto));
+        append_msg(a, CST_ROLE_USER, retry_text, NULL, NULL, NULL, meta_json("refusal_retry", proto));
+        if (retry_effort) snprintf(a->hook_effort, sizeof(a->hook_effort), "%s", retry_effort);
+        else a->hook_effort[0] = 0;
+        plugin_retries++; idle_retries = 0;
+        free(hooked_body); free(retry_text); free(retry_effort);
+        turn_free(&t); hook_status(&t, "refusal retry — continuing..."); continue;
+      }
+      free(retry_text); free(retry_effort); a->hook_effort[0] = 0;
       /* Non-empty idle: talked, no tools this turn, never acted — deferred
        * request-only CoT slot (NUDGE_IDLE). Plan mode and minimal are exempt. */
       if (!t.final_pass && !a->cfg.plan_mode && !a->cfg.depth &&
           a->cfg.tool_profile != CST_TOOLS_MINIMAL && !tools_ran &&
           idle_retries < idle_retry_cap() && step + 1 < a->cfg.max_steps) {
-        append_reply(&t, body, NULL, meta_json("progress", proto));
-        idle_retries++;
-        nudge = NUDGE_IDLE;
-        turn_free(&t);
-        hook_status(&t, "no tool calls — nudging to act...");
-        continue;
+        append_reply(&t, use_body, NULL, meta_json("progress", proto));
+        free(hooked_body); idle_retries++; nudge = NUDGE_IDLE; turn_free(&t);
+        hook_status(&t, "no tool calls — nudging to act..."); continue;
       }
-      append_reply(&t, body, NULL, meta_json(NULL, proto));
-      turn_free(&t);
-      hook_status(&t, "done");
-      rc = 0;
-      break;
+      append_reply(&t, use_body, NULL, meta_json(NULL, proto));
+      free(hooked_body); turn_free(&t); hook_status(&t, "done"); rc = 0; break;
     }
     turn_free(&t);
 
@@ -3300,6 +3335,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
     snprintf(err, err_sz, "step limit (%d) reached", a->cfg.max_steps);
   emit_turn_metrics(a, step + (step < a->cfg.max_steps ? 1 : 0), rc,
                     os_now_ms() - turn_t0, err, turn_t0);
+  a->hook_effort[0] = 0;
   return rc;
 }
 
