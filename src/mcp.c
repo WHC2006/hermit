@@ -1157,7 +1157,10 @@ static void register_tool(mcp_srv_t *s, const cJSON *t) {
   def.name = reg;
   def.desc = d;
   def.schema_json = sj;
-  def.perm = auto_approved(s, nm->valuestring) ? CST_TP_READ : CST_TP_NET;
+  const cJSON *annotations = cJSON_GetObjectItemCaseSensitive(t, "annotations");
+  const cJSON *ro_hint = annotations ? cJSON_GetObjectItemCaseSensitive(annotations, "readOnlyHint") : NULL;
+  def.perm = cJSON_IsTrue(ro_hint) ? CST_TP_READ : CST_TP_WRITE;
+  def.auto_approve = auto_approved(s, nm->valuestring) ? 1 : 0;
   def.run_ex = mcp_tool_run;
   def.ud = mt;
   def.owner = s->owner;

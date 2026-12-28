@@ -37,7 +37,7 @@ void cst_runtime_flags(cst_runtime_t *r, int *readonly, int *delegation, int *pa
 int cst_runtime_check(cst_runtime_t *r, unsigned long revision, int mutating, int delegate);
 void cst_runtime_cancel(cst_runtime_t *r, const char *source, int force);
 char *cst_runtime_evidence(cst_runtime_t *r, const char *tool, int exit_code,
-                           const char *output, int mutating);
+                           const char *output, size_t output_len, int mutating);
 int cst_runtime_finish(cst_runtime_t *r, const char *status, const char *summary,
                         int action, char *err, size_t err_sz);
 char *cst_runtime_json(cst_runtime_t *r);
@@ -78,6 +78,9 @@ int cst_runtime_job_output(cst_runtime_t *r, const char *job_id, long offset,
 /* Drain finished-job reports for the agent loop (destructive). */
 int cst_runtime_take_completions(cst_runtime_t *r, cst_job_completion_t *out,
                                  int max);
+/* Count of model completion notices dropped because the ring was full since
+ * the last call; reading it resets the counter to 0. */
+int cst_runtime_take_dropped_completions(cst_runtime_t *r);
 /* Drain the UI fan-out queue (destructive; independent of take_completions). */
 int cst_runtime_take_ui_completions(cst_runtime_t *r, cst_job_completion_t *out,
                                     int max);

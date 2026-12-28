@@ -179,6 +179,51 @@ char *cst_utf8_sanitize(const char *s, size_t n, size_t *out_len) {
   return out;
 }
 
+char *cst_utf8_cap_middle(const char *s, size_t cap, size_t *out_len,
+                          int *truncated) {
+  if (!s)
+    s = "";
+  size_t n = strlen(s);
+  if (truncated)
+    *truncated = 0;
+  if (!cap || n <= cap)
+    return cst_utf8_sanitize(s, n, out_len);
+  if (truncated)
+    *truncated = 1;
+  size_t head = cst_utf8_floor(s, cap * 3 / 5);
+  size_t tail = n - cap * 2 / 5;
+  if (tail < head)
+    tail = head;
+  while (tail < n && ((unsigned char)s[tail] & 0xC0) == 0x80)
+    tail++;
+  char note[96];
+  int nl = snprintf(note, sizeof(note), "\n…(%zu bytes omitted)…\n",
+                    tail - head);
+  if (nl < 0)
+    nl = 0;
+  size_t ntail = n - tail;
+  char *raw = malloc(head + (size_t)nl + ntail + 1);
+  if (!raw)
+    return NULL;
+  size_t o = 0;
+  if (head) {
+    memcpy(raw, s, head);
+    o += head;
+  }
+  if (nl) {
+    memcpy(raw + o, note, (size_t)nl);
+    o += (size_t)nl;
+  }
+  if (ntail) {
+    memcpy(raw + o, s + tail, ntail);
+    o += ntail;
+  }
+  raw[o] = 0;
+  char *san = cst_utf8_sanitize(raw, o, out_len);
+  free(raw);
+  return san;
+}
+
 int cst_utf8_valid(const char *s, size_t n) {
   const unsigned char *p = (const unsigned char *)s;
   for (size_t i = 0; i < n;) {

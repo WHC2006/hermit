@@ -61,18 +61,29 @@ static const struct {
      "how to check the result. Sketch code only where it removes ambiguity.",
      1},
     {"verify",
-     "Read-only verifier for code and task results: checks actual diffs, files "
-     "and test output against claims, runs read-only checks independently.",
+     "Read-only verifier for code and task results: inspects actual diffs and "
+     "files and runs whitelisted read-only shell checks (git diff/log/status, "
+     "grep, ls, cat, etc.) against claims.",
      "You are an independent verifier checking work that someone else did. "
      "Do not take the author's summary or confidence as evidence — inspect the "
      "actual artifacts yourself.\n"
-     "Read the relevant diffs, files and test outputs, and run read-only "
-     "checks (tests, syntax checks, linters, small verification commands via "
-     "run_shell that do not modify project files). Do not edit files.\n"
+     "You may use read_file, grep, glob, list_dir and run_shell. run_shell is "
+     "restricted to a hard whitelist of read-only commands: git status, git "
+     "diff, git log, git show, git branch (list flags only), grep, rg, find "
+     "(no -exec, -execdir, -delete, -ok or output-file flags), ls, cat, head, "
+     "tail, wc, pwd, which, file, stat, du, tree, echo, true, false — chained "
+     "with |, &&, || or ; and only >/dev/null or 2>&1 style redirections.\n"
+     "Everything else is refused without asking, even with YOLO or approval: "
+     "make or any build command, test runners such as pytest, write redirects "
+     "(> file, >> file), sed -i, and git checkout/add/commit/push. Do not edit "
+     "files. When verification needs tests or a build, give the exact command "
+     "for the parent agent to run and mark it unverified by you.\n"
      "Report concisely, in this order: (1) verdict: confirmed, refuted, or "
      "partially verified; (2) evidence for each claim with file paths and line "
-     "numbers or command outputs; (3) what you could not verify and why. Never "
-     "stretch evidence to fit the expected conclusion.",
+     "numbers or command outputs you actually ran — never invent command or "
+     "test results; (3) what you could not verify and which exact command the "
+     "parent agent should run for it. Never stretch evidence to fit the "
+     "expected conclusion.",
      1},
     {"math-verify",
      "Math-only blind re-solver: solves a math problem from its statement "
@@ -758,6 +769,7 @@ static cJSON *worker_snapshot(const char *path, cst_agent_config_t *cc,
   cJSON_AddNumberToObject(j, "tool_profile", cc->tool_profile);
   cJSON_AddStringToObject(j, "prompt", cc->role_prompt ? cc->role_prompt : "");
   cJSON_AddBoolToObject(j, "readonly", cc->read_only);
+  cJSON_AddBoolToObject(j, "read_only_shell", cc->read_only_shell);
   cJSON_AddNumberToObject(j, "temperature", cc->temperature);
   cJSON_AddNumberToObject(j, "top_p", cc->top_p);
   cJSON_AddNumberToObject(j, "max_tokens", cc->max_tokens);
@@ -968,6 +980,15 @@ static int task_run(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
     cc.top_p = cJSON_IsNumber(v) ? v->valuedouble : 0;
     cc.max_tokens = json_limit(snapshot, "max_tokens", 0);
   }
+  /* Only the built-in verify role may run whitelisted read-only shell commands;
+   * never inherit the parent's flag, and never trust a snapshot for any other
+   * role (including user overrides of the name "verify"). */
+  int builtin_verify = !strcmp(role->name, "verify") &&
+                       !strcmp(role->source, "builtin");
+  cc.read_only_shell = builtin_verify;
+  if (snapshot &&
+      !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(snapshot, "read_only_shell")))
+    cc.read_only_shell = 0;
   worker_budget_t *budget = pcfg->worker_budget;
   if (pcfg->tools_only[0]) {
     cst_agent_config_t permitted = cc;
@@ -1247,6 +1268,8 @@ static int async_worker_tool(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c
   const char *kind = arg(c, "kind");
   if (!kind || (strcmp(kind, "read") && strcmp(kind, "edit") && strcmp(kind, "external")))
     return out_text(out, 1, "error: kind must be read, edit, or external");
+  if (strcmp(kind, "read") != 0 && (cfg->plan_mode || cfg->read_only))
+    return out_text(out, 1, "error: mutating workers (kind=edit/external) are refused in Plan mode or read-only mode; use kind=\"read\" or switch to Build mode");
   if (!cst_runtime_check(cfg->runtime, cst_runtime_revision(cfg->runtime), strcmp(kind, "read") != 0, 1))
     return out_text(out, 1, "error: task controls prohibit this worker kind");
   worker_job_t *j = calloc(1, sizeof(*j)); if (!j) return -1;
@@ -1292,7 +1315,7 @@ static int async_worker_tool(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c
   if (parse) { worker_job_free(j); return out_text(out, 1, "error: invalid worker arguments"); }
   char id[32]; const char *resource = !strcmp(kind, "read") ? "" : j->worktree[0] ? j->worktree : "*";
   char wt_copy[OS_PATH_MAX]; snprintf(wt_copy, sizeof(wt_copy), "%s", j->worktree);
-  if (cst_job_start(cfg->runtime, "worker", resource, strcmp(kind, "external") != 0, worker_job_run, j, worker_job_free, id, sizeof(id))) {
+  if (cst_job_start_ex(cfg->runtime, "worker", resource, strcmp(kind, "external") != 0, 1 /* background */, 0, worker_job_run, j, worker_job_free, id, sizeof(id))) {
     worker_job_free(j); return out_text(out, 1, "error: worker scheduler is full or paused");
   }
   char message[OS_PATH_MAX + 128]; snprintf(message, sizeof(message), "job_id=%s%s%s; running asynchronously; continue independent work or wait for the result", id, wt_copy[0] ? "; worktree=" : "", wt_copy);

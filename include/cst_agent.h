@@ -150,6 +150,7 @@ typedef struct {
   const char *role_prompt; /* role instructions (not owned) */
   char undo_sid[128];     /* snapshot into this session's undo... */
   char undo_tag[64];      /* ...under this turn tag (the parent's) */
+  int read_only_shell;    /* internal: read_only allows whitelisted run_shell */
 } cst_agent_config_t;
 
 /* ask: confirm per tool; auto: sandbox/rules decide, ask on doubt; yolo: never
@@ -481,6 +482,10 @@ cst_session_t *cst_agent_session(cst_agent_t *a);
 /* First session message the next request will carry (window trimming).
  * Never points at a tool result: its call would be gone. */
 int cst_agent_window_start(cst_agent_t *a);
+/* Whether auto-compaction should run now (max of provider usage and local
+ * estimate against the context budget, respecting AUTO_COMPACT=0). For tests. */
+int cst_agent_auto_compact_needed(cst_agent_t *a, long *out_used,
+                                  long *out_budget);
 /* The transcript sampling compaction would send to the model (tail-first,
  * 120 KB, 2 KB per frame). Malloc'd: the caller frees. For tests. */
 char *cst_agent_compact_blob(cst_agent_t *a);

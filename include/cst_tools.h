@@ -48,6 +48,9 @@ typedef struct cst_tool_ctx {
   /* The calling agent and its turn hooks (task runs sub-agents). */
   cst_agent_t *agent;
   const cst_agent_hooks_t *hooks;
+  /* Optional user-cancel flag (agent turn's cancel); foreground runtime shell
+   * polls it to interrupt a running child immediately. NULL when unused. */
+  volatile int *cancel_flag;
 } cst_tool_ctx_t;
 
 typedef int (*cst_tool_run_fn)(const cst_tool_ctx_t *ctx,
@@ -101,6 +104,9 @@ typedef struct {
    * always). Keep it cheap (no forks); the answer is cached until
    * cst_tool_meta_reload(). */
   int (*available)(char *why, size_t why_sz);
+  /* Skips the confirmation prompt only; perm still describes side effects
+   * (so Plan mode, read_only and runtime readonly still refuse WRITE). */
+  int auto_approve;
 } cst_tool_def_t;
 
 /* 0 when t exists on this platform. */

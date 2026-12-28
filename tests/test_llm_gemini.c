@@ -6,6 +6,7 @@
 #include "cst_attach.h"
 #include "cst_models.h"
 #include "cst_test_util.h"
+#include "cst_util.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -363,6 +364,129 @@ static void test_builtin_provider(void) {
          "gemini-openai stays openai-compat");
 }
 
+static void test_utf8_cap_and_json_result_type(void) {
+  char big[1200];
+  memcpy(big, "{\"text\":\"", 9);
+  size_t p = 9;
+  while (p + 32 <= sizeof(big) - 16) {
+    memcpy(big + p, "汉字测试abc", 15);
+    p += 15;
+  }
+  const char *tail = "\",\"k\":1}";
+  memcpy(big + p, tail, strlen(tail));
+  p += strlen(tail);
+  big[p] = 0;
+  /* Whole string is a valid JSON object when not capped. */
+  cJSON *chk = cJSON_Parse(big);
+  EXPECT(cJSON_IsObject(chk), "fixture is valid JSON before cap");
+  cJSON_Delete(chk);
+
+  cst_message_t m[5];
+  memset(m, 0, sizeof(m));
+  m[0] = msg(CST_ROLE_SYSTEM, "sys \xfe");
+  m[1] = msg(CST_ROLE_USER, "你好 \xe4\xb8");
+  m[2] = msg(CST_ROLE_ASSISTANT, NULL);
+  m[2].tool_calls_json =
+      (char *)"[{\"id\":\"call_j\",\"type\":\"function\",\"function\":{"
+              "\"name\":\"read_file\",\"arguments\":\"{}\"}}]";
+  m[3] = msg(CST_ROLE_TOOL, big);
+  snprintf(m[3].tool_call_id, sizeof(m[3].tool_call_id), "call_j");
+  m[4] = msg(CST_ROLE_TOOL, "{\"ok\":true}");
+  snprintf(m[4].tool_call_id, sizeof(m[4].tool_call_id), "call_small");
+
+  cst_llm_request_t r;
+  memset(&r, 0, sizeof(r));
+  r.model = "gemini-3.6-flash";
+  r.proto_style = CST_PROTO_GEMINI_NATIVE;
+  r.msgs = m;
+  r.nmsgs = 5;
+  r.tool_out_cap = 101;
+  char *body = cst_llm_build_body(&r);
+  EXPECT(body && cst_utf8_valid(body, strlen(body)),
+         "gemini wire JSON is valid UTF-8");
+  cJSON *j = body ? cJSON_Parse(body) : NULL;
+  free(body);
+  EXPECT(j != NULL, "gemini wire JSON parses");
+  if (!j)
+    return;
+
+  const cJSON *si = cJSON_GetObjectItemCaseSensitive(j, "systemInstruction");
+  const cJSON *sip =
+      si ? cJSON_GetObjectItemCaseSensitive(si, "parts") : NULL;
+  const cJSON *si0 = cJSON_IsArray(sip) ? cJSON_GetArrayItem(sip, 0) : NULL;
+  const cJSON *sit =
+      si0 ? cJSON_GetObjectItemCaseSensitive(si0, "text") : NULL;
+  EXPECT(cJSON_IsString(sit) && strcmp(sit->valuestring, "sys ?") == 0,
+         "gemini systemInstruction sanitized");
+
+  const cJSON *contents = cJSON_GetObjectItemCaseSensitive(j, "contents");
+  int found_capped = 0, found_small = 0;
+  const cJSON *cm;
+  cJSON_ArrayForEach(cm, contents) {
+    const cJSON *parts = cJSON_GetObjectItemCaseSensitive(cm, "parts");
+    if (!cJSON_IsArray(parts))
+      continue;
+    const cJSON *pt;
+    cJSON_ArrayForEach(pt, parts) {
+      const cJSON *fr = cJSON_GetObjectItemCaseSensitive(pt, "functionResponse");
+      if (!cJSON_IsObject(fr))
+        continue;
+      const cJSON *resp = cJSON_GetObjectItemCaseSensitive(fr, "response");
+      const cJSON *res =
+          resp ? cJSON_GetObjectItemCaseSensitive(resp, "result") : NULL;
+      const cJSON *id = cJSON_GetObjectItemCaseSensitive(fr, "id");
+      if (cJSON_IsString(id) && strcmp(id->valuestring, "call_j") == 0) {
+        found_capped = 1;
+        EXPECT(cJSON_IsString(res) &&
+                   strstr(res->valuestring, "bytes omitted") != NULL &&
+                   cst_utf8_valid(res->valuestring, strlen(res->valuestring)),
+               "capped JSON tool output stays a UTF-8 string, not parsed");
+      } else if (cJSON_IsString(id) &&
+                 strcmp(id->valuestring, "call_small") == 0) {
+        found_small = 1;
+        EXPECT(cJSON_IsObject(res), "uncapped JSON tool output still object");
+      }
+    }
+  }
+  EXPECT(found_capped, "found capped functionResponse");
+  EXPECT(found_small, "found small functionResponse (or parsed below)");
+  cJSON_Delete(j);
+
+  /* Second pass with larger cap: the big JSON object is NOT capped and stays
+   * a JSON object with its "text" field intact. */
+  r.nmsgs = 4;
+  r.tool_out_cap = 4096;
+  body = cst_llm_build_body(&r);
+  j = body ? cJSON_Parse(body) : NULL;
+  free(body);
+  int found_big_obj = 0;
+  if (j) {
+    const cJSON *cm2;
+    cJSON_ArrayForEach(cm2, cJSON_GetObjectItemCaseSensitive(j, "contents")) {
+      const cJSON *parts = cJSON_GetObjectItemCaseSensitive(cm2, "parts");
+      if (!cJSON_IsArray(parts))
+        continue;
+      const cJSON *pt;
+      cJSON_ArrayForEach(pt, parts) {
+        const cJSON *fr = cJSON_GetObjectItemCaseSensitive(pt, "functionResponse");
+        if (!cJSON_IsObject(fr))
+          continue;
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(fr, "id");
+        if (!cJSON_IsString(id) || strcmp(id->valuestring, "call_j") != 0)
+          continue;
+        const cJSON *resp = cJSON_GetObjectItemCaseSensitive(fr, "response");
+        const cJSON *res =
+            resp ? cJSON_GetObjectItemCaseSensitive(resp, "result") : NULL;
+        if (cJSON_IsObject(res) &&
+            cJSON_IsString(cJSON_GetObjectItemCaseSensitive(res, "text")))
+          found_big_obj = 1;
+      }
+    }
+  }
+  EXPECT(found_big_obj, "uncapped JSON tool result stays a JSON object");
+  cJSON_Delete(j);
+}
+
 int main(void) {
   if (test_tmpdir(g_dir, sizeof(g_dir), "cst-gem-test") != 0)
     return 1;
@@ -373,6 +497,7 @@ int main(void) {
   test_stream_text_and_tool();
   test_attachment_paths_and_for_user();
   test_builtin_provider();
+  test_utf8_cap_and_json_result_type();
   if (test_rmrf(g_dir) != 0)
     fprintf(stderr, "warning: cleanup failed\n");
   if (nfail) {

@@ -44,21 +44,17 @@ static size_t wire_tool_cap(const cst_llm_request_t *req) {
 }
 
 static cJSON *clean_string(const char *s, size_t cap) {
-  if (!s)
-    s = "";
-  if (cap && strlen(s) > cap) {
-    /* Middle truncation matches the openai path's wire cap. */
-    size_t keep = cap / 2;
-    size_t n = strlen(s);
-    cst_buf_t b = {0};
-    cst_buf_append(&b, s, keep);
-    cst_buf_puts(&b, "\n...[truncated]...\n");
-    cst_buf_append(&b, s + n - keep, keep);
-    cJSON *o = cJSON_CreateString(b.buf ? b.buf : "");
-    cst_buf_free(&b);
-    return o;
-  }
-  return cJSON_CreateString(s);
+  char *san = cst_utf8_cap_middle(s ? s : "", cap, NULL, NULL);
+  cJSON *o = cJSON_CreateString(san ? san : "");
+  free(san);
+  return o;
+}
+
+static cJSON *clean_text_item(const char *s) {
+  char *san = cst_utf8_sanitize(s ? s : "", s ? strlen(s) : 0, NULL);
+  cJSON *o = cJSON_CreateString(san ? san : "");
+  free(san);
+  return o;
 }
 
 static void messages_url(const char *base, char *out, size_t n) {
@@ -232,7 +228,7 @@ static void add_text_block(cJSON *parts, const char *text) {
     return;
   cJSON *p = cJSON_CreateObject();
   cJSON_AddStringToObject(p, "type", "text");
-  cJSON_AddItemToObject(p, "text", cJSON_CreateString(text));
+  cJSON_AddItemToObject(p, "text", clean_text_item(text));
   cJSON_AddItemToArray(parts, p);
 }
 
@@ -305,7 +301,7 @@ static cJSON *user_content(const cst_llm_request_t *req, const cst_message_t *m,
     has_img = 0;
   }
   if (!has_img && !has_doc) {
-    cJSON *s = cJSON_CreateString(text);
+    cJSON *s = clean_text_item(text);
     free(noted);
     return s;
   }
@@ -362,6 +358,7 @@ char *cst_llm_anthropic_build_body(const cst_llm_request_t *req) {
   size_t doc_budget = CST_ATTACH_MAX_TOTAL;
   const char *img_off = req->images_off ? "this model does not take images" : NULL;
   cJSON *pending_user = NULL; /* open user message (tool_result and/or text) */
+  int pending_tr_count = 0;   /* tool_result blocks sit at the front */
 
   for (int i = 0; i < req->nmsgs; i++) {
     const cst_message_t *m = &req->msgs[i];
@@ -379,6 +376,7 @@ char *cst_llm_anthropic_build_body(const cst_llm_request_t *req) {
     if (role == CST_ROLE_TOOL) {
       if (!pending_user) {
         pending_user = cJSON_CreateObject();
+        pending_tr_count = 0;
         cJSON_AddStringToObject(pending_user, "role", "user");
         cJSON_AddArrayToObject(pending_user, "content");
       } else {
@@ -396,7 +394,7 @@ char *cst_llm_anthropic_build_body(const cst_llm_request_t *req) {
       cJSON_AddStringToObject(tr, "type", "tool_result");
       cJSON_AddStringToObject(tr, "tool_use_id", m->tool_call_id);
       cJSON_AddItemToObject(tr, "content", clean_string(m->content, tcap));
-      cJSON_AddItemToArray(parts, tr);
+      cJSON_InsertItemInArray(parts, pending_tr_count++, tr);
       continue;
     }
 
@@ -406,6 +404,7 @@ char *cst_llm_anthropic_build_body(const cst_llm_request_t *req) {
       if (!pending_user) {
         pending_user = cJSON_CreateObject();
         cJSON_AddStringToObject(pending_user, "role", "user");
+        pending_tr_count = 0;
         cJSON_AddItemToObject(pending_user, "content",
                               user_content(req, m, &img_budget, &doc_budget,
                                            img_off));
@@ -443,6 +442,7 @@ char *cst_llm_anthropic_build_body(const cst_llm_request_t *req) {
     if (pending_user) {
       cJSON_AddItemToArray(msgs, pending_user);
       pending_user = NULL;
+      pending_tr_count = 0;
     }
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "role", "assistant");
@@ -453,17 +453,19 @@ char *cst_llm_anthropic_build_body(const cst_llm_request_t *req) {
     cJSON_AddItemToArray(msgs, pending_user);
 
   if (sys.len) {
+    char *sys_clean = cst_utf8_sanitize(sys.buf ? sys.buf : "", sys.len, NULL);
     if (req->cache_style == CST_CACHE_ANTHROPIC) {
       cJSON *arr = cJSON_CreateArray();
       cJSON *block = cJSON_CreateObject();
       cJSON_AddStringToObject(block, "type", "text");
-      cJSON_AddStringToObject(block, "text", sys.buf ? sys.buf : "");
+      cJSON_AddStringToObject(block, "text", sys_clean ? sys_clean : "");
       mark_cache(block, req->cache_ttl);
       cJSON_AddItemToArray(arr, block);
       cJSON_AddItemToObject(root, "system", arr);
     } else {
-      cJSON_AddStringToObject(root, "system", sys.buf ? sys.buf : "");
+      cJSON_AddStringToObject(root, "system", sys_clean ? sys_clean : "");
     }
+    free(sys_clean);
   }
   cst_buf_free(&sys);
 
@@ -539,6 +541,7 @@ typedef struct {
   int http_checked;
   int error_body;
   long retry_after_ms;
+  int has_retry_after;
   long last_tokens;
   double t0;
   FILE *rec;
@@ -792,10 +795,20 @@ static size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
 static size_t header_cb(char *buf, size_t size, size_t nmemb, void *ud) {
   anth_sse_t *s = ud;
   size_t n = size * nmemb;
-  if (n > 14 && strncasecmp(buf, "retry-after:", 12) == 0) {
-    long sec = 0;
-    if (sscanf(buf + 12, "%ld", &sec) == 1 && sec > 0)
-      s->retry_after_ms = sec * 1000;
+  if (n >= 5 && strncasecmp(buf, "HTTP/", 5) == 0) {
+    s->retry_after_ms = 0;
+    s->has_retry_after = 0;
+  } else if (n >= 12 && strncasecmp(buf, "Retry-After:", 12) == 0) {
+    char v[128];
+    size_t k = 12;
+    while (k < n && (buf[k] == ' ' || buf[k] == '\t'))
+      k++;
+    size_t e = k;
+    while (e < n && buf[e] != '\r' && buf[e] != '\n' && e - k < sizeof(v) - 1)
+      e++;
+    memcpy(v, buf + k, e - k);
+    v[e - k] = 0;
+    s->retry_after_ms = cst_retry_after_parse(v, &s->has_retry_after);
   }
   return n;
 }
@@ -824,6 +837,7 @@ static void sse_reset(anth_sse_t *s) {
   s->http_checked = 0;
   s->error_body = 0;
   s->retry_after_ms = 0;
+  s->has_retry_after = 0;
   s->last_tokens = 0;
 }
 
@@ -910,7 +924,7 @@ static void sleep_ms_cancellable(int ms, volatile int *cancel) {
 
 static int retryable(CURLcode rc, long http) {
   if (rc == CURLE_OK)
-    return http == 429 || http >= 500;
+    return http >= 500; /* 429 has its own budget and never lands here */
   return rc == CURLE_COULDNT_CONNECT || rc == CURLE_COULDNT_RESOLVE_HOST ||
          rc == CURLE_OPERATION_TIMEDOUT || rc == CURLE_SEND_ERROR ||
          rc == CURLE_RECV_ERROR || rc == CURLE_GOT_NOTHING ||
@@ -991,8 +1005,9 @@ int cst_llm_anthropic_chat_stream(const cst_llm_request_t *req, char *err,
   }
 
   const int retry_429_max = cst_retry_429_default();
+  int attempt = 0;
   int n429 = 0;
-  for (int attempt = 0;; attempt++) {
+  for (;;) {
     if (req->request_gate && !req->request_gate(req->request_gate_ud)) {
       snprintf(err, err_sz, "budget: worker request budget exhausted");
       ret = -1;
@@ -1054,8 +1069,9 @@ int cst_llm_anthropic_chat_stream(const cst_llm_request_t *req, char *err,
     }
     if (http == 429 && !s.emitted_any && n429 < retry_429_max &&
         !flag_set(req->cancel_flag)) {
-      long wait = cst_retry_backoff_ms(n429, s.retry_after_ms,
-                                       (unsigned)(os_now_ms()) % 1000u);
+      long wait = cst_retry_backoff_ms_ex(n429, s.retry_after_ms,
+                                          s.has_retry_after,
+                                          (unsigned)(os_now_ms()) % 1000u);
       n429++;
       st->retries++;
       snprintf(st->error, sizeof(st->error),
@@ -1068,7 +1084,19 @@ int cst_llm_anthropic_chat_stream(const cst_llm_request_t *req, char *err,
     }
     if (!s.emitted_any && attempt < LLM_MAX_RETRIES && retryable(rc, http)) {
       st->retries++;
-      sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
+      if (s.has_retry_after) {
+        long wait = s.retry_after_ms > 0 ? s.retry_after_ms : 0;
+        if (req->on_wait)
+          req->on_wait("retry-after", wait, req->on_wait_ud);
+        if (wait > 0)
+          sleep_ms_cancellable((int)wait, req->cancel_flag);
+      } else {
+        int sh = attempt > 16 ? 16 : attempt;
+        sleep_ms_cancellable((int)(1000L << sh), req->cancel_flag);
+      }
+      if (flag_set(req->cancel_flag) || flag_set(req->stop_flag))
+        break;
+      attempt++;
       continue;
     }
     if (rc == CURLE_OK && http < 400 && !s.done && !s.stopped &&
@@ -1088,6 +1116,7 @@ int cst_llm_anthropic_chat_stream(const cst_llm_request_t *req, char *err,
       if (attempt < LLM_MAX_RETRIES) {
         st->retries++;
         sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
+        attempt++;
         continue;
       }
     }

@@ -158,24 +158,42 @@ long agent_approx_tokens(cst_agent_t *a, int start, int n) {
   return bytes / 4;
 }
 
+/* A clean window start is either a real user turn (not a tool result, not a
+ * [cst] note) or an assistant message. Assistant messages carrying tool_calls
+ * stay paired with their tool results because request building keeps the whole
+ * contiguous tool batch and never starts the loop over an orphan result. */
+static int window_startable(const cst_message_t *m) {
+  if (!m || m->role == CST_ROLE_SYSTEM || cst_message_is_tool_result(m) ||
+      cst_message_is_note(m))
+    return 0;
+  return m->role == CST_ROLE_USER || m->role == CST_ROLE_ASSISTANT;
+}
+
 /* Where the request starts in the session. Normally the very first message,
  * so every request extends the previous one. CST_CTX_WINDOW=N keeps the
  * start fixed until more than N messages follow it, then jumps so N/2
  * remain: one cache miss per jump instead of one per step. When the last
- * request filled 85% of the context window the oldest half is dropped. */
+ * request filled 85% of the context window the oldest half is dropped.
+ * The result is always in [0, n) and never a tool result or note; if the tail
+ * of the session is one big tool batch with no turn boundary after the cut,
+ * the cut is skipped rather than slicing off the current step's results. */
 int agent_window_start(cst_agent_t *a, int n) {
-  int start = a->win_start > 0 && a->win_start < n ? a->win_start : 0;
+  if (n <= 0) {
+    a->win_start = 0;
+    return 0;
+  }
+  int prev = a->win_start > 0 && a->win_start < n ? a->win_start : 0;
   const char *e = hermit_getenv("CTX_WINDOW");
   int win = e ? atoi(e) : 0;
   int count = 0;
-  for (int i = start; i < n; i++)
+  for (int i = prev; i < n; i++)
     count += cst_session_get(a->session, i)->role != CST_ROLE_SYSTEM;
   int keep = -1;
   if (win > 0 && count > win)
     keep = win / 2 > 0 ? win / 2 : 1;
   long ctx = cst_model_context_tokens(a->cfg.model);
   long used = a->last_prompt_tokens;
-  long local = agent_approx_tokens(a, start, n);
+  long local = agent_approx_tokens(a, prev, n);
   if (local > used)
     used = local; /* the estimate has to be able to trigger on its own */
   if (ctx > 0 && used > ctx / 100 * 85 && count > 2) {
@@ -183,28 +201,48 @@ int agent_window_start(cst_agent_t *a, int n) {
     keep = keep < 0 || half < keep ? half : keep;
     a->last_prompt_tokens = 0; /* once until the next usage report */
   }
+  int start = prev;
   if (keep >= 0) {
-    int seen = 0;
-    for (int i = n - 1; i > start; i--) {
-      if (cst_session_get(a->session, i)->role == CST_ROLE_SYSTEM)
+    int cut = prev, seen = 0, found_cut = 0;
+    for (int i = n - 1; i >= 0; i--) {
+      const cst_message_t *m = cst_session_get(a->session, i);
+      if (!m || m->role == CST_ROLE_SYSTEM)
         continue;
       if (++seen >= keep) {
-        start = i;
+        cut = i;
+        found_cut = 1;
         break;
       }
     }
-    /* Land on a turn boundary: starting on a tool result loses its call, and
-     * starting on a note frame splits a user turn in half. */
-    while (start < n) {
-      const cst_message_t *m = cst_session_get(a->session, start);
-      if (!m || m->role == CST_ROLE_SYSTEM || m->role == CST_ROLE_TOOL ||
-          (m->role == CST_ROLE_USER && m->tool_call_id[0]) ||
-          cst_message_is_note(m))
-        start++;
-      else
+    if (!found_cut)
+      cut = 0;
+    if (cut < prev)
+      cut = prev; /* never move the window backwards */
+    int b = -1;
+    for (int i = cut; i < n; i++) {
+      if (window_startable(cst_session_get(a->session, i))) {
+        b = i;
         break;
+      }
+    }
+    if (b >= 0)
+      start = b;
+    else if (prev > 0 && prev < n &&
+             window_startable(cst_session_get(a->session, prev)))
+      start = prev;
+    else {
+      /* Fall back to the first valid boundary in the session (skip system). */
+      start = 0;
+      for (int i = 0; i < n; i++) {
+        if (window_startable(cst_session_get(a->session, i))) {
+          start = i;
+          break;
+        }
+      }
     }
   }
+  if (start >= n)
+    start = prev < n ? prev : 0;
   a->win_start = start;
   return start;
 }
@@ -218,12 +256,50 @@ int cst_agent_window_start(cst_agent_t *a) {
   return agent_window_start(a, cst_session_count(a->session));
 }
 
+static void push_text_result(cst_agent_t *a, req_msgs_t *r,
+                             const cst_message_t *m) {
+  cst_message_t mm = *m;
+  mm.prefix = 0;
+  /* Text-protocol sessions already persist user results as "result ... end"
+   * frames; only convert native CST_ROLE_TOOL rows from a switched session. */
+  if (m->role == CST_ROLE_TOOL) {
+    int code = 0;
+    const char *ex = m->content ? strstr(m->content, " exit=") : NULL;
+    if (ex)
+      code = atoi(ex + 6);
+    const char *body = m->content ? m->content : "";
+    const char *nl = strchr(body, '\n');
+    if (strncmp(body, "[tool ", 6) == 0 && nl)
+      body = nl + 1;
+    mm.role = CST_ROLE_USER;
+    mm.content = agent_req_own(r, agent_result_frame(m->tool_call_id, code, body,
+                                     strlen(body), a->cfg.tool_out_cap));
+  } else {
+    mm.role = CST_ROLE_USER;
+  }
+  r->msgs[r->n++] = mm;
+}
+
 int agent_build_request_msgs(cst_agent_t *a, cst_protocol_t proto,
-                              const char *nudge, req_msgs_t *r) {
+                             const char *nudge, req_msgs_t *r) {
   memset(r, 0, sizeof(*r));
   int n = cst_session_count(a->session);
-  r->msgs = calloc((size_t)n + 3, sizeof(cst_message_t));
-  r->owned = calloc((size_t)n + 4, sizeof(char *));
+  int n_ids = 0;
+  for (int i = 0; i < n; i++) {
+    const cst_message_t *m = cst_session_get(a->session, i);
+    if (m && m->role == CST_ROLE_ASSISTANT && m->tool_calls_json) {
+      cJSON *arr = cJSON_Parse(m->tool_calls_json);
+      const cJSON *it = NULL;
+      cJSON_ArrayForEach(it, arr) {
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
+        if (cJSON_IsString(id) && id->valuestring && id->valuestring[0])
+          n_ids++;
+      }
+      cJSON_Delete(arr);
+    }
+  }
+  r->msgs = calloc((size_t)n + (size_t)n_ids + 16, sizeof(cst_message_t));
+  r->owned = calloc((size_t)2 * (size_t)n + (size_t)n_ids + 32, sizeof(char *));
   if (!r->msgs || !r->owned) {
     agent_req_msgs_free(r);
     return -1;
@@ -242,7 +318,6 @@ int agent_build_request_msgs(cst_agent_t *a, cst_protocol_t proto,
   r->n++;
 
   int text_proto = cst_protocol_is_text(proto);
-  int leading = 1;
   int wstart = agent_window_start(a, n);
   /* The window trims the oldest half when the prompt grows; the original
    * task message is not "oldest half" material, it is what the whole session
@@ -262,36 +337,132 @@ int agent_build_request_msgs(cst_agent_t *a, cst_protocol_t proto,
       }
     }
   }
-  for (int i = wstart; i < n; i++) {
+
+  for (int i = wstart; i < n;) {
     const cst_message_t *m = cst_session_get(a->session, i);
-    if (m->role == CST_ROLE_SYSTEM)
+    if (!m || m->role == CST_ROLE_SYSTEM) {
+      i++;
       continue;
-    /* never start the window with orphan results */
-    if (leading && (m->role == CST_ROLE_TOOL ||
-                    (m->role == CST_ROLE_USER && m->tool_call_id[0])))
+    }
+    if (text_proto) {
+      cst_message_t mm = *m;
+      mm.prefix = 0;
+      if (m->role == CST_ROLE_ASSISTANT && m->tool_calls_json) {
+        mm.content = agent_req_own(r, agent_render_calls_as_text(proto, m->content,
+                                                 m->tool_calls_json));
+        mm.tool_calls_json = NULL;
+        r->msgs[r->n++] = mm;
+        /* Keep results immediately after their native call batch. */
+        int j = i + 1;
+        for (; j < n; j++) {
+          const cst_message_t *tm = cst_session_get(a->session, j);
+          if (!cst_message_is_tool_result(tm))
+            break;
+          push_text_result(a, r, tm);
+        }
+        i = j;
+        continue;
+      }
+      if (m->role == CST_ROLE_TOOL) {
+        push_text_result(a, r, m);
+        i++;
+        continue;
+      }
+      r->msgs[r->n++] = mm;
+      i++;
       continue;
-    leading = 0;
+    }
+
+    /* Native protocols: strict pairing between assistant tool_calls and the
+     * immediately following tool results. Orphan tool results are dropped and
+     * missing ones (interrupted turn, partial compaction) get a placeholder so
+     * the provider never rejects an unanswered tool_use. */
+    if (cst_message_is_tool_result(m)) {
+      i++;
+      continue;
+    }
+    if (m->role == CST_ROLE_ASSISTANT && m->tool_calls_json) {
+      cJSON *arr = cJSON_Parse(m->tool_calls_json);
+      const cJSON *it = NULL;
+      int k = 0;
+      cJSON_ArrayForEach(it, arr) {
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
+        if (cJSON_IsString(id) && id->valuestring && id->valuestring[0])
+          k++;
+      }
+      const char **ids = calloc((size_t)(k ? k : 1), sizeof(char *));
+      int *answered = calloc((size_t)(k ? k : 1), sizeof(int));
+      int t_idx = 0;
+      cJSON_ArrayForEach(it, arr) {
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(it, "id");
+        if (cJSON_IsString(id) && id->valuestring && id->valuestring[0])
+          ids[t_idx++] = id->valuestring;
+      }
+      if (k > 0 && ids && answered) {
+        r->msgs[r->n++] = *m;
+        r->msgs[r->n - 1].prefix = 0;
+        int j = i + 1;
+        for (; j < n; j++) {
+          const cst_message_t *tm = cst_session_get(a->session, j);
+          if (!cst_message_is_tool_result(tm))
+            break;
+          int hit = -1;
+          for (int t = 0; t < k; t++)
+            if (!answered[t] && strcmp(ids[t], tm->tool_call_id) == 0) {
+              hit = t;
+              break;
+            }
+          if (hit >= 0) {
+            cst_message_t rm = *tm;
+            rm.role = CST_ROLE_TOOL;
+            rm.prefix = 0;
+            r->msgs[r->n++] = rm;
+            answered[hit] = 1;
+          }
+        }
+        for (int t = 0; t < k; t++) {
+          if (!answered[t]) {
+            cst_message_t sm;
+            memset(&sm, 0, sizeof(sm));
+            sm.role = CST_ROLE_TOOL;
+            snprintf(sm.tool_call_id, sizeof(sm.tool_call_id), "%s", ids[t]);
+            sm.content = agent_req_own(r, strdup("[cst: tool result omitted "
+                                                 "(interrupted or trimmed)]"));
+            r->msgs[r->n++] = sm;
+          }
+        }
+        i = j;
+      } else {
+        /* Malformed tool_calls JSON: emit as plain assistant text so no
+         * unanswered tool_use blocks are sent on the wire. */
+        cst_message_t mm = *m;
+        mm.tool_calls_json = NULL;
+        mm.prefix = 0;
+        r->msgs[r->n++] = mm;
+        i++;
+      }
+      free(ids);
+      free(answered);
+      cJSON_Delete(arr);
+      continue;
+    }
     cst_message_t mm = *m;
     mm.prefix = 0;
-    if (text_proto && m->role == CST_ROLE_ASSISTANT && m->tool_calls_json) {
-      mm.content = agent_req_own(r, agent_render_calls_as_text(proto, m->content,
-                                               m->tool_calls_json));
-      mm.tool_calls_json = NULL;
-    } else if (text_proto && m->role == CST_ROLE_TOOL) {
-      int code = 0;
-      const char *ex = m->content ? strstr(m->content, " exit=") : NULL;
-      if (ex)
-        code = atoi(ex + 6);
-      const char *body = m->content ? m->content : "";
-      const char *nl = strchr(body, '\n');
-      if (strncmp(body, "[tool ", 6) == 0 && nl)
-        body = nl + 1;
-      mm.role = CST_ROLE_USER;
-      mm.content = agent_req_own(r, agent_result_frame(m->tool_call_id, code, body,
-                                       strlen(body), a->cfg.tool_out_cap));
-    }
     r->msgs[r->n++] = mm;
+    i++;
   }
+
+  /* Anthropic requires the first non-system message to be a user turn. */
+  if (r->n > 1 && r->msgs[1].role != CST_ROLE_USER) {
+    memmove(&r->msgs[2], &r->msgs[1],
+            (size_t)(r->n - 1) * sizeof(cst_message_t));
+    memset(&r->msgs[1], 0, sizeof(cst_message_t));
+    r->msgs[1].role = CST_ROLE_USER;
+    r->msgs[1].content =
+        agent_req_own(r, strdup("[cst: earlier context omitted]"));
+    r->n++;
+  }
+
   if (nudge) {
     r->msgs[r->n].role = CST_ROLE_USER;
     r->msgs[r->n].content = (char *)nudge;
@@ -397,6 +568,7 @@ uint64_t agent_tools_sig(const cst_agent_t *a) {
   uint64_t h = agent_hash_str(CST_FNV_INIT, c->tools_off);
   h = agent_hash_str(h, c->tools_only);
   h = cst_fnv1a64(h, &c->read_only, sizeof(c->read_only));
+  h = cst_fnv1a64(h, &c->read_only_shell, sizeof(c->read_only_shell));
   h = cst_fnv1a64(h, &c->depth, sizeof(c->depth));
   h = cst_fnv1a64(h, &c->orchestrate, sizeof(c->orchestrate));
   int blind = agent_images_blocked(a);

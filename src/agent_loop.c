@@ -410,6 +410,65 @@ static const char *tool_cmd(const ctl_tool_call_t *c) {
   return NULL;
 }
 
+static const char *tool_arg(const ctl_tool_call_t *c, const char *key) {
+  if (!c || !key)
+    return NULL;
+  for (int i = 0; i < c->nargs; i++)
+    if (strcmp(c->args[i].key, key) == 0)
+      return c->args[i].value ? c->args[i].value : "";
+  return NULL;
+}
+
+/* Single source of truth for whether a concrete call has side effects:
+ * download writes a file, worker_start kind!=read mutates, and run_shell is
+ * non-mutating only when read_only_shell is set and the command is safe. */
+static int call_mutating(const cst_agent_config_t *cfg,
+                         const cst_tool_def_t *def, const ctl_tool_call_t *c) {
+  if (!def)
+    return 0;
+  if (def->perm == CST_TP_SHELL) {
+    const char *cmd = (cfg && cfg->read_only_shell && c &&
+                       !strcmp(c->name, "run_shell"))
+                          ? tool_cmd(c)
+                          : NULL;
+    return (cmd && cst_shell_is_safe(cmd)) ? 0 : 1;
+  }
+  if (def->perm == CST_TP_WRITE || !strcmp(def->name, "download"))
+    return 1;
+  if (!strcmp(def->name, "task"))
+    return (def->parallel && def->parallel(c, def->ud)) ? 0 : 1;
+  if (!strcmp(def->name, "worker_start")) {
+    const char *kind = tool_arg(c, "kind");
+    return (kind && !strcmp(kind, "read")) ? 0 : 1;
+  }
+  return 0;
+}
+
+static int plan_mode_refused(const cst_agent_config_t *cfg,
+                             const cst_tool_def_t *def,
+                             const ctl_tool_call_t *c) {
+  if (!cfg || !cfg->plan_mode || !def)
+    return 0;
+  if (cfg->read_only_shell && def->perm == CST_TP_SHELL && c &&
+      !strcmp(c->name, "run_shell") && tool_cmd(c) &&
+      cst_shell_is_safe(tool_cmd(c)))
+    return 0;
+  return def->perm == CST_TP_WRITE || def->perm == CST_TP_SHELL ||
+         call_mutating(cfg, def, c);
+}
+
+static void deny_plan_mode(turn_t *t, pcall_t *pc, const char *detail) {
+  char msg[320];
+  snprintf(msg, sizeof(msg),
+           "error: Plan mode is on (read-only), so %.64s was not run. Keep "
+           "investigating with read-only tools and answer with a plan; the "
+           "user switches to Build mode to carry it out.",
+           pc->call.name);
+  set_output(pc, msg, strlen(msg), 1);
+  pc->status = PC_DENIED;
+  hook_tool(t, "denied", &pc->call, detail);
+}
+
 static int needs_confirm(const cst_agent_config_t *cfg, cst_tool_perm_t p) {
   switch (p) {
   case CST_TP_SHELL:
@@ -508,6 +567,7 @@ typedef struct {
   uint64_t h;
   unsigned long revision;
   int run;
+  int executed; /* cst_tool_run was actually entered */
   int mutating;
   int undo_partial; /* some target could not be recorded for /undo */
   cst_tool_result_t tr;
@@ -602,8 +662,8 @@ static void exec_begin(turn_t *t, pcall_t *pc, exec_t *x) {
   args_detail(c, detail, sizeof(detail));
   const cst_tool_def_t *def = cst_tool_find(c->name);
   x->def = def;
-  if (!a->cfg.depth && def &&
-      (def->perm == CST_TP_WRITE || def->perm == CST_TP_SHELL || !strcmp(c->name, "download"))) {
+  x->mutating = call_mutating(&a->cfg, def, c);
+  if (!a->cfg.depth && x->mutating) {
     /* Name the owners: a refusal that only says "busy" leaves no way out, and
      * a stuck job then blocks every later write for the rest of the session. */
     char owners[512], message[1024];
@@ -620,8 +680,7 @@ static void exec_begin(turn_t *t, pcall_t *pc, exec_t *x) {
       set_output(pc, message, strlen(message), 1); pc->status = PC_DENIED; return;
     }
   }
-  if (!cst_runtime_check(a->cfg.runtime, t->revision,
-                         def && (def->perm == CST_TP_WRITE || def->perm == CST_TP_SHELL || !strcmp(c->name, "download")),
+  if (!cst_runtime_check(a->cfg.runtime, t->revision, x->mutating,
                          !strcmp(c->name, "task") || !strcmp(c->name, "worker_start"))) {
     const char *message = "error: task instructions changed, paused, or disallow this action; read task_state and follow the latest user instruction";
     set_output(pc, message, strlen(message), 1); pc->status = PC_DENIED; return;
@@ -633,6 +692,7 @@ static void exec_begin(turn_t *t, pcall_t *pc, exec_t *x) {
   ctx->set_todo = agent_set_todo;
   ctx->todo_ud = t;
   ctx->agent = a;
+  ctx->cancel_flag = &a->cancel;
   ctx->hooks = t->hooks;
   if (a->cfg.worker_scope[0] && def && def->perm == CST_TP_WRITE) {
     char targets[CST_TOOL_MAX_TARGETS][1024];
@@ -642,7 +702,6 @@ static void exec_begin(turn_t *t, pcall_t *pc, exec_t *x) {
       set_output(pc, message, strlen(message), 1); pc->status = PC_DENIED; return;
     }
   }
-  if (a->cfg.worker_scope[0] && def && def->perm == CST_TP_SHELL && cst_sandbox_probe() != CST_SANDBOX_NONE) ctx->sandbox = 1;
   if (t->hooks && t->hooks->on_ask_user) {
     ctx->ask = agent_ask;
     ctx->ask_ud = t;
@@ -666,17 +725,8 @@ static void exec_begin(turn_t *t, pcall_t *pc, exec_t *x) {
     return;
   }
   /* Plan mode keeps these in tools[] (a stable prefix) and refuses here. */
-  if (a->cfg.plan_mode &&
-      (def->perm == CST_TP_WRITE || def->perm == CST_TP_SHELL)) {
-    char msg[320];
-    snprintf(msg, sizeof(msg),
-             "error: Plan mode is on (read-only), so %.64s was not run. Keep "
-             "investigating with read-only tools and answer with a plan; the "
-             "user switches to Build mode to carry it out.",
-             c->name);
-    set_output(pc, msg, strlen(msg), 1);
-    pc->status = PC_DENIED;
-    hook_tool(t, "denied", c, detail);
+  if (plan_mode_refused(&a->cfg, def, c)) {
+    deny_plan_mode(t, pc, detail);
     return;
   }
   if (pc->invalid) {
@@ -696,10 +746,39 @@ static void exec_begin(turn_t *t, pcall_t *pc, exec_t *x) {
   def = cst_tool_find(c->name);
   x->def = def;
   args_detail(c, detail, sizeof(detail));
-  /* a sub-agent that may write changes files like a write tool does */
-  x->mutating = def->perm == CST_TP_SHELL || def->perm == CST_TP_WRITE ||
-                (strcmp(def->name, "task") == 0 &&
-                 !(def->parallel && def->parallel(c, def->ud)));
+  /* Plugin argument rewrites must re-pass every argument-dependent gate. */
+  if (!def || !cst_tool_active(&a->cfg, def)) {
+    char *names = cst_tools_names(&a->cfg);
+    char msg[768];
+    snprintf(msg, sizeof(msg), "error: unknown tool \"%.64s\" (allowed: %s)",
+             c->name, names ? names : "");
+    free(names);
+    set_output(pc, msg, strlen(msg), 1);
+    pc->status = PC_UNKNOWN;
+    return;
+  }
+  if (a->cfg.worker_scope[0] && def->perm == CST_TP_WRITE) {
+    char targets[CST_TOOL_MAX_TARGETS][1024];
+    int count = cst_tool_targets(c, targets, CST_TOOL_MAX_TARGETS);
+    for (int i = 0; i < count; i++) if (!cst_worktree_path_allowed(a->cfg.worker_scope, targets[i])) {
+      const char *message = "error: file is outside this worker's declared scope";
+      set_output(pc, message, strlen(message), 1); pc->status = PC_DENIED; return;
+    }
+  }
+  if (plan_mode_refused(&a->cfg, def, c)) {
+    deny_plan_mode(t, pc, detail);
+    return;
+  }
+  /* Scoped worktree workers may only run shell inside an OS sandbox and can
+   * never escalate out of it (otherwise they could write ../../../ in ws). */
+  if (a->cfg.worker_scope[0] && def && def->perm == CST_TP_SHELL) {
+    if (cst_sandbox_probe() == CST_SANDBOX_NONE) {
+      const char *m = "error: scoped worker run_shell requires an OS sandbox (unavailable or disabled by SANDBOX=off). Use scope-allowed file tools or ask the parent agent to run verification commands.";
+      set_output(pc, m, strlen(m), 1); pc->status = PC_DENIED; return;
+    }
+    ctx->sandbox = 1;
+  }
+  x->mutating = call_mutating(&a->cfg, def, c);
   uint64_t h = call_hash(c);
   x->h = h;
   if (fail_count(a, h, 0) >= 3) {
@@ -733,7 +812,29 @@ static void exec_begin(turn_t *t, pcall_t *pc, exec_t *x) {
   int allow = 1, ask = 0;
   const char *cmd = def->perm == CST_TP_SHELL ? tool_cmd(c) : NULL;
   x->cmd = cmd;
-  if (!dup && needs_confirm(&a->cfg, def->perm) && !a->cfg.auto_approve &&
+  /* read_only_shell is a hard whitelist, never an approval prompt: neither
+   * YOLO, perms allowlists nor an interactive user may widen it. */
+  if (a->cfg.read_only_shell && def->perm == CST_TP_SHELL) {
+    if (!cmd || !cst_shell_is_safe(cmd) ||
+        strcmp(c->name, "run_shell") != 0) {
+      const char *msg =
+          "error: read-only shell mode only allows whitelisted read-only "
+          "commands (git status/diff/log/show/branch listing, grep/rg, find "
+          "without -exec/-delete, ls/cat/head/tail/wc/pwd/which/file/stat/du/"
+          "tree/echo with pipes and >/dev/null or 2>&1). Build/test runners, "
+          "write redirects and other commands are refused; give the exact "
+          "command for the parent agent to run instead.";
+      set_output(pc, msg, strlen(msg), 1);
+      pc->status = PC_DENIED;
+      hook_tool(t, "denied", c, detail);
+      return;
+    }
+    if (cst_sandbox_probe() != CST_SANDBOX_NONE)
+      ctx->sandbox = 1;
+  }
+  if (!dup && !def->auto_approve &&
+      !(a->cfg.read_only_shell && cmd && cst_shell_is_safe(cmd)) &&
+      needs_confirm(&a->cfg, def->perm) && !a->cfg.auto_approve &&
       !cst_perms_tool_allowed(a->perms, c->name) &&
       !(cmd && cst_perms_shell_allowed(a->perms, cmd))) {
     ask = 1;
@@ -820,15 +921,34 @@ static void exec_run(exec_t *x, const ctl_tool_call_t *c) {
     x->tr.out = strdup("error: stale task action rejected before execution");
     x->tr.out_len = strlen(x->tr.out); x->tr.exit_code = 130; return;
   }
-  cst_tool_run(&x->ctx, c, &x->tr);
+  x->executed = 1;
+  int rc = cst_tool_run(&x->ctx, c, &x->tr);
+  if (rc != 0) {
+    if (x->tr.exit_code == 0)
+      x->tr.exit_code = 1;
+    if (!x->tr.out || !x->tr.out[0]) {
+      free(x->tr.out);
+      x->tr.out = strdup(x->tr.exit_code == 130
+                             ? "error: tool execution cancelled"
+                             : "error: tool failed to execute");
+      x->tr.out_len = x->tr.out ? strlen(x->tr.out) : 0;
+    }
+  } else if (!x->tr.out) {
+    x->tr.out = strdup("");
+    x->tr.out_len = 0;
+  }
 }
 
 static void exec_end(turn_t *t, pcall_t *pc, exec_t *x) {
   cst_agent_t *a = t->a;
   ctl_tool_call_t *c = &pc->call;
+  char *ev_ref = NULL;
+  size_t raw_out_len = 0;
+  char tail_copy[2049] = {0};
+  size_t tail_len = 0;
   if (x->run) {
-    if (x->ctx.sandbox && x->cmd &&
-        cst_sandbox_blocked(x->tr.out, x->tr.out_len, x->tr.exit_code))
+    if (!a->cfg.worker_scope[0] && !a->cfg.read_only_shell && x->ctx.sandbox &&
+        x->cmd && cst_sandbox_blocked(x->tr.out, x->tr.out_len, x->tr.exit_code))
       sandbox_escalate(t, &x->ctx, c, x->cmd, &x->tr);
     cst_tool_result_t *tr = &x->tr;
     if (x->ctx.compact) {
@@ -863,7 +983,29 @@ static void exec_end(turn_t *t, pcall_t *pc, exec_t *x) {
       pc->attach = cst_attachments_dup(tr->attach, tr->nattach);
       pc->nattach = pc->attach ? tr->nattach : 0;
     }
+    if (x->executed && a->cfg.runtime &&
+        strcmp(c->name, "task_state") && strcmp(c->name, "task_finish") &&
+        strcmp(c->name, "job_read") && strcmp(c->name, "job_wait") &&
+        strcmp(c->name, "evidence_read") && strcmp(c->name, "skill")) {
+      /* Persist the FULL untruncated tool output (before the 48 KiB inline
+       * cap), and remember the real tail (errors sit at the end of logs). */
+      size_t raw_n = tr->out ? (tr->out_len ? tr->out_len : strlen(tr->out)) : 0;
+      ev_ref = cst_runtime_evidence(a->cfg.runtime, c->name, tr->exit_code,
+                                    tr->out ? tr->out : "", raw_n,
+                                    x->mutating);
+      raw_out_len = raw_n;
+      if (tr->out && raw_n > 0) {
+        size_t tstart = raw_n > 2048 ? raw_n - 2048 : 0;
+        while (tstart < raw_n &&
+               ((unsigned char)tr->out[tstart] & 0xc0) == 0x80)
+          tstart++;
+        tail_len = raw_n - tstart;
+        memcpy(tail_copy, tr->out + tstart, tail_len);
+        tail_copy[tail_len] = 0;
+      }
+    }
     cst_tool_result_free(tr);
+    a->executed_any = 1;
     if (x->mutating)
       a->write_epoch++;
     if (x->def->perm == CST_TP_WRITE && pc->exit_code == 0) {
@@ -878,26 +1020,23 @@ static void exec_end(turn_t *t, pcall_t *pc, exec_t *x) {
     }
   }
   pc->t_exec_end = rel_ms(t);
-  if (strcmp(c->name, "task_state") && strcmp(c->name, "task_finish") && strcmp(c->name, "job_read") && strcmp(c->name, "job_wait") && strcmp(c->name, "evidence_read") && strcmp(c->name, "skill")) {
-    char *ref = cst_runtime_evidence(a->cfg.runtime, c->name, pc->exit_code, pc->output, x->mutating);
-    if (ref && pc->output_len > 8192 && a->cfg.tool_profile != CST_TOOLS_MINIMAL) {
-      size_t full = pc->output_len;
-      cst_buf_t brief = {0};
-      size_t head = cst_utf8_floor(pc->output, 4096);
-      cst_buf_append(&brief, pc->output, head);
-      cst_buf_printf(&brief,
-                     "\n[truncated bytes=%zu evidence=%s]\n"
-                     "(use evidence_read for byte ranges)\n",
-                     full, ref);
-      size_t tail = full > 2048 ? full - 2048 : 0;
-      while (tail < full && ((unsigned char)pc->output[tail] & 0xc0) == 0x80)
-        tail++;
-      cst_buf_append(&brief, pc->output + tail, full - tail);
-      set_output(pc, brief.buf, brief.len, pc->exit_code);
-      cst_buf_free(&brief);
-    }
-    free(ref);
+  size_t out_cap = a->cfg.tool_out_cap > 0 ? (size_t)a->cfg.tool_out_cap : 12288;
+  if (ev_ref && raw_out_len > out_cap &&
+      a->cfg.tool_profile != CST_TOOLS_MINIMAL && pc->output && pc->output_len) {
+    cst_buf_t brief = {0};
+    size_t hcap = pc->output_len < 4096 ? pc->output_len : 4096;
+    size_t head = cst_utf8_floor(pc->output, hcap);
+    cst_buf_append(&brief, pc->output, head);
+    cst_buf_printf(&brief,
+                   "\n[truncated bytes=%zu evidence=%s]\n"
+                   "(use evidence_read with evidence_id=\"%s\" for byte ranges)\n",
+                   raw_out_len, ev_ref, ev_ref);
+    if (tail_len)
+      cst_buf_append(&brief, tail_copy, tail_len);
+    set_output(pc, brief.buf, brief.len, pc->exit_code);
+    cst_buf_free(&brief);
   }
+  free(ev_ref);
   if (t->hooks && t->hooks->on_tool_result)
     t->hooks->on_tool_result(c, pc->output, pc->output_len, pc->exit_code,
                              t->hooks->userdata);
@@ -1286,26 +1425,40 @@ static void inject_job_completions(cst_agent_t *a, cst_protocol_t proto) {
   if (!a || a->cfg.depth || !a->cfg.runtime)
     return;
   cst_job_completion_t comps[64];
-  int n = cst_runtime_take_completions(a->cfg.runtime, comps, 64);
-  if (n <= 0)
-    return;
   cst_buf_t note = {0};
-  cst_buf_puts(&note, "[cst] Background jobs finished:\n");
-  for (int i = 0; i < n; i++) {
-    cst_buf_printf(&note, "- job %s (%s) %s exit=%d", comps[i].id,
-                   comps[i].kind[0] ? comps[i].kind : "?", comps[i].status,
-                   comps[i].exit_code);
-    if (comps[i].ms > 0)
-      cst_buf_printf(&note, " %.1fs", comps[i].ms / 1000.0);
-    if (comps[i].summary[0])
-      cst_buf_printf(&note, " — %s", comps[i].summary);
-    cst_buf_puts(&note, "\n");
+  int total = 0;
+  int n;
+  while ((n = cst_runtime_take_completions(a->cfg.runtime, comps, 64)) > 0) {
+    if (total == 0)
+      cst_buf_puts(&note, "[cst] Background jobs finished:\n");
+    for (int i = 0; i < n; i++) {
+      cst_buf_printf(&note, "- job %s (%s) %s exit=%d", comps[i].id,
+                     comps[i].kind[0] ? comps[i].kind : "?", comps[i].status,
+                     comps[i].exit_code);
+      if (comps[i].ms > 0)
+        cst_buf_printf(&note, " %.1fs", comps[i].ms / 1000.0);
+      if (comps[i].summary[0])
+        cst_buf_printf(&note, " — %s", comps[i].summary);
+      cst_buf_puts(&note, "\n");
+    }
+    total += n;
   }
-  cst_buf_puts(&note,
-               "These background jobs are done; do not job_wait for them again. "
-               "Use job_read or evidence_read(evidence_id) only if you still "
-               "need full output.\n");
-  append_msg(a, CST_ROLE_USER, note.buf, NULL, NULL, NULL,
+  int dropped = cst_runtime_take_dropped_completions(a->cfg.runtime);
+  if (total > 0)
+    cst_buf_puts(&note,
+                 "These background jobs are done; do not job_wait for them again. "
+                 "Use job_read or evidence_read(evidence_id) only if you still "
+                 "need full output.\n");
+  if (dropped > 0)
+    cst_buf_printf(&note,
+                   "[cst] %d earlier background completion notices were dropped "
+                   "from the queue; run task_state to inspect their final status.\n",
+                   dropped);
+  if (total == 0 && dropped == 0) {
+    cst_buf_free(&note);
+    return;
+  }
+  append_msg(a, CST_ROLE_USER, note.buf ? note.buf : "", NULL, NULL, NULL,
              meta_json("job_completions", proto));
   cst_buf_free(&note);
 }
@@ -2315,11 +2468,13 @@ static void sync_notes(cst_agent_t *a) {
     cst_buf_puts(&b,
                  now.plan
                      ? "[cst] Plan mode is now ON: write_file, edit_file, "
-                       "apply_patch and run_shell are refused; read-only tools "
-                       "(read_file, grep, glob, list_dir) still work. "
-                       "Investigate, then answer with a concrete plan: files "
-                       "to touch, what to change, and how to verify. The user "
-                       "switches to Build mode to carry it out.\n"
+                       "apply_patch, download, run_shell and mutating task or "
+                       "worker_start calls are refused; read-only tools "
+                       "(read_file, grep, glob, list_dir, read-only subagents) "
+                       "still work. Investigate, then answer with a concrete "
+                       "plan: files to touch, what to change, and how to "
+                       "verify. The user switches to Build mode to carry it "
+                       "out.\n"
                      : "[cst] Plan mode is now OFF (Build mode): tools that "
                        "change files and run_shell are allowed again.\n");
   if (strcmp(now.approval, was.approval) != 0)
@@ -2723,20 +2878,35 @@ static long ctx_budget(const cst_agent_t *a) {
   return b > cap ? cap : b;
 }
 
-/* Compact before a turn when the last request crossed the budget. */
-static void maybe_auto_compact(cst_agent_t *a, const cst_agent_hooks_t *hooks) {
+int cst_agent_auto_compact_needed(cst_agent_t *a, long *out_used,
+                                  long *out_budget) {
+  if (!a || !a->session)
+    return 0;
   const char *e = hermit_getenv("AUTO_COMPACT");
   if (e && e[0] == '0')
-    return;
+    return 0;
   long budget = ctx_budget(a);
-  if (a->last_prompt_tokens <= 0 || budget <= 0 ||
-      a->last_prompt_tokens < budget)
+  int n = cst_session_count(a->session);
+  int ws = a->win_start > 0 && a->win_start < n ? a->win_start : 0;
+  long est = agent_approx_tokens(a, ws, n);
+  long used = a->last_prompt_tokens > est ? a->last_prompt_tokens : est;
+  if (out_used)
+    *out_used = used;
+  if (out_budget)
+    *out_budget = budget;
+  return budget > 0 && used >= budget;
+}
+
+/* Compact before a turn when the last request crossed the budget. */
+static void maybe_auto_compact(cst_agent_t *a, const cst_agent_hooks_t *hooks) {
+  long used = 0, budget = 0;
+  if (!cst_agent_auto_compact_needed(a, &used, &budget))
     return;
   if (hooks && hooks->on_status) {
     char msg[128];
     snprintf(msg, sizeof(msg),
              "prompt %ldK tokens (budget %ldK) — compacting...",
-             a->last_prompt_tokens / 1000, budget / 1000);
+             used / 1000, budget / 1000);
     hooks->on_status(msg, hooks->userdata);
   }
   char err[256];
@@ -2798,6 +2968,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
   a->turn_no++;
   a->cur_step = 0;
   a->nreads = 0;
+  a->executed_any = 0;
   a->nfails = 0;
   a->nwrites = 0;
   {
@@ -3279,7 +3450,7 @@ static int run_turn_once(cst_agent_t *a, const char *user_text,
           cst_runtime_finish(a->cfg.runtime, "partial", body, 0, why,
                              sizeof(why));
         } else if (cst_runtime_finish(a->cfg.runtime, "completed", body,
-                                      tools_ran, why, sizeof(why))) {
+                                      a->executed_any, why, sizeof(why))) {
           if (!completion_repairs++) {
             append_reply(&t, body, NULL, meta_json("progress", proto));
             append_msg(a, CST_ROLE_USER, why, NULL, NULL, NULL,

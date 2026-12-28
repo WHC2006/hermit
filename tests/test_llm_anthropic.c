@@ -6,6 +6,7 @@
 #include "cst_attach.h"
 #include "cst_models.h"
 #include "cst_test_util.h"
+#include "cst_util.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -366,6 +367,100 @@ static void test_builtin_provider(void) {
          "proto check ok");
 }
 
+static void test_utf8_sanitize_and_tr_order(void) {
+  char zh[1024];
+  size_t p = 0;
+  while (p + 15 <= sizeof(zh) - 1) {
+    memcpy(zh + p, "汉字测试abc", 15);
+    p += 15;
+  }
+  zh[p] = 0;
+  int tr_flag = 0;
+  size_t cap_len = 0;
+  char *capped = cst_utf8_cap_middle(zh, 101, &cap_len, &tr_flag);
+  EXPECT(capped && tr_flag && cap_len == strlen(capped) &&
+             cst_utf8_valid(capped, cap_len) &&
+             strstr(capped, "bytes omitted") != NULL,
+         "utf8 cap_middle keeps valid UTF-8 across 3-byte boundaries");
+  free(capped);
+  capped = cst_utf8_cap_middle("bad\xff\xfe", 100, &cap_len, &tr_flag);
+  EXPECT(capped && !tr_flag && strcmp(capped, "bad??") == 0 && cap_len == 5,
+         "utf8 cap_middle sanitizes uncapped strings");
+  free(capped);
+
+  cst_message_t m[6];
+  memset(m, 0, sizeof(m));
+  m[0] = msg(CST_ROLE_SYSTEM, "sys \xff bad");
+  m[1] = msg(CST_ROLE_USER, "task \xe4\xb8");
+  m[2] = msg(CST_ROLE_ASSISTANT, "working \x80");
+  m[2].tool_calls_json =
+      (char *)"[{\"id\":\"c1\",\"type\":\"function\",\"function\":{"
+              "\"name\":\"read_file\",\"arguments\":\"{}\"}},"
+              "{\"id\":\"c2\",\"type\":\"function\",\"function\":{"
+              "\"name\":\"read_file\",\"arguments\":\"{}\"}}]";
+  m[3] = msg(CST_ROLE_TOOL, zh);
+  snprintf(m[3].tool_call_id, sizeof(m[3].tool_call_id), "c1");
+  m[4] = msg(CST_ROLE_USER, "steer \xed\xa0\x80");
+  m[5] = msg(CST_ROLE_TOOL, zh);
+  snprintf(m[5].tool_call_id, sizeof(m[5].tool_call_id), "c2");
+
+  cst_llm_request_t r;
+  memset(&r, 0, sizeof(r));
+  r.model = "claude-sonnet-4";
+  r.proto_style = CST_PROTO_ANTHROPIC_MESSAGES;
+  r.msgs = m;
+  r.nmsgs = 6;
+  r.tool_out_cap = 101;
+  r.cache_style = CST_CACHE_ANTHROPIC;
+  char *body = cst_llm_build_body(&r);
+  EXPECT(body && cst_utf8_valid(body, strlen(body)),
+         "anthropic wire JSON is valid UTF-8");
+  cJSON *j = body ? cJSON_Parse(body) : NULL;
+  free(body);
+  EXPECT(j != NULL, "anthropic wire JSON parses");
+  if (!j)
+    return;
+  const cJSON *sys = cJSON_GetObjectItemCaseSensitive(j, "system");
+  const cJSON *sys0 = cJSON_IsArray(sys) ? cJSON_GetArrayItem(sys, 0) : NULL;
+  const cJSON *syst =
+      sys0 ? cJSON_GetObjectItemCaseSensitive(sys0, "text") : NULL;
+  EXPECT(cJSON_IsString(syst) && strstr(syst->valuestring, "sys ? bad"),
+         "system invalid utf8 replaced with ?");
+
+  const cJSON *msgs = cJSON_GetObjectItemCaseSensitive(j, "messages");
+  EXPECT(cJSON_GetArraySize(msgs) == 3, "merged user run after assistant");
+  const cJSON *mu = cJSON_GetArrayItem(msgs, 2);
+  const cJSON *content =
+      mu ? cJSON_GetObjectItemCaseSensitive(mu, "content") : NULL;
+  EXPECT(cJSON_IsArray(content) && cJSON_GetArraySize(content) == 3,
+         "merged user has 2 tool_results + 1 text block");
+  const cJSON *b0 = cJSON_GetArrayItem(content, 0);
+  const cJSON *b1 = cJSON_GetArrayItem(content, 1);
+  const cJSON *b2 = cJSON_GetArrayItem(content, 2);
+  const cJSON *t0 = b0 ? cJSON_GetObjectItemCaseSensitive(b0, "type") : NULL;
+  const cJSON *id0 =
+      b0 ? cJSON_GetObjectItemCaseSensitive(b0, "tool_use_id") : NULL;
+  const cJSON *id1 =
+      b1 ? cJSON_GetObjectItemCaseSensitive(b1, "tool_use_id") : NULL;
+  EXPECT(cJSON_IsString(t0) && strcmp(t0->valuestring, "tool_result") == 0 &&
+             cJSON_IsString(id0) && strcmp(id0->valuestring, "c1") == 0,
+         "first tool_result precedes text");
+  EXPECT(cJSON_IsString(id1) && strcmp(id1->valuestring, "c2") == 0,
+         "second tool_result precedes text even after user steer");
+  const cJSON *tc1 = b0 ? cJSON_GetObjectItemCaseSensitive(b0, "content") : NULL;
+  EXPECT(cJSON_IsString(tc1) &&
+             cst_utf8_valid(tc1->valuestring, strlen(tc1->valuestring)) &&
+             strstr(tc1->valuestring, "bytes omitted") != NULL,
+         "capped tool_result content is valid utf8 string");
+  const cJSON *bt2 = b2 ? cJSON_GetObjectItemCaseSensitive(b2, "type") : NULL;
+  const cJSON *btext =
+      b2 ? cJSON_GetObjectItemCaseSensitive(b2, "text") : NULL;
+  EXPECT(cJSON_IsString(bt2) && strcmp(bt2->valuestring, "text") == 0 &&
+             cJSON_IsString(btext) && strcmp(btext->valuestring, "steer ???") == 0,
+         "user text block follows all tool_results and is sanitized");
+  cJSON_Delete(j);
+}
+
 int main(void) {
   if (test_tmpdir(g_dir, sizeof(g_dir), "cst-anth-test") != 0)
     return 1;
@@ -376,6 +471,7 @@ int main(void) {
   test_stream_text_and_tool();
   test_attachment_paths_and_for_user();
   test_builtin_provider();
+  test_utf8_sanitize_and_tr_order();
   if (test_rmrf(g_dir) != 0)
     fprintf(stderr, "warning: cleanup failed\n");
   if (nfail) {

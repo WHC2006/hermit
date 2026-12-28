@@ -635,7 +635,7 @@ foreach(t ${_CST_SMALL_TESTS})
 endforeach()
 
 # Tests that link the whole core (no TUI).
-set(_CST_CORE_TESTS test_llm_body test_llm_anthropic test_llm_gemini test_llm_retry test_prefix_stable test_sse_decode
+set(_CST_CORE_TESTS test_llm_body test_llm_anthropic test_llm_gemini test_llm_retry test_llm_http_retry test_prefix_stable test_sse_decode
     test_apply_patch test_session_roundtrip test_trajectory test_store test_attach
     test_slash_rule test_artifacts
     test_shell test_diff test_tools_fs test_tools_ext test_exa test_refactor

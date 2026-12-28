@@ -120,6 +120,7 @@ struct cst_agent {
   char plugin_next_cot[448];
   /* after_answer retry effort override; restored when the turn ends. */
   char hook_effort[16];
+  int executed_any; /* this user turn: at least one tool actually executed */
 };
 
 typedef enum {

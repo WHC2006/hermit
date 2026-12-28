@@ -3,6 +3,90 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.5.7 — 2026-12-28
+
+Context/pairing safety, wire UTF-8 safety, 429 budget separation, runtime
+evidence fidelity, and unified permission gating. `PROMPT_VERSION` stays 8.
+
+- Context window trimming and compaction (`src/request_build.c`, `src/agent_loop.c`):
+  - `agent_window_start` keeps `win_start` aligned to a startable message
+    boundary and never splits an assistant `tool_calls` message from its
+    `tool` results. `agent_build_request_msgs` sanitizes native tool pairing
+    (drops orphan `tool` messages and synthesizes explicit `[cst: missing
+    tool result]` replies for unanswered tool calls) so providers never
+    reject a trimmed window with a 400 pairing error.
+  - Auto-compact (`cst_agent_auto_compact_needed`) estimates the next prompt
+    locally (system prompt, `tools[]` schema, message bytes) so compaction
+    triggers reliably even before a provider usage report arrives.
+- Wire UTF-8 safety and Anthropic ordering (`src/util.c`, `src/llm_anthropic.c`,
+  `src/llm_gemini.c`): added `cst_utf8_cap_middle` (UTF-8-aligned head/marker/tail
+  truncation + invalid-sequence sanitization); Anthropic `tool_result` blocks
+  are always emitted before `text` blocks inside a merged `user` message and
+  system strings are sanitized; Gemini `functionResponse` output is only
+  parsed as JSON when untruncated so its declared `output` type stays accurate.
+- Rate limiting and `Retry-After` (`src/llm_retry.c`, all three LLM backends):
+  - HTTP 429 has its own retry budget (`HERMIT_RETRY_429`, default 6) that no
+    longer consumes the general transport retry budget (`LLM_MAX_RETRIES`).
+  - `Retry-After` accepts fractional seconds, `0` (explicit zero wait), and
+    HTTP-date timestamps (past dates clamp to 0); HTTP `5xx` with `Retry-After`
+    also honors it. Malformed or negative values fall back to exponential backoff.
+- Runtime evidence, jobs, and cancellation (`src/runtime.c`, `src/agent_loop.c`):
+  - Evidence files persist the **exact untruncated bytes** (`output_len` of the
+    raw tool result, before inline truncation or compaction); inline tool
+    output follows `tool_out_cap` (core default 12 KiB, CLI default 16 KiB, hard
+    wire cap 48 KiB) and appends head (4096 B) +
+    `[truncated bytes=... evidence=...]` hint + real tail (2048 B).
+  - `evidence_read` reads full job/evidence output from disk by byte range
+    (`offset`, `limit` capped at 8192), returns a byte-range header with
+    `next_offset`, and reports explicit EOF / unavailable-evidence errors
+    instead of an empty success or path traversal.
+  - Denied, refused or not-executed tool calls never write evidence; cancelled
+    calls (exit 130) and user-cancelled jobs never increment failure counters
+    or pollute `last_failure`. A turn whose tool calls were all refused no
+    longer triggers the bogus "action requires tool evidence" follow-up.
+  - Full streamed shell output (`stream_artifact`) is stored intact on disk and
+    is no longer overwritten by the 512 KiB captured result buffer; large
+    foreground outputs print an `evidence_read` range hint.
+  - Toggling `/task pause` (runtime controls) no longer kills running jobs or
+    marks completed jobs cancelled; pause only parks queued jobs. `worker_start`
+    runs its jobs in the background. Model completion notice ring grew from
+    32 to 128 entries, is fully drained per injection, and reports overflow
+    drops explicitly. Foreground `run_shell` honors Esc/user cancellation
+    (kills the process group, exit 130) and startup failures report `error: ...`.
+- Worktree workers and scoped shell (`src/worktree.c`, `src/agent_loop.c`):
+  - Scope path entries tolerate trailing slashes; a failed `worker_start` or
+    `.scope.json` write cleans up partial state; `.agent/.gitignore` (`*`) is
+    written on first worktree creation.
+  - `worker_diff` preview warns about tracked changes outside the declared
+    scope (and excludes them from the patch) while `worker_integrate` still
+    refuses them. Successful integration removes the worktree and its sidecar
+    files (and releases `git_mu` before removal); conflicts keep both.
+  - Workers with a declared scope (`worker_scope`) may run `run_shell` **only**
+    inside an OS sandbox (refused when sandbox is off/unavailable) and can never
+    escalate out of it. `worker_start(kind="edit"|"external")` refuses in Plan
+    or read-only mode even when called directly.
+- Unified permission gating, `read_only_shell` and MCP separation
+  (`src/agent_loop.c`, `src/subagent.c`, `src/mcp.c`, `src/tools/registry.c`):
+  - Added `call_mutating` as the single side-effect test used for workspace
+    exclusive locks, runtime `readonly` checks, Plan mode refusal, and
+    `write_epoch`/`mutations` accounting: it covers `WRITE` tools, `download`,
+    `task` (non-read-only role), and `worker_start` (`kind != "read"`).
+    Plan mode now also refuses `download` and mutating `task`/`worker_start`.
+  - Internal `read_only_shell` flag (never inherited from parent config):
+    only the built-in `verify` role (`source == "builtin"`, validated on
+    snapshot resume) sets it, letting `verify` run whitelisted read-only shell
+    commands (`git status/diff/log/show/branch` listing, `grep`/`rg`, safe
+    `find`, `ls`/`cat`/`head`/`tail`/`wc`/`pwd`/`which`/`file`/`stat`/`du`/`tree`/`echo`
+    with pipes and `>/dev/null` or `2>&1`). Non-whitelisted commands are hard
+    refused (never an approval prompt, even under YOLO), sandboxed when an OS
+    sandbox is available, exempt from confirmation, and count as non-mutating.
+    The `verify` role prompt and snapshot flag match this exact contract.
+  - MCP `perm` now reflects `annotations.readOnlyHint` (`true` → `CST_TP_READ`,
+    otherwise `CST_TP_WRITE`), and `autoApprove` sets a separate `auto_approve`
+    flag on the tool definition that only skips the confirmation prompt.
+    Non-autoApprove MCP write tools prompt via `confirm_write`; plugin argument
+    rewrites re-pass scope, Plan mode and active-tool gates before running.
+
 ## 1.5.6 — 2026-12-28
 
 Prompt-engineering pass, loop/transport correctness fixes, and TUI/i18n polish.

@@ -82,8 +82,23 @@ x = 2 (exact, cubic: the remaining quadratic, b^2-4ac = -12 < 0, contributes no 
 压缩失败会**显式告知**"下一个请求可能超窗，考虑 /new 或换小任务"
 （`agent_loop.c:3303-3334`）——而不是沉默地继续发一个必然 400 的 prompt。
 
-工具输出单独限流（`TOOL_OUT_CAP` 48 KiB，wire 上限另算），重复读同一文件直接跳过并
-标记 `skipped duplicate`（`agent_loop.c:1497`），长文件用 offset/limit 分段读。
+窗口裁剪与压缩前的预处理保证配对完整：`agent_window_start` 只在可作为新起点的消息
+边界推进 `win_start`（绝不把 assistant 的 `tool_calls` 与随后的 `tool` 结果切散），
+`agent_build_request_msgs` 对裁剪后的窗口做 tool 配对清洗——丢弃孤立的 `tool` 消息、
+为无应答的 `tool_calls` 合成显式的缺失结果，并在窗口不以 user 消息开头时插入省略说明，
+避免 provider 以 tool 配对 400 拒绝请求。auto-compact 除使用服务端返回的 token usage 外，
+还用本地估算（system prompt + `tools[]` schema + 消息字节，`cst_agent_auto_compact_needed`）
+兜底，避免 usage 滞后导致迟迟不压缩。
+
+发往线上的字符串同样保证编码安全：`cst_utf8_cap_middle`（`src/util.c`）按 UTF-8 边界做
+头尾保留式截断并清洗非法字节序列；Anthropic 合并后的 `user` content 数组中所有
+`tool_result` 块排在所有 `text` 块之前，system 文本也先清洗；Gemini 的 `functionResponse`
+只有在未截断时才尝试解析为 JSON 对象，截断内容始终以字符串发送以匹配声明的 `output` 类型。
+
+工具输出按 `tool_out_cap`（核心默认 12 KiB、CLI 默认 16 KiB；另有 48 KiB 的 `TOOL_OUT_CAP` wire 硬上限）做内联限流，重复读同一文件直接跳过并
+标记 `skipped duplicate`，长文件用 offset/limit 分段读。超限输出以「前 4096 字节 +
+`[truncated bytes=... evidence=...]` 提示 + 真实末尾 2048 字节」呈现给模型，**完整未截断的
+原始字节**先按 `output_len` 落盘到 evidence 文件（见 §2 工具调用路径）。
 `math` 模式更进一步：推导写进工作区根目录的 `derivation.md`，**故意不放在会话里**，
 因为会话会被压缩，文件不会（`agent_loop.c:240-254`）。
 
@@ -93,14 +108,24 @@ x = 2 (exact, cubic: the remaining quadratic, b^2-4ac = -12 < 0, contributes no 
 
 ### 1.6 子 agent 在 Git worktree 里编辑，主进程回滚
 
-`worker_start(kind=edit)` 在独立 Git worktree 里干活，返回 `job_id`；
+`worker_start(kind=edit)` 在独立 Git worktree 里干活，作为**后台作业**启动并返回 `job_id`；
 `worker_diff` 预览这个 worktree 的增量而不碰用户的 index，`worker_integrate` 才落盘。
-冲突保留 worktree 和 patch，绝不覆盖用户改动。这是把"多 agent 并行"当成
-**版本控制问题**而不是"再起一个 LLM 线程"来解决。
+声明了 `worker_scope` 的 worker 有严格边界：scope 列表允许尾斜杠；写工具目标必须落在
+scope 内（插件改写参数后也会重新校验）；`run_shell` **必须**在 OS sandbox 内运行
+（沙箱关闭或不可用时直接拒绝，绝不退回无沙箱执行），且永不弹出逃逸沙箱升级确认。
+scope 外的 tracked 改动在预览里给出 warning 并排除出 patch、在集成时硬拒绝。集成成功
+会自动删除 worktree 和 sidecar 文件（`git_mu` 先解锁再删，避免死锁），首次创建 worktree
+时写入 `.agent/.gitignore`（内容为 `*`）避免污染用户仓库状态；冲突保留 worktree 和 `.patch`。
 
 异步作业的语义也写死了：`job_read` 不消耗结果、`job_wait` 最多 30 秒、
-`evidence_read` 按字节区间取回被截断的完整输出、`task_finish` 需要工具证据才能报完成。
-主循环在未完成作业上真正等待，而不是反复请求模型轮询。
+`evidence_read` 按字节区间从磁盘取回完整输出（`evidence_id` 或 `job_id` 别名，`limit`
+上限 8192 字节，返回 `[cst offset=... bytes=... total=... next_offset=...]` 头，EOF 或证据
+不存在都有明确说明而不是空成功）、`task_finish` 需要工具证据才能报完成。切换 `/task pause`
+只暂停排队中的作业，**不杀正在运行的作业、不改写已完成作业状态**；主 agent 前台 `run_shell`
+阻塞到命令结束（或超时杀进程组 exit 124），按 Esc 取消会强杀进程组并返回 130（不计入失败）。
+`worker_start` 的工具完成通知环为 128 槽并一次排空，溢出丢弃时显式提示丢弃条数。
+`task`/`worker_start` 在 Plan 或 `read_only` 下的行为统一由 `call_mutating` 与执行门控约束
+（见 §1.11 与 §2）。
 
 ### 1.7 多机协作是内建的（议会 / Realm）
 
@@ -158,9 +183,16 @@ Cordis 式可覆盖 section 引擎。段标签只服务 PE A/B 与代码导航�
 2. 纠偏与「下一步怎么想」走 **request-only** nudge / deferred CoT 槽
    （`agent_build_request_msgs` 的 `NUDGE_*`，统一带 `[cst]` 前缀且不入库），**禁止** `append_msg` 进会话历史。
    持久化运行时通知统一以 `[cst]` 开头，S9 已向模型声明其权威来源。
-3. Plan mode **不**从 `tools[]` 里删工具（稳 cache）；运行时拒绝 WRITE 工具和 `run_shell`（只读 grep/glob/read_file 可用）。
-4. 插件 `prompt` 钩子若整体替换 system，等同于自担 cache miss。
+3. Plan mode **不**从 `tools[]` 里删工具（稳 cache）；运行时拒绝一切副作用调用
+   （统一由 `call_mutating` 判定）：`WRITE` 类工具、`run_shell`、`download`，以及变更型
+   `task`（非只读角色或 `worker_id` 续接）和 `worker_start(kind!="read")`。只读 `task`
+   子代理仍可并行调用；`read_only` 配置还会额外把 `write_file` 类与 `download` 从可用工具
+   中隐藏（`cst_tool_active`），而 `plan_mode` 只拦执行不改 `tools[]`。
+4. 插件 `prompt` 钩子若整体替换 system，等同于自担 cache miss；`before_tool` 钩子改写
+   参数后必须重新通过 `cst_tool_active`、worker scope、Plan mode 等所有依赖参数的门禁。
 5. `task_finish(status, summary, action)` 只在显式标记 partial/blocked 或收尾失败动作时使用；正常收尾直接输出文本总结。
+   自动收尾要求工具证据的条件是本轮**确有工具被执行**（而非仅仅发起过调用），因此 Plan
+   模式下被拒写工具后直接给方案不会再误触"action requires tool evidence"追问。
    `evidence_read` 参数为 `evidence_id`（兼容 `job_id` 别名）。子代理角色分通用代码核验 `verify` 与数学盲解 `math-verify`。
 
 验收锚定：`tests/test_prefix_stable.c`（多 turn 请求前缀逐字节延伸）。
@@ -205,10 +237,31 @@ refactor 段、钉上 `derivation.md` / `calc`）。**任务做到一半**再切
 1. `llm_openai.c` 流式解析模型输出，协议可以是 `native-eos`（OpenAI tools[]，流结束执行）、
    `native-inc`（参数一完整就执行）、`ctl` / `ctl-heredoc`（纯文本定界协议，边流边执行）、
    `xml`（MiniMax 文本协议）——`include/cst_agent.h:28-51`。
-2. `agent_loop.c` 去重、查权限、需要确认就生成预览并问用户。
+2. `agent_loop.c` 去重、查权限并执行副作用门控。副作用统一由 `call_mutating` 判定
+   （供工作区独占锁、runtime `readonly`、Plan mode、`write_epoch` 与 runtime `mutations`
+   统计共用），而不是各处散落的三套内联判断。审批询问取决于 `needs_confirm(perm)`：
+   `perm` 表达副作用性质，`cst_tool_def_t.auto_approve` 只决定是否跳过确认弹窗——
+   MCP 工具按 `annotations.readOnlyHint`（布尔 true）设 `perm=CST_TP_READ`（其余为
+   `CST_TP_WRITE`），`autoApprove` 只写 `auto_approve` 字段；因此自动批准的 MCP 写工具
+   仍会被 Plan/`read_only`/runtime `readonly` 拒绝、不计并行，而未 `autoApprove` 的写
+   工具按 `confirm_write` 询问。
 3. 写类工具先落 `/undo` 快照（`src/undo.c`，单文件上限 8 MiB，超限记 `toolarge`）。
-4. `sandbox_exec.c` 在受限环境里执行 shell。
-5. 输出按 `TOOL_OUT_CAP` 截断，完整内容留在 evidence 里供 `evidence_read` 取回。
+4. `sandbox_exec.c` 在受限环境里执行 shell。传输层 429 有独立重试预算
+   （`HERMIT_RETRY_429`，默认 6，不消耗通用 `LLM_MAX_RETRIES` 预算），429 与 5xx 的
+   `Retry-After` 支持小数秒、`0`（立即重试）和 HTTP-date（`cst_retry_after_parse` /
+   `cst_retry_backoff_ms_ex`）；通用重试与断流重试才递增 `attempt`。
+5. 执行后处理：只有实际执行（`executed`）且不在 `task_state`/`task_finish`/`job_read`/
+   `job_wait`/`evidence_read`/`skill` 之列的工具才写入 evidence；证据文件写入**原始完整
+   字节**（`cst_runtime_evidence` 收到 `output_len`，落盘失败不递增计数），取消（exit 130）
+   不计 `failures`/`last_failure`。随后按 `TOOL_OUT_CAP` 生成内联 brief，完整内容留在
+   evidence 里供 `evidence_read` 按字节区间取回。非只读 shell 且非 `read_only_shell`
+   模式下，工具成功的 mutating 调用才递增 `write_epoch` 与 `mutations`。
+   内置 `verify` 角色（且 `source=="builtin"`，用户同名覆写不算）通过内部
+   `read_only_shell=1` 获准运行白名单只读 `run_shell`：白名单内命令免确认、计入非
+   变更（`call_mutating=0`）、有 OS 沙箱时强制沙箱运行、禁止逃逸升级；白名单外命令
+   一律硬拒绝（即使 YOLO/`auto_approve` 也直接拒绝，绝不弹确认框）。父 agent 的
+   `read_only_shell` 不会被子 agent 继承，恢复 worker snapshot 时还会校验角色为
+   内置 `verify` 且 snapshot 的 `read_only_shell` 为 true 才恢复该标志。
 6. `metrics.c` 记录每次 step/call 的耗时、token、重试与重叠执行时间，
    `scripts/summarize.py` 直接读它出表。
 

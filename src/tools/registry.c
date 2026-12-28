@@ -62,7 +62,7 @@ static int run_shell(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c,
 #define I "integer"
 #define B "boolean"
 #define NO_DYN NULL, NULL, NULL, NULL, NULL
-#define NO_META NULL, NULL, NULL
+#define NO_META NULL, NULL, NULL, 0
 
 static const cst_tool_def_t TOOLS[] = {
     {"read_file",
@@ -203,7 +203,7 @@ static const cst_tool_def_t TOOLS[] = {
      NULL,
      {{"path", S, 1, "file path"}},
      CST_TP_WRITE, 0, cst_tool_delete_file, cst_preview_delete_file, NO_DYN,
-     "delete", NULL, NULL},
+     "delete", NULL, NULL, 0},
     {"move_file",
      "Move or rename a file; fails if the destination exists. With "
      "fix_imports=true it also rewrites the includes and imports that named "
@@ -349,7 +349,7 @@ static const cst_tool_def_t TOOLS[] = {
      "instead of guessing the environment.",
      "Report the machine and session the agent runs on.",
      {{"section", S, 0, "unused; the whole report is always returned"}},
-     CST_TP_READ, 0, cst_tool_device_info, NULL, NO_DYN, "device", NULL, NULL},
+     CST_TP_READ, 0, cst_tool_device_info, NULL, NO_DYN, "device", NULL, NULL, 0},
     {"ask_user",
      "Ask the user and wait for the answer. Only for decisions that are "
      "truly theirs (preferences, credentials, destructive choices).",
@@ -363,14 +363,14 @@ static const cst_tool_def_t TOOLS[] = {
      NULL,
      {{"max_bytes", I, 0, "cap on the returned text (default 65536)"}},
      CST_TP_READ, 0, cst_tool_clipboard_read, NULL, NO_DYN, "read",
-     CST_PLAT_DESKTOP, cst_clipboard_available},
+     CST_PLAT_DESKTOP, cst_clipboard_available, 0},
     {"clipboard_write",
      "Replace the system clipboard with text, so the user can paste it into "
      "another app. Overwrites what they had copied.",
      NULL,
      {{"text", S, 1, "text to put on the clipboard"}},
      CST_TP_WRITE, 0, cst_tool_clipboard_write, cst_preview_clipboard_write,
-     NO_DYN, "write", CST_PLAT_DESKTOP, cst_clipboard_available},
+     NO_DYN, "write", CST_PLAT_DESKTOP, cst_clipboard_available, 0},
     {"lsp",
      "Ask this machine's language server about one file: `diagnostics` "
      "(errors and warnings the compiler sees), `hover` (the type and docs of "
@@ -386,7 +386,7 @@ static const cst_tool_def_t TOOLS[] = {
       {"line", I, 0, "1-based line (hover and definition)"},
       {"column", I, 0, "1-based column (hover and definition)"}},
      CST_TP_READ, 0, run_lsp, NULL, NO_DYN, "read", CST_PLAT_DESKTOP,
-     cst_lsp_available},
+     cst_lsp_available, 0},
 };
 #define NTOOLS ((int)(sizeof(TOOLS) / sizeof(TOOLS[0])))
 
@@ -704,7 +704,10 @@ int cst_tool_active(const cst_agent_config_t *cfg, const cst_tool_def_t *t) {
   if (cfg->tool_profile == CST_TOOLS_MINIMAL && !t->minimal)
     return 0;
   /* plan_mode is enforced when a call runs, so tools[] stays the same */
-  if (cfg->read_only && (t->perm == CST_TP_WRITE || t->perm == CST_TP_SHELL))
+  if (cfg->read_only && t->perm == CST_TP_WRITE)
+    return 0;
+  if (cfg->read_only && t->perm == CST_TP_SHELL &&
+      !(cfg->read_only_shell && strcmp(t->name, "run_shell") == 0))
     return 0;
   if (cfg->read_only &&
       strcmp(t->name, "download") == 0)

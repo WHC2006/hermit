@@ -435,8 +435,10 @@ int main(void) {
    * edit the work it checks. */
   CHECK(nr == 6 && strcmp(roles[3].name, "verify") == 0 && roles[3].read_only &&
             strcmp(roles[3].source, "builtin") == 0 &&
-            roles[3].prompt && !strstr(roles[3].prompt, "derivation.md"),
-        "verify is a general code verifier, not math-only blind re-solver");
+            roles[3].prompt && !strstr(roles[3].prompt, "derivation.md") &&
+            strstr(roles[3].prompt, "git diff") &&
+            strstr(roles[3].prompt, "whitelist"),
+        "verify is a general code verifier with whitelist shell contract, not math-only");
   CHECK(nr == 6 && strcmp(roles[4].name, "math-verify") == 0 &&
             roles[4].read_only && roles[4].prompt &&
             strstr(roles[4].prompt, "derivation.md"),
@@ -446,6 +448,21 @@ int main(void) {
             strcmp(roles[1].desc, "Custom explorer.") == 0,
         "workspace overrides a built-in");
   cst_roles_free(roles, nr);
+  {
+    cst_agent_config_t rcfg;
+    memset(&rcfg, 0, sizeof(rcfg));
+    rcfg.read_only = 1;
+    rcfg.read_only_shell = 1;
+    const cst_tool_def_t *sh = cst_tool_find("run_shell");
+    const cst_tool_def_t *wf = cst_tool_find("write_file");
+    const cst_tool_def_t *dl = cst_tool_find("download");
+    CHECK(sh && wf && dl && cst_tool_active(&rcfg, sh) &&
+              !cst_tool_active(&rcfg, wf) && !cst_tool_active(&rcfg, dl),
+          "read_only_shell=1 activates run_shell but not write_file/download");
+    rcfg.read_only_shell = 0;
+    CHECK(sh && !cst_tool_active(&rcfg, sh),
+          "read_only_shell=0 keeps run_shell inactive under read_only");
+  }
   char *ix = cst_subagent_index(ws);
   CHECK(ix && strstr(ix, "- reviewer (read-only): Reviews diffs.") &&
             strstr(ix, "- general: "),

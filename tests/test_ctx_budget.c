@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "cst_agent.h"
+#include "cJSON.h"
 #include "os_compat.h"
 
 #include <stdio.h>
@@ -295,6 +296,200 @@ static void test_window_trim(const char *root) {
   cst_agent_destroy(a);
 }
 
+/* Regression: a tool-loop tail (assistant tool_calls + tool results + notes)
+ * must never slide win_start to n, drop the current batch, or oscillate back. */
+static void test_window_tool_loop_stable(const char *root) {
+  char dir[1100];
+  snprintf(dir, sizeof(dir), "%s/toolloop", root);
+  os_mkdir_p(dir, 0755);
+  setenv("CST_CTX_WINDOW", "10", 1);
+  cst_agent_t *a = make_agent(root, dir, "glm-4.7");
+  if (!a)
+    return;
+  cst_session_t *s = cst_agent_session(a);
+  append_msg(s, CST_ROLE_USER, "the real task", NULL, NULL);
+  for (int i = 0; i < 5; i++)
+    append_msg(s, CST_ROLE_ASSISTANT, "progress note", NULL, NULL);
+
+  char tc[1024];
+  int off = snprintf(tc, sizeof(tc), "[");
+  for (int i = 0; i < 9; i++)
+    off += snprintf(tc + off, sizeof(tc) - (size_t)off,
+                    "%s{\"id\":\"p%d\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}",
+                    i ? "," : "", i);
+  snprintf(tc + off, sizeof(tc) - (size_t)off, "]");
+  append_msg(s, CST_ROLE_ASSISTANT, "", tc, NULL);
+  for (int i = 0; i < 9; i++) {
+    char tid[16], body[64];
+    snprintf(tid, sizeof(tid), "p%d", i);
+    snprintf(body, sizeof(body), "[tool read_file exit=0]\nresult-%d", i);
+    append_msg(s, CST_ROLE_TOOL, body, NULL, tid);
+  }
+  int n = cst_session_count(s);
+  int ws1 = cst_agent_window_start(a);
+  EXPECT(ws1 > 0 && ws1 < n, "window start stays inside the session");
+  const cst_message_t *m = cst_session_get(s, ws1);
+  EXPECT(m && !cst_message_is_tool_result(m),
+         "tool-loop cut never lands on a tool result");
+  /* All 9 tool results and their assistant call must survive the window. */
+  EXPECT(ws1 <= n - 10, "parallel tool batch and its call are kept together");
+  for (int k = 0; k < 20; k++)
+    EXPECT(cst_agent_window_start(a) == ws1, "win_start is stable, no oscillation");
+  cst_agent_destroy(a);
+  unsetenv("CST_CTX_WINDOW");
+}
+
+/* Orphan tool results are dropped on native requests and missing results for
+ * an assistant tool_calls batch get a placeholder answer. */
+static void test_pairing_cleanup_on_wire(const char *root) {
+  char dir[1100], sse[1200], rec[1200], reqp[1400];
+  snprintf(dir, sizeof(dir), "%s/pair", root);
+  snprintf(sse, sizeof(sse), "%s/sse", dir);
+  snprintf(rec, sizeof(rec), "%s/rec", dir);
+  os_mkdir_p(sse, 0755);
+  fixture(sse, "0000.sse", REPLY("ok", "500"));
+  cst_llm_trace_reset();
+  setenv("CST_REPLAY_SSE", sse, 1);
+  setenv("CST_RECORD_SSE", rec, 1);
+  setenv("CST_CTX_BUDGET", "1000000", 1);
+  unsetenv("CST_CTX_WINDOW");
+
+  cst_agent_t *a = make_agent(root, dir, "glm-4.7");
+  if (!a)
+    return;
+  cst_session_t *s = cst_agent_session(a);
+  append_msg(s, CST_ROLE_USER, "seed task", NULL, NULL);
+  append_msg(s, CST_ROLE_ASSISTANT, "",
+             "[{\"id\":\"A\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}},"
+             "{\"id\":\"B\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{}\"}}]",
+             NULL);
+  append_msg(s, CST_ROLE_TOOL, "[tool read_file exit=0]\nB-real-output", NULL, "B");
+  append_msg(s, CST_ROLE_TOOL, "[tool other exit=0]\nORPHAN_Z_CONTENT", NULL, "Z");
+
+  status_t st;
+  memset(&st, 0, sizeof(st));
+  EXPECT(turn(a, "continue now", &st) == 0, "pairing cleanup turn succeeds");
+
+  snprintf(reqp, sizeof(reqp), "%s/0000.req.json", rec);
+  FILE *fp = fopen(reqp, "rb");
+  EXPECT(fp != NULL, "recorded request body exists");
+  char *body = NULL;
+  if (fp) {
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    body = malloc((size_t)sz + 1);
+    if (body) {
+      size_t got = fread(body, 1, (size_t)sz, fp);
+      body[got] = 0;
+    }
+    fclose(fp);
+  }
+  EXPECT(body != NULL, "read recorded request body");
+  EXPECT(body && strstr(body, "ORPHAN_Z_CONTENT") == NULL,
+         "orphan tool result never reaches the wire");
+  cJSON *rootj = body ? cJSON_Parse(body) : NULL;
+  cJSON *msgs = rootj ? cJSON_GetObjectItemCaseSensitive(rootj, "messages") : NULL;
+  EXPECT(cJSON_IsArray(msgs) && cJSON_GetArraySize(msgs) >= 4,
+         "wire request has messages");
+  if (cJSON_IsArray(msgs)) {
+    const cJSON *m0 = cJSON_GetArrayItem(msgs, 0);
+    const cJSON *m1 = cJSON_GetArrayItem(msgs, 1);
+    EXPECT(m0 && strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(m0, "role")) ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(m0, "role")) : "", "system") == 0,
+           "first wire message is system");
+    EXPECT(m1 && strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(m1, "role")) ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(m1, "role")) : "", "user") == 0,
+           "second wire message is user");
+    int found_ab = 0, seen_a = 0, seen_b = 0, after_tools_user = 0, stray_tool = 0;
+    int expect_next = 0; /* count of tool results still expected */
+    cJSON_ArrayForEach(m0, msgs) {
+      const char *role = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(m0, "role"));
+      cJSON *tcs = cJSON_GetObjectItemCaseSensitive(m0, "tool_calls");
+      if (role && strcmp(role, "assistant") == 0 && cJSON_IsArray(tcs) &&
+          cJSON_GetArraySize(tcs) == 2) {
+        found_ab = 1;
+        expect_next = 2;
+        continue;
+      }
+      if (role && strcmp(role, "tool") == 0) {
+        const char *tid = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(m0, "tool_call_id"));
+        const char *content = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(m0, "content"));
+        if (!expect_next || !tid) {
+          stray_tool++;
+        } else if (strcmp(tid, "A") == 0) {
+          seen_a++;
+          if (content && strstr(content, "tool result omitted")) expect_next--;
+        } else if (strcmp(tid, "B") == 0) {
+          seen_b++;
+          if (content && strstr(content, "B-real-output")) expect_next--;
+        }
+      } else if (expect_next > 0) {
+        expect_next = -100; /* non-tool message interrupted tool results */
+      }
+      (void)after_tools_user;
+    }
+    EXPECT(found_ab == 1 && seen_a == 1 && seen_b == 1 && expect_next == 0,
+           "tool calls A and B each answered once immediately after call");
+    EXPECT(stray_tool == 0, "no stray tool messages outside tool batches");
+  }
+  cJSON_Delete(rootj);
+  free(body);
+  cst_agent_destroy(a);
+  unsetenv("CST_RECORD_SSE");
+  unsetenv("CST_CTX_BUDGET");
+}
+
+/* Local token estimate triggers compaction even without provider usage. */
+static void test_local_estimate_auto_compact(const char *root) {
+  char dir[1100], sse[1200];
+  snprintf(dir, sizeof(dir), "%s/locest", root);
+  snprintf(sse, sizeof(sse), "%s/sse", dir);
+  os_mkdir_p(sse, 0755);
+  fixture(sse, "0000.sse", REPLY("summary after local estimate compact", "500"));
+  fixture(sse, "0001.sse", REPLY("ok after compact", "500"));
+  cst_llm_trace_reset();
+  setenv("CST_REPLAY_SSE", sse, 1);
+  setenv("CST_CTX_BUDGET", "10000", 1);
+  setenv("CST_AUTO_COMPACT", "1", 1);
+  unsetenv("CST_CTX_WINDOW");
+
+  cst_agent_t *a = make_agent(root, dir, "glm-4.7");
+  if (!a)
+    return;
+  cst_session_t *s = cst_agent_session(a);
+  size_t chunk = 16 * 1024;
+  char *big = malloc(chunk + 1);
+  memset(big, 'y', chunk);
+  big[chunk] = 0;
+  for (int i = 0; i < 3; i++)
+    append_msg(s, CST_ROLE_USER, big, NULL, NULL);
+  free(big);
+
+  long used = 0, budget = 0;
+  EXPECT(cst_agent_last_prompt_tokens(a) < 10000,
+         "prior prompt token count alone is below the 10K budget");
+  EXPECT(cst_agent_auto_compact_needed(a, &used, &budget) == 1 && used >= budget,
+         "local estimate alone marks compaction needed");
+
+  status_t st;
+  memset(&st, 0, sizeof(st));
+  EXPECT(turn(a, "go", &st) == 0, "turn after local-estimate compact succeeds");
+  EXPECT(st.compactions == 1, "auto-compact ran once from local estimate");
+  cst_agent_destroy(a);
+
+  /* CST_AUTO_COMPACT=0 must be respected. */
+  setenv("CST_AUTO_COMPACT", "0", 1);
+  a = make_agent(root, dir, "glm-4.7");
+  if (a) {
+    cst_session_t *s2 = cst_agent_session(a);
+    append_msg(s2, CST_ROLE_USER, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL, NULL);
+    EXPECT(cst_agent_auto_compact_needed(a, NULL, NULL) == 0,
+           "AUTO_COMPACT=0 disables auto compaction");
+    cst_agent_destroy(a);
+  }
+  unsetenv("CST_AUTO_COMPACT");
+  unsetenv("CST_CTX_BUDGET");
+}
+
 int main(void) {
   char root[1024];
   if (test_tmpdir(root, sizeof(root), "cst-ctx-budget") != 0) {
@@ -306,6 +501,9 @@ int main(void) {
   test_under_budget(root);
   test_cap(root);
   test_window_trim(root);
+  test_window_tool_loop_stable(root);
+  test_pairing_cleanup_on_wire(root);
+  test_local_estimate_auto_compact(root);
   test_compact_sampling(root);
   test_rmrf(root);
   if (nfail) {

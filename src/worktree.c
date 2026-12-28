@@ -17,9 +17,14 @@ int cst_worktree_path_allowed(const char *files, const char *path) {
       !strcmp(path, ".git") || !strncmp(path, ".git/", 5)) return 0;
   cJSON *a = cJSON_Parse(files ? files : "[]"); const cJSON *v; int ok = 0;
   cJSON_ArrayForEach(v, a) if (cJSON_IsString(v)) {
-    size_t n = strlen(v->valuestring);
-    if (!strcmp(v->valuestring, ".") || !strcmp(v->valuestring, path) ||
-        (!strncmp(v->valuestring, path, n) && path[n] == '/')) ok = 1;
+    char ebuf[1024];
+    snprintf(ebuf, sizeof(ebuf), "%s", v->valuestring);
+    size_t n = strlen(ebuf);
+    while (n > 0 && ebuf[n - 1] == '/') n--;
+    ebuf[n] = 0;
+    if (!n) continue;
+    if (!strcmp(ebuf, ".") || (strncmp(ebuf, path, n) == 0 &&
+                               (path[n] == '/' || path[n] == '\0'))) ok = 1;
   }
   cJSON_Delete(a); return ok;
 }
@@ -35,6 +40,16 @@ static char *run(const char *ws, cst_buf_t *cmd, int *code) {
   char *out = r.out; r.out = NULL; os_run_result_free(&r); cst_buf_free(cmd);
   return out ? out : strdup("");
 }
+static void ensure_agent_gitignore(const char *ws) {
+  char p[OS_PATH_MAX];
+  if (snprintf(p, sizeof(p), "%s/.agent/.gitignore", ws) >= (int)sizeof(p))
+    return;
+  FILE *f = fopen(p, "rb");
+  if (f) { fclose(f); return; }
+  f = fopen(p, "wb");
+  if (f) { fputs("*\n", f); fclose(f); }
+}
+
 static int paths(cst_buf_t *cmd, const char *json, const char *ws, int existing) {
   cJSON *a = cJSON_Parse(json ? json : "[]");
   if (!cJSON_IsArray(a) || !cJSON_GetArraySize(a)) { cJSON_Delete(a); return -1; }
@@ -67,7 +82,9 @@ int cst_worktree_create(const char *ws, const char *files, char *out, size_t n, 
   if (os_mkdir_p(dir, 0700) || snprintf(out, n, "%s/wt-%d-%u", dir, os_getpid(), ++sequence) >= (int)n) {
     snprintf(err, en, "cannot allocate worktree"); pthread_mutex_unlock(&git_mu); return -1;
   }
+  ensure_agent_gitignore(ws);
   snprintf(index, sizeof(index), "%s.index", out);
+  snprintf(meta, sizeof(meta), "%s.scope.json", out);
   cst_buf_t cmd = {0};
   cst_buf_puts(&cmd, "GIT_INDEX_FILE="); quote(&cmd, index); cst_buf_puts(&cmd, " git read-tree HEAD && GIT_INDEX_FILE=");
   quote(&cmd, index); cst_buf_puts(&cmd, " git add -u -- .");
@@ -78,23 +95,58 @@ int cst_worktree_create(const char *ws, const char *files, char *out, size_t n, 
   cst_buf_puts(&cmd, " && GIT_INDEX_FILE="); quote(&cmd, index); cst_buf_puts(&cmd, " git write-tree");
   int code; char *tree = run(ws, &cmd, &code);
   char hash[65] = ""; if (!code) sscanf(tree, "%64s", hash); free(tree);
-  if (strlen(hash) != 40 && strlen(hash) != 64) { snprintf(err, en, "Git checkpoint failed; non-Git workspaces use the synchronous task tool"); pthread_mutex_unlock(&git_mu); return -1; }
+  if (strlen(hash) != 40 && strlen(hash) != 64) { snprintf(err, en, "Git checkpoint failed; non-Git workspaces use the synchronous task tool"); remove(index); pthread_mutex_unlock(&git_mu); return -1; }
   cst_buf_printf(&cmd, "printf 'Hermit worker checkpoint\\n' | GIT_AUTHOR_NAME=Hermit GIT_AUTHOR_EMAIL=hermit@localhost GIT_COMMITTER_NAME=Hermit GIT_COMMITTER_EMAIL=hermit@localhost git commit-tree %s", hash);
   char *commit = run(ws, &cmd, &code); hash[0] = 0; if (!code) sscanf(commit, "%64s", hash); free(commit);
-  if (strlen(hash) != 40 && strlen(hash) != 64) { snprintf(err, en, "cannot create private checkpoint"); pthread_mutex_unlock(&git_mu); return -1; }
+  if (strlen(hash) != 40 && strlen(hash) != 64) { snprintf(err, en, "cannot create private checkpoint"); remove(index); pthread_mutex_unlock(&git_mu); return -1; }
   cst_buf_puts(&cmd, "git worktree add --detach "); quote(&cmd, out); cst_buf_printf(&cmd, " %s", hash);
   char *log = run(ws, &cmd, &code); free(log);
-  if (code) { snprintf(err, en, "git worktree add failed"); pthread_mutex_unlock(&git_mu); return -1; }
-  snprintf(meta, sizeof(meta), "%s.scope.json", out);
-  FILE *f = fopen(meta, "wb"); if (f) { fputs(files, f); fclose(f); }
-  if (!f) {
+  if (code) {
+    cst_buf_t prune = {0}; cst_buf_puts(&prune, "git worktree prune");
+    free(run(ws, &prune, &code));
+    remove(index);
+    snprintf(err, en, "git worktree add failed"); pthread_mutex_unlock(&git_mu); return -1;
+  }
+  int wrote = 0;
+  FILE *f = fopen(meta, "wb");
+  if (f) { wrote = (fputs(files, f) >= 0 && !ferror(f)); if (fclose(f) != 0) wrote = 0; }
+  if (!wrote) {
     cst_buf_puts(&cmd, "git worktree remove --force "); quote(&cmd, out);
     free(run(ws, &cmd, &code));
+    cst_buf_t prune = {0}; cst_buf_puts(&prune, "git worktree prune");
+    free(run(ws, &prune, &code));
+    remove(index); remove(meta);
     snprintf(err, en, "cannot write worktree scope manifest");
     pthread_mutex_unlock(&git_mu);
     return -1;
   }
   pthread_mutex_unlock(&git_mu); return 0;
+}
+int cst_worktree_remove(const char *ws, const char *wt) {
+  char prefix[OS_PATH_MAX];
+  if (!ws || !wt || snprintf(prefix, sizeof(prefix), "%s/.agent/v2/wt-", ws) >= (int)sizeof(prefix))
+    return -1;
+  size_t pl = strlen(prefix);
+  if (strncmp(wt, prefix, pl) || !wt[pl] || !strcmp(wt + pl, ".") || !strcmp(wt + pl, "..") ||
+      strchr(wt + pl, '/') || strchr(wt + pl, '\\')) return -1;
+  pthread_mutex_lock(&git_mu);
+  int code = 0;
+  cst_buf_t cmd = {0};
+  cst_buf_puts(&cmd, "git worktree remove --force "); quote(&cmd, wt);
+  free(run(ws, &cmd, &code));
+  cst_buf_t prune = {0};
+  cst_buf_puts(&prune, "git worktree prune");
+  free(run(ws, &prune, &code));
+  pthread_mutex_unlock(&git_mu);
+
+  char side[OS_PATH_MAX + 32];
+  static const char *const exts[] = {".index", ".scope.json", ".patch",
+                                     ".merge-index", ".merged.patch"};
+  for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
+    if (snprintf(side, sizeof(side), "%s%s", wt, exts[i]) < (int)sizeof(side))
+      remove(side);
+  }
+  return 0;
 }
 char *cst_worktree_diff(const char *ws, const char *wt, int integrate, int *code) {
   char prefix[OS_PATH_MAX], meta[OS_PATH_MAX + 16];
@@ -106,21 +158,45 @@ char *cst_worktree_diff(const char *ws, const char *wt, int integrate, int *code
   pthread_mutex_lock(&git_mu);
   cst_buf_t inspect = {0}; cst_buf_puts(&inspect, "git diff --name-only HEAD");
   char *changed = run(wt, &inspect, code);
+  cst_buf_t oos = {0};
   char *save = NULL;
   for (char *p = strtok_r(changed, "\r\n", &save); p; p = strtok_r(NULL, "\r\n", &save)) {
     if (!cst_worktree_path_allowed(files, p)) {
-      free(changed); *code = 1; pthread_mutex_unlock(&git_mu);
-      return strdup("error: worker changed a tracked file outside its declared scope; delta not integrated");
+      if (oos.len) cst_buf_puts(&oos, ", ");
+      cst_buf_puts(&oos, p);
     }
   }
   free(changed);
+  if (integrate != 0 && oos.len > 0) {
+    cst_buf_free(&oos); *code = 1; pthread_mutex_unlock(&git_mu);
+    return strdup("error: worker changed a tracked file outside its declared scope; delta not integrated");
+  }
+  char warn[1200] = "";
+  if (oos.len > 0) {
+    snprintf(warn, sizeof(warn),
+             "warning: tracked changes outside declared scope (excluded from patch): %.900s\n",
+             oos.buf);
+  }
+  cst_buf_free(&oos);
   cst_buf_t cmd = {0}; cst_buf_puts(&cmd, "git add -A --");
   if (paths(&cmd, files, wt, 0)) { cst_buf_free(&cmd); *code = 1; pthread_mutex_unlock(&git_mu); return strdup("error: invalid scope"); }
   char *log = run(wt, &cmd, code); free(log);
   if (*code) { *code = 1; pthread_mutex_unlock(&git_mu); return strdup("error: cannot stage scoped worker delta"); }
   cst_buf_puts(&cmd, "git diff --binary --full-index HEAD --"); paths(&cmd, files, wt, 0);
   char *patch = run(wt, &cmd, code);
-  if (!integrate || *code || !patch[0]) { pthread_mutex_unlock(&git_mu); return patch; }
+  if (!integrate || *code) {
+    if (warn[0] && !*code) {
+      cst_buf_t out = {0}; cst_buf_puts(&out, warn); cst_buf_puts(&out, patch ? patch : "");
+      free(patch); patch = cst_buf_steal(&out);
+    }
+    pthread_mutex_unlock(&git_mu); return patch;
+  }
+  if (!patch[0]) {
+    free(patch);
+    pthread_mutex_unlock(&git_mu);
+    cst_worktree_remove(ws, wt);
+    return strdup("integrated worker delta; user index unchanged");
+  }
   char patchfile[OS_PATH_MAX + 16]; snprintf(patchfile, sizeof(patchfile), "%s.patch", wt);
   f = fopen(patchfile, "wb"); if (!f) { free(patch); *code = 1; pthread_mutex_unlock(&git_mu); return strdup("error: cannot export patch"); }
   fputs(patch, f); fclose(f); free(patch);
@@ -142,7 +218,13 @@ char *cst_worktree_diff(const char *ws, const char *wt, int integrate, int *code
   free(log);
   cst_buf_puts(&cmd, "GIT_INDEX_FILE="); quote(&cmd, mergeindex); cst_buf_printf(&cmd, " git diff --cached --binary --full-index %s --", current); paths(&cmd, files, ws, 0);
   log = run(ws, &cmd, code);
-  if (*code || !log[0]) { pthread_mutex_unlock(&git_mu); return log; }
+  if (*code) { pthread_mutex_unlock(&git_mu); return log; }
+  if (!log[0]) {
+    free(log);
+    pthread_mutex_unlock(&git_mu);
+    cst_worktree_remove(ws, wt);
+    return strdup("integrated worker delta; user index unchanged");
+  }
   char mergedfile[OS_PATH_MAX + 32]; snprintf(mergedfile, sizeof(mergedfile), "%s.merged.patch", wt);
   f = fopen(mergedfile, "wb");
   if (!f) { free(log); *code = 1; pthread_mutex_unlock(&git_mu); return strdup("error: cannot export merged delta"); }
@@ -150,7 +232,8 @@ char *cst_worktree_diff(const char *ws, const char *wt, int integrate, int *code
   cst_buf_puts(&cmd, "git apply --check "); quote(&cmd, mergedfile); cst_buf_puts(&cmd, " && git apply "); quote(&cmd, mergedfile);
   log = run(ws, &cmd, code);
   pthread_mutex_unlock(&git_mu);
-  if (*code && !log[0]) { free(log); return strdup("integration conflict; worktree and patch preserved"); }
-  if (!*code && !log[0]) { free(log); return strdup("integrated worker delta; user index unchanged"); }
-  return log;
+  if (*code) { if (!log[0]) { free(log); return strdup("integration conflict; worktree and patch preserved"); } return log; }
+  free(log);
+  cst_worktree_remove(ws, wt);
+  return strdup("integrated worker delta; user index unchanged");
 }

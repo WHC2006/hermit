@@ -10,6 +10,9 @@ int cst_worktree_create(const char *workspace, const char *files, char *out,
 char *cst_worktree_diff(const char *workspace, const char *worktree, int integrate,
                         int *code);
 int cst_worktree_path_allowed(const char *files, const char *relative_path);
+/* Remove a worker worktree owned by ws plus its .index/.patch/etc sidecars.
+ * Never touches the user's index or root .gitignore. Idempotent. */
+int cst_worktree_remove(const char *workspace, const char *worktree);
 #ifdef __cplusplus
 }
 #endif

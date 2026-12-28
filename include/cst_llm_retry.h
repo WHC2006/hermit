@@ -29,6 +29,16 @@ long cst_retry_after_ms(const char *value);
 #define CST_RETRY_BACKOFF_MAX_MS 120000L /* 2 min */
 long cst_retry_backoff_ms(int attempt, long retry_after_ms, unsigned jitter);
 
+/* Variant of cst_retry_after_ms that also reports whether a valid header was
+ * present: distinguishes "Retry-After: 0" (present, retry now, 0 ms) and an
+ * HTTP-date in the past (present, 0 ms) from a missing/garbage header. */
+long cst_retry_after_parse(const char *value, int *present);
+
+/* Backoff honouring an explicit Retry-After even when its delay is 0 ms.
+ * When has_retry_after == 0, behaves exactly like cst_retry_backoff_ms. */
+long cst_retry_backoff_ms_ex(int attempt, long retry_after_ms,
+                             int has_retry_after, unsigned jitter);
+
 /* How many times a 429 may be retried within one LLM call. Read from
  * HERMIT_RETRY_429; default 6, clamped to [1, 20]. */
 int cst_retry_429_default(void);

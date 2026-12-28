@@ -1090,7 +1090,8 @@ typedef struct {
   int error_body;
   cst_buf_t errbody;
   FILE *rec;
-  long retry_after_ms; /* Retry-After of the last 429, 0 if none */
+  long retry_after_ms; /* Retry-After of the last response, 0 if none */
+  int has_retry_after;
   long last_tokens;    /* usage of the last finished attempt (TPM pacing) */
   int responses;       /* the stream is Responses events, not chat deltas */
   cJSON *ds_deltas;    /* sanitized [offset_sec, text] pairs when HERMIT_DATASET_DIR is set */
@@ -1150,11 +1151,14 @@ static void pace_before_request(long want, const cst_llm_request_t *req) {
     rate_limit_sleep(tpm_wait, req, "tpm");
 }
 
-/* Header capture: `Retry-After` on a 429, and nothing else. */
+/* Header capture: `Retry-After` (429 and 5xx), reset per HTTP status block. */
 static size_t header_cb(char *buf, size_t size, size_t nmemb, void *ud) {
   sse_t *s = ud;
   size_t n = size * nmemb;
-  if (n > 14 && strncasecmp(buf, "Retry-After:", 12) == 0) {
+  if (n >= 5 && strncasecmp(buf, "HTTP/", 5) == 0) {
+    s->retry_after_ms = 0;
+    s->has_retry_after = 0;
+  } else if (n >= 12 && strncasecmp(buf, "Retry-After:", 12) == 0) {
     char v[128];
     size_t k = 12;
     while (k < n && (buf[k] == ' ' || buf[k] == '\t'))
@@ -1164,7 +1168,7 @@ static size_t header_cb(char *buf, size_t size, size_t nmemb, void *ud) {
       e++;
     memcpy(v, buf + k, e - k);
     v[e - k] = 0;
-    s->retry_after_ms = cst_retry_after_ms(v);
+    s->retry_after_ms = cst_retry_after_parse(v, &s->has_retry_after);
   }
   return n;
 }
@@ -1931,6 +1935,7 @@ static void sse_reset(sse_t *s) {
   s->http_checked = 0;
   s->error_body = 0;
   s->retry_after_ms = 0;
+  s->has_retry_after = 0;
   s->last_tokens = 0;
   if (s->ds_deltas) {
     cJSON_Delete(s->ds_deltas);
@@ -2012,7 +2017,7 @@ static void sleep_ms_cancellable(int ms, volatile int *cancel) {
 
 static int retryable(CURLcode rc, long http) {
   if (rc == CURLE_OK)
-    return http == 429 || http >= 500;
+    return http >= 500; /* 429 has its own budget and never lands here */
   return rc == CURLE_COULDNT_CONNECT || rc == CURLE_COULDNT_RESOLVE_HOST ||
          rc == CURLE_OPERATION_TIMEDOUT || rc == CURLE_SEND_ERROR ||
          rc == CURLE_RECV_ERROR || rc == CURLE_GOT_NOTHING ||
@@ -2106,11 +2111,13 @@ int cst_llm_openai_chat_stream(const cst_llm_request_t *req, char *err,
    * happen on the way in, not after a rejection. */
   const int retry_429_max = cst_retry_429_default();
   const long body_tokens = body ? (long)(strlen(body) / 4) : 0;
+  int attempt = 0;
   int n429 = 0;
+  long long slept_429_ms = 0;
   int ever_emitted = 0; /* sticky across sse_reset(): once any delta/tool reaches
                          * the caller, re-sending the request would duplicate
                          * text or replay side effects. */
-  for (int attempt = 0;; attempt++) {
+  for (;;) {
     if (req->request_gate && !req->request_gate(req->request_gate_ud)) {
       snprintf(err, err_sz, "budget: worker request budget exhausted");
       ret = -1;
@@ -2203,8 +2210,9 @@ int cst_llm_openai_chat_stream(const cst_llm_request_t *req, char *err,
       /* The ceiling was already learned from the accepted traffic above;
        * wait for room inside it -- a retry into the same saturated minute is
        * refused again and only spends the budget a second time. */
-      long wait = cst_retry_backoff_ms(n429, s.retry_after_ms,
-                                       (unsigned)(os_now_ms()) % 1000u);
+      long wait = cst_retry_backoff_ms_ex(n429, s.retry_after_ms,
+                                          s.has_retry_after,
+                                          (unsigned)(os_now_ms()) % 1000u);
       long pace = cst_adapt_wait_ms(&g_adapt, body_tokens, os_now_ms());
       if (pace > wait)
         wait = pace;
@@ -2222,13 +2230,26 @@ int cst_llm_openai_chat_stream(const cst_llm_request_t *req, char *err,
                  learned, wait / 1000.0, n429, retry_429_max);
       }
       rate_limit_sleep(wait, req, "429");
+      slept_429_ms += wait;
       if (flag_set(req->cancel_flag) || flag_set(req->stop_flag))
         break;
       continue;
     }
     if (!ever_emitted && attempt < LLM_MAX_RETRIES && retryable(rc, http)) {
       st->retries++;
-      sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
+      if (s.has_retry_after) {
+        long wait = s.retry_after_ms > 0 ? s.retry_after_ms : 0;
+        if (req->on_wait)
+          req->on_wait("retry-after", wait, req->on_wait_ud);
+        if (wait > 0)
+          sleep_ms_cancellable((int)wait, req->cancel_flag);
+      } else {
+        int sh = attempt > 16 ? 16 : attempt;
+        sleep_ms_cancellable((int)(1000L << sh), req->cancel_flag);
+      }
+      if (flag_set(req->cancel_flag) || flag_set(req->stop_flag))
+        break;
+      attempt++;
       continue;
     }
     /* Truncated stream (no [DONE] and no finish_reason). Only retry when the
@@ -2250,6 +2271,7 @@ int cst_llm_openai_chat_stream(const cst_llm_request_t *req, char *err,
       if (attempt < LLM_MAX_RETRIES) {
         st->retries++;
         sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
+        attempt++;
         continue;
       }
     }
@@ -2265,11 +2287,11 @@ int cst_llm_openai_chat_stream(const cst_llm_request_t *req, char *err,
         char detail[256];
         snprintf(detail, sizeof(detail), "%s", err);
         snprintf(err, err_sz,
-                 "%s — still rate limited after %d retries (~%lds). Lower "
+                 "%s — still rate limited after %d retries (~%llds). Lower "
                  "HERMIT_TPM to pace below the provider limit, or raise the "
                  "provider quota. Shortening the session (/compact) also cuts "
                  "the tokens each step spends.",
-                 detail, n429, (long)cst_retry_429_total_s(n429));
+                 detail, n429, slept_429_ms / 1000);
       }
     }
     break;

@@ -1,5 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
+#include "cst_agent.h"
+#include "cJSON.h"
 #include "cst_runtime.h"
+#include "cst_tools.h"
 #include "cst_worktree.h"
 #include "cst_test_util.h"
 #include "os_compat.h"
@@ -74,6 +77,321 @@ static char *shell(const char *dir, const char *cmd) {
   os_run_result_t out = {0}; assert(!os_run_shell_c(dir, cmd, 65536, &out));
   assert(!out.exit_code); char *s = out.out; out.out = NULL; os_run_result_free(&out); return s;
 }
+static int slow_job(void *p, volatile int *cancel, cst_tool_result_t *out) {
+  (void)p;
+  for (int i = 0; i < 100 && !*cancel; i++) {
+    struct timespec nap = {0, 5 * 1000 * 1000};
+    nanosleep(&nap, NULL);
+  }
+  out->out = strdup(*cancel ? "stopped" : "slow-done");
+  out->out_len = strlen(out->out);
+  out->exit_code = *cancel ? 130 : 0;
+  return 0;
+}
+
+static void runtime_json_counters(cst_runtime_t *r, int *ev, int *fails) {
+  char *js = cst_runtime_json(r);
+  cJSON *j = js ? cJSON_Parse(js) : NULL;
+  const cJSON *e = j ? cJSON_GetObjectItemCaseSensitive(j, "evidence_count") : NULL;
+  const cJSON *f = j ? cJSON_GetObjectItemCaseSensitive(j, "failed_tools") : NULL;
+  if (ev) *ev = cJSON_IsNumber(e) ? e->valueint : -1;
+  if (fails) *fails = cJSON_IsNumber(f) ? f->valueint : -1;
+  cJSON_Delete(j);
+  free(js);
+}
+
+static void test_wp4_runtime(const char *dir) {
+  char path[4096], error[256];
+  char *s = NULL;
+  snprintf(path, sizeof(path), "%s/session-wp4-ev", dir);
+  cst_runtime_t *r = cst_runtime_open(path);
+  assert(r);
+  cst_runtime_begin(r, "wp4 evidence");
+  char raw4[4] = {'a', 0, 'b', 'c'};
+  char *ref = cst_runtime_evidence(r, "run_shell", 0, raw4, 4, 1);
+  assert(ref);
+  char fpath[8192];
+  snprintf(fpath, sizeof(fpath), "%s.task-v2.json.%s", path, ref);
+  FILE *f = fopen(fpath, "rb");
+  assert(f);
+  char got[16] = {0};
+  size_t gn = fread(got, 1, sizeof(got), f);
+  fclose(f);
+  assert(gn == 4 && !memcmp(got, raw4, 4));
+  free(ref);
+
+  /* exit 130 (user cancel) never increments failures or poisons last_failure. */
+  ref = cst_runtime_evidence(r, "run_shell", 130, "killed", 6, 1);
+  assert(ref);
+  free(ref);
+  int ev = 0, fails = 0;
+  runtime_json_counters(r, &ev, &fails);
+  assert(ev == 2 && fails == 0);
+  assert(!cst_runtime_finish(r, "completed", "cancel is not failure", 1, error,
+                             sizeof(error)));
+
+  /* A failed mutating evidence poisons last_failure until a success clears it,
+   * and a later 130 must NOT clear or raise it wrongly. */
+  ref = cst_runtime_evidence(r, "write_file", 7, "bad", 3, 1);
+  assert(ref); free(ref);
+  assert(cst_runtime_finish(r, "completed", "must fail", 1, error, sizeof(error)));
+  ref = cst_runtime_evidence(r, "write_file", 0, "ok", 2, 1);
+  assert(ref); free(ref);
+  ref = cst_runtime_evidence(r, "write_file", 130, "cancel", 6, 1);
+  assert(ref); free(ref);
+  assert(!cst_runtime_finish(r, "completed", "recovered", 1, error, sizeof(error)));
+  cst_runtime_close(r);
+
+  /* Large runtime shell output keeps full streamed artifact on disk. */
+  cst_agent_config_t cfg;
+  memset(&cfg, 0, sizeof(cfg));
+  snprintf(cfg.workspace_root, sizeof(cfg.workspace_root), "%s", dir);
+  char sess[4096];
+  snprintf(sess, sizeof(sess), "%s/wp4-agent.jsonl", dir);
+  snprintf(cfg.session_path, sizeof(cfg.session_path), "%s", sess);
+  snprintf(cfg.api_base, sizeof(cfg.api_base), "http://127.0.0.1:1/v1");
+  snprintf(cfg.model, sizeof(cfg.model), "mock");
+  snprintf(cfg.provider, sizeof(cfg.provider), "openai");
+  cfg.protocol = CST_PROTO_NATIVE_EOS;
+  cfg.headless = 1;
+  cst_agent_t *ca = cst_agent_create(&cfg);
+  assert(ca);
+  cst_tool_ctx_t sctx;
+  memset(&sctx, 0, sizeof(sctx));
+  sctx.workspace_root = dir;
+  sctx.agent = ca;
+  sctx.compact = 1;
+  ctl_tool_call_t c;
+  memset(&c, 0, sizeof(c));
+  snprintf(c.name, sizeof(c.name), "run_shell");
+  c.nargs = 1;
+  snprintf(c.args[0].key, sizeof(c.args[0].key), "cmd");
+  c.args[0].value = "i=0; while [ $i -lt 60000 ]; do printf '0123456789\\n'; i=$((i+1)); done";
+  c.args[0].value_len = strlen(c.args[0].value);
+  cst_tool_result_t sr;
+  memset(&sr, 0, sizeof(sr));
+  assert(!cst_tool_run(&sctx, &c, &sr));
+  assert(sr.exit_code == 0 && sr.out && strstr(sr.out, "full output saved"));
+  const char *idp = strstr(sr.out, "evidence_id=\"");
+  assert(idp);
+  idp += strlen("evidence_id=\"");
+  char jid[64];
+  const char *q = strchr(idp, '"');
+  assert(q && (size_t)(q - idp) < sizeof(jid));
+  memcpy(jid, idp, (size_t)(q - idp));
+  jid[q - idp] = 0;
+
+  cst_runtime_t *rt = cst_agent_config(ca)->runtime;
+  char *slice = NULL;
+  size_t slen = 0, total = 0;
+  assert(!cst_runtime_job_output(rt, jid, 0, 64, &slice, &slen, &total));
+  assert(slen == 64 && total == 660000 && !memcmp(slice, "0123456789\n0123456789\n", 22));
+  free(slice);
+  slice = NULL;
+  assert(!cst_runtime_job_output(rt, jid, 659989, 11, &slice, &slen, &total));
+  assert(slen == 11 && !memcmp(slice, "0123456789\n", 11));
+  free(slice);
+
+  char jsn_path[8192];
+  snprintf(jsn_path, sizeof(jsn_path), "%s.task-v2.json.%s", sess, jid);
+  /* Verify disk size == output_bytes via cst_job_read and file ftell. */
+  FILE *af = fopen(jsn_path, "rb");
+  assert(af);
+  assert(fseek(af, 0, SEEK_END) == 0);
+  long fsz = ftell(af);
+  fclose(af);
+  assert(fsz == 660000);
+  char *jread = cst_job_read(rt, jid, 1000);
+  assert(jread && strstr(jread, "\"output_bytes\":660000"));
+  free(jread);
+
+  /* evidence_read byte ranges + EOF + unknown id. */
+  memset(&c, 0, sizeof(c));
+  snprintf(c.name, sizeof(c.name), "evidence_read");
+  c.nargs = 3;
+  snprintf(c.args[0].key, sizeof(c.args[0].key), "evidence_id");
+  c.args[0].value = jid;
+  c.args[0].value_len = strlen(jid);
+  snprintf(c.args[1].key, sizeof(c.args[1].key), "offset");
+  c.args[1].value = "659989";
+  c.args[1].value_len = strlen(c.args[1].value);
+  snprintf(c.args[2].key, sizeof(c.args[2].key), "limit");
+  c.args[2].value = "11";
+  c.args[2].value_len = strlen(c.args[2].value);
+  memset(&sr, 0, sizeof(sr));
+  assert(!cst_tool_run(&sctx, &c, &sr));
+  assert(sr.exit_code == 0 && sr.out);
+  const char *nl = strstr(sr.out, "]\n");
+  assert(nl && !strcmp(nl + 2, "0123456789\n"));
+  cst_tool_result_free(&sr);
+
+  c.args[1].value = "700000";
+  c.args[1].value_len = strlen(c.args[1].value);
+  memset(&sr, 0, sizeof(sr));
+  assert(!cst_tool_run(&sctx, &c, &sr));
+  assert(sr.exit_code == 0 && sr.out && strstr(sr.out, "end of data"));
+  cst_tool_result_free(&sr);
+
+  c.nargs = 1;
+  c.args[0].value = "no-such-evidence-id";
+  c.args[0].value_len = strlen(c.args[0].value);
+  memset(&sr, 0, sizeof(sr));
+  assert(!cst_tool_run(&sctx, &c, &sr));
+  assert(sr.exit_code == 1 && sr.out && strstr(sr.out, "error: evidence unavailable"));
+  cst_tool_result_free(&sr);
+  cst_agent_destroy(ca);
+
+  /* Pause holds queueing but never kills running jobs or taints finished ones. */
+  snprintf(path, sizeof(path), "%s/session-wp4-pause", dir);
+  r = cst_runtime_open(path);
+  assert(r);
+  cst_runtime_begin(r, "wp4 pause");
+  char done_id[64], run_id[64], extra_id[64];
+  assert(!cst_job_start(r, "read", "", 1, instant, NULL, NULL, done_id, sizeof(done_id)));
+  s = cst_job_read(r, done_id, 2000); assert(s && strstr(s, "completed")); free(s);
+  assert(!cst_job_start(r, "read", "", 1, slow_job, NULL, NULL, run_id, sizeof(run_id)));
+  for (int i = 0; i < 100; i++) {
+    s = cst_job_read(r, run_id, 1);
+    int running = s && strstr(s, "\"status\":\"running\"");
+    free(s);
+    if (running) break;
+  }
+  assert(!cst_runtime_controls(r, -1, -1, 1));
+  s = cst_job_read(r, run_id, 0); assert(s && strstr(s, "\"status\":\"running\"")); free(s);
+  s = cst_job_read(r, done_id, 0); assert(s && strstr(s, "\"status\":\"completed\"")); free(s);
+  assert(cst_job_start(r, "read", "", 1, instant, NULL, NULL, extra_id, sizeof(extra_id)));
+  assert(!cst_runtime_controls(r, -1, -1, 0));
+  s = cst_job_read(r, run_id, 3000); assert(s && strstr(s, "\"status\":\"completed\"")); free(s);
+  cst_runtime_close(r);
+
+  /* Completion ring overflow reports dropped count exactly once. */
+  snprintf(path, sizeof(path), "%s/session-wp4-ring", dir);
+  r = cst_runtime_open(path);
+  assert(r);
+  cst_runtime_begin(r, "wp4 ring");
+  ev_cap_t evcap = {0};
+  pthread_mutex_init(&evcap.mu, NULL);
+  cst_runtime_set_event_hook(r, capture_event, &evcap);
+  for (int i = 0; i < 140; i++) {
+    char rid[64];
+    int started = 0;
+    for (int tries = 0; tries < 5000 && !started; tries++) {
+      if (!cst_job_start(r, "read", "", 1, instant, NULL, NULL, rid, sizeof(rid)))
+        started = 1;
+      else {
+        struct timespec nap = {0, 2 * 1000 * 1000};
+        nanosleep(&nap, NULL);
+      }
+    }
+    assert(started);
+  }
+  for (int i = 0; i < 500; i++) {
+    pthread_mutex_lock(&evcap.mu);
+    int fin = evcap.finished;
+    pthread_mutex_unlock(&evcap.mu);
+    if (fin >= 140) break;
+    struct timespec nap = {0, 10 * 1000 * 1000};
+    nanosleep(&nap, NULL);
+  }
+  cst_runtime_set_event_hook(r, NULL, NULL);
+  pthread_mutex_destroy(&evcap.mu);
+  int dropped = cst_runtime_take_dropped_completions(r);
+  assert(dropped > 0);
+  assert(cst_runtime_take_dropped_completions(r) == 0);
+  cst_job_completion_t comps[50];
+  int sum = 0, n;
+  while ((n = cst_runtime_take_completions(r, comps, 50)) > 0) {
+    assert(n <= 50);
+    sum += n;
+    assert(sum <= 128);
+  }
+  assert(sum == 140 - dropped && sum <= 128);
+  cst_runtime_close(r);
+}
+
+static int file_exists(const char *p) {
+  FILE *f = fopen(p, "rb");
+  if (f) { fclose(f); return 1; }
+  return 0;
+}
+
+static void test_wp5_worktrees(const char *dir) {
+  char ws[4096], err5[256];
+  snprintf(ws, sizeof(ws), "%s/wtrepo", dir);
+  char *s = shell(dir, "mkdir -p wtrepo/src && cd wtrepo && git init -q && git config user.name Test && git config user.email test@localhost"); free(s);
+  write_text(ws, "file.txt", "one\ntwo\nthree\n");
+  write_text(ws, "other.c", "int other(void) { return 1; }\n");
+  write_text(ws, "src/a.c", "seed\n");
+  s = shell(ws, "git add file.txt other.c src/a.c && git commit -qm init"); free(s);
+
+  assert(cst_worktree_path_allowed("[\"src/\"]", "src/a.c"));
+  assert(cst_worktree_path_allowed("[\"src/\"]", "src/sub/a.c"));
+  assert(!cst_worktree_path_allowed("[\"src/\"]", "src2/a.c"));
+  assert(cst_worktree_path_allowed("[\"src\"]", "src/core.c"));
+
+  /* Success integration removes worktree and all sidecars. */
+  char wt[4096], side[4200];
+  char *index0 = shell(ws, "git write-tree");
+  assert(!cst_worktree_create(ws, "[\"file.txt\"]", wt, sizeof(wt), err5, sizeof(err5)));
+  assert(cst_worktree_path_allowed("[\"file.txt\"]", "file.txt"));
+  snprintf(side, sizeof(side), "%s/.agent/.gitignore", ws);
+  assert(file_exists(side));
+  char ftxt[OS_PATH_MAX + 64];
+  snprintf(ftxt, sizeof(ftxt), "%s/file.txt", wt);
+  write_text(wt, "file.txt", "one\ntwo\nworker-three\n");
+  int code = 0;
+  s = cst_worktree_diff(ws, wt, 1, &code);
+  assert(!code && s && strstr(s, "integrated"));
+  free(s);
+  assert(access(wt, F_OK) != 0);
+  snprintf(side, sizeof(side), "%s.scope.json", wt);
+  assert(!file_exists(side));
+  snprintf(side, sizeof(side), "%s.index", wt);
+  assert(!file_exists(side));
+  snprintf(side, sizeof(side), "%s.patch", wt);
+  assert(!file_exists(side));
+  char *index1 = shell(ws, "git write-tree");
+  assert(!strcmp(index0, index1));
+  free(index0); free(index1);
+  s = shell(ws, "git diff -- file.txt");
+  assert(strstr(s, "worker-three") != NULL); free(s);
+
+  /* Conflict integration preserves worktree and .patch until explicit remove. */
+  assert(!cst_worktree_create(ws, "[\"file.txt\"]", wt, sizeof(wt), err5, sizeof(err5)));
+  write_text(wt, "file.txt", "worker-line\n");
+  write_text(ws, "file.txt", "user-line\n");
+  s = cst_worktree_diff(ws, wt, 1, &code);
+  assert(code != 0);
+  free(s);
+  assert(file_exists(wt));
+  snprintf(side, sizeof(side), "%s.patch", wt);
+  assert(file_exists(side));
+  assert(cst_worktree_remove(ws, wt) == 0);
+  assert(!file_exists(wt));
+  assert(!file_exists(side));
+  assert(cst_worktree_remove(ws, "/tmp/not-a-worker-wt") == -1);
+
+  /* Out-of-scope tracked edit: preview warns and returns scoped patch;
+   * integrate refuses and leaves main workspace untouched. */
+  assert(!cst_worktree_create(ws, "[\"file.txt\"]", wt, sizeof(wt), err5, sizeof(err5)));
+  write_text(wt, "file.txt", "in-scope-edit\n");
+  write_text(wt, "other.c", "int other(void) { return 999; }\n");
+  s = cst_worktree_diff(ws, wt, 0, &code);
+  assert(code == 0 && s && strstr(s, "warning:") && strstr(s, "other.c") &&
+         strstr(s, "in-scope-edit") && !strstr(s, "return 999"));
+  free(s);
+  s = shell(ws, "cat other.c");
+  assert(strstr(s, "return 1") != NULL); free(s);
+  s = cst_worktree_diff(ws, wt, 1, &code);
+  assert(code != 0 && s && strstr(s, "outside its declared scope"));
+  free(s);
+  assert(file_exists(wt));
+  s = shell(ws, "cat other.c");
+  assert(strstr(s, "return 1") != NULL); free(s);
+  assert(cst_worktree_remove(ws, wt) == 0);
+  assert(!file_exists(wt));
+}
+
 int main(void) {
   char dir[2048], path[4096], error[256], id[64];
   assert(!test_tmpdir(dir, sizeof(dir), "runtime"));
@@ -82,7 +400,8 @@ int main(void) {
   unsigned long rev = cst_runtime_begin(r, "test execution");
   assert(cst_runtime_check(r, rev, 1, 1));
   assert(cst_runtime_finish(r, "completed", "unsupported claim", 1, error, sizeof(error)));
-  char *ref = cst_runtime_evidence(r, "read_file", 0, "actual evidence", 0);
+  char *ref = cst_runtime_evidence(r, "read_file", 0, "actual evidence",
+                                   strlen("actual evidence"), 0);
   assert(ref); free(ref);
   assert(!cst_runtime_finish(r, "completed", "verified", 1, error, sizeof(error)));
   assert(!cst_runtime_steer(r, "only inspect, do not delegate", 1, 0));
@@ -463,6 +782,8 @@ int main(void) {
   write_text(dir, "file.txt", "user conflict\nmiddle\nworker edit\n");
   s = cst_worktree_diff(dir, wt, 1, &code); assert(code && strstr(s, "conflict")); free(s);
   s = shell(dir, "git diff -- file.txt"); assert(strstr(s, "user conflict") && !strstr(s, "<<<<<<<")); free(s);
+  test_wp4_runtime(dir);
+  test_wp5_worktrees(dir);
   test_rmrf(dir);
   puts("test_runtime: OK"); return 0;
 }

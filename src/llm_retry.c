@@ -55,7 +55,9 @@ static long http_date_epoch(const char *v) {
 }
 
 /* "30", "30.5", or an HTTP-date ("Wed, 21 Oct 2015 07:28:00 GMT"). */
-long cst_retry_after_ms(const char *value) {
+long cst_retry_after_parse(const char *value, int *present) {
+  if (present)
+    *present = 0;
   if (!value || !value[0])
     return 0;
   while (*value == ' ' || *value == '\t')
@@ -64,24 +66,44 @@ long cst_retry_after_ms(const char *value) {
   if (isdigit((unsigned char)value[0])) {
     char *end = NULL;
     double sec = strtod(value, &end);
-    if (end == value || sec < 0)
+    if (end == value || !(sec >= 0))
       return 0;
-    /* A trailing unit ("30s") is not standard but gateways do send it. */
     double ms = sec * 1000.0;
-    if (ms <= 0)
-      return 0;
-    return ms > (double)CST_RETRY_AFTER_MAX_MS ? CST_RETRY_AFTER_MAX_MS
-                                               : (long)ms;
+    if (ms < 0)
+      ms = 0;
+    if (ms > (double)CST_RETRY_AFTER_MAX_MS)
+      ms = CST_RETRY_AFTER_MAX_MS;
+    if (present)
+      *present = 1;
+    return (long)ms;
   }
   /* HTTP-date: only the relative distance matters, so parse it as UTC. */
   long when = http_date_epoch(value);
   if (when < 0)
     return 0;
   double ms = ((double)when - (double)time(NULL)) * 1000.0;
-  if (ms <= 0)
-    return 0;
-  return ms > (double)CST_RETRY_AFTER_MAX_MS ? CST_RETRY_AFTER_MAX_MS
-                                             : (long)ms;
+  if (ms < 0)
+    ms = 0;
+  if (ms > (double)CST_RETRY_AFTER_MAX_MS)
+    ms = CST_RETRY_AFTER_MAX_MS;
+  if (present)
+    *present = 1;
+  return (long)ms;
+}
+
+long cst_retry_after_ms(const char *value) {
+  return cst_retry_after_parse(value, NULL);
+}
+
+long cst_retry_backoff_ms_ex(int attempt, long retry_after_ms,
+                             int has_retry_after, unsigned jitter) {
+  if (has_retry_after) {
+    if (retry_after_ms <= 0)
+      return 0;
+    long ms = retry_after_ms + (long)(jitter % 1000u);
+    return ms > CST_RETRY_AFTER_MAX_MS ? CST_RETRY_AFTER_MAX_MS : ms;
+  }
+  return cst_retry_backoff_ms(attempt, 0, jitter);
 }
 
 long cst_retry_backoff_ms(int attempt, long retry_after_ms, unsigned jitter) {

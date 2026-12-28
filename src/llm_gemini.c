@@ -44,18 +44,8 @@ static size_t wire_tool_cap(const cst_llm_request_t *req) {
   return cap;
 }
 
-static char *truncate_middle(const char *s, size_t cap) {
-  if (!s)
-    s = "";
-  size_t n = strlen(s);
-  if (!cap || n <= cap)
-    return strdup(s);
-  size_t keep = cap / 2;
-  cst_buf_t b = {0};
-  cst_buf_append(&b, s, keep);
-  cst_buf_puts(&b, "\n...[truncated]...\n");
-  cst_buf_append(&b, s + n - keep, keep);
-  return cst_buf_steal(&b);
+static char *truncate_middle(const char *s, size_t cap, int *out_trunc) {
+  return cst_utf8_cap_middle(s ? s : "", cap, NULL, out_trunc);
 }
 
 /* Normalize api_base → …/v1beta (strip trailing /openai if present). */
@@ -171,9 +161,12 @@ static cJSON *function_response_part(const char *id, const char *name,
   cJSON_AddStringToObject(fr, "name", (name && name[0]) ? name : "tool");
   if (id && id[0])
     cJSON_AddStringToObject(fr, "id", id);
-  char *cut = truncate_middle(content ? content : "", cap);
+  int truncated = 0;
+  char *cut = truncate_middle(content ? content : "", cap, &truncated);
   cJSON *resp = cJSON_AddObjectToObject(fr, "response");
-  cJSON *parsed = cut && cut[0] ? cJSON_Parse(cut) : NULL;
+  /* A capped payload is a string with a marker, never a JSON object/array. */
+  cJSON *parsed =
+      (!truncated && cut && cut[0]) ? cJSON_Parse(cut) : NULL;
   if (cJSON_IsObject(parsed) || cJSON_IsArray(parsed)) {
     cJSON_AddItemToObject(resp, "result", parsed);
   } else {
@@ -278,8 +271,10 @@ static char *document_text(const cst_llm_request_t *req,
 static void add_text_part(cJSON *parts, const char *text) {
   if (!text || !text[0])
     return;
+  char *san = cst_utf8_sanitize(text, strlen(text), NULL);
   cJSON *p = cJSON_CreateObject();
-  cJSON_AddStringToObject(p, "text", text);
+  cJSON_AddStringToObject(p, "text", san ? san : "");
+  free(san);
   cJSON_AddItemToArray(parts, p);
 }
 
@@ -578,6 +573,7 @@ typedef struct {
   int http_checked;
   int error_body;
   long retry_after_ms;
+  int has_retry_after;
   long last_tokens;
   double t0;
   FILE *rec;
@@ -843,10 +839,20 @@ static size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
 static size_t header_cb(char *buf, size_t size, size_t nmemb, void *ud) {
   gem_sse_t *s = ud;
   size_t n = size * nmemb;
-  if (n > 14 && strncasecmp(buf, "retry-after:", 12) == 0) {
-    long sec = 0;
-    if (sscanf(buf + 12, "%ld", &sec) == 1 && sec > 0)
-      s->retry_after_ms = sec * 1000;
+  if (n >= 5 && strncasecmp(buf, "HTTP/", 5) == 0) {
+    s->retry_after_ms = 0;
+    s->has_retry_after = 0;
+  } else if (n >= 12 && strncasecmp(buf, "Retry-After:", 12) == 0) {
+    char v[128];
+    size_t k = 12;
+    while (k < n && (buf[k] == ' ' || buf[k] == '\t'))
+      k++;
+    size_t e = k;
+    while (e < n && buf[e] != '\r' && buf[e] != '\n' && e - k < sizeof(v) - 1)
+      e++;
+    memcpy(v, buf + k, e - k);
+    v[e - k] = 0;
+    s->retry_after_ms = cst_retry_after_parse(v, &s->has_retry_after);
   }
   return n;
 }
@@ -877,6 +883,7 @@ static void sse_reset(gem_sse_t *s) {
   s->http_checked = 0;
   s->error_body = 0;
   s->retry_after_ms = 0;
+  s->has_retry_after = 0;
   s->last_tokens = 0;
   s->synth_id = 0;
 }
@@ -964,7 +971,7 @@ static void sleep_ms_cancellable(int ms, volatile int *cancel) {
 
 static int retryable(CURLcode rc, long http) {
   if (rc == CURLE_OK)
-    return http == 429 || http >= 500;
+    return http >= 500; /* 429 has its own budget and never lands here */
   return rc == CURLE_COULDNT_CONNECT || rc == CURLE_COULDNT_RESOLVE_HOST ||
          rc == CURLE_OPERATION_TIMEDOUT || rc == CURLE_SEND_ERROR ||
          rc == CURLE_RECV_ERROR || rc == CURLE_GOT_NOTHING ||
@@ -1044,8 +1051,9 @@ int cst_llm_gemini_chat_stream(const cst_llm_request_t *req, char *err,
   }
 
   const int retry_429_max = cst_retry_429_default();
+  int attempt = 0;
   int n429 = 0;
-  for (int attempt = 0;; attempt++) {
+  for (;;) {
     if (req->request_gate && !req->request_gate(req->request_gate_ud)) {
       snprintf(err, err_sz, "budget: worker request budget exhausted");
       ret = -1;
@@ -1107,8 +1115,9 @@ int cst_llm_gemini_chat_stream(const cst_llm_request_t *req, char *err,
     }
     if (http == 429 && !s.emitted_any && n429 < retry_429_max &&
         !flag_set(req->cancel_flag)) {
-      long wait = cst_retry_backoff_ms(n429, s.retry_after_ms,
-                                       (unsigned)(os_now_ms()) % 1000u);
+      long wait = cst_retry_backoff_ms_ex(n429, s.retry_after_ms,
+                                          s.has_retry_after,
+                                          (unsigned)(os_now_ms()) % 1000u);
       n429++;
       st->retries++;
       snprintf(st->error, sizeof(st->error),
@@ -1121,7 +1130,19 @@ int cst_llm_gemini_chat_stream(const cst_llm_request_t *req, char *err,
     }
     if (!s.emitted_any && attempt < LLM_MAX_RETRIES && retryable(rc, http)) {
       st->retries++;
-      sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
+      if (s.has_retry_after) {
+        long wait = s.retry_after_ms > 0 ? s.retry_after_ms : 0;
+        if (req->on_wait)
+          req->on_wait("retry-after", wait, req->on_wait_ud);
+        if (wait > 0)
+          sleep_ms_cancellable((int)wait, req->cancel_flag);
+      } else {
+        int sh = attempt > 16 ? 16 : attempt;
+        sleep_ms_cancellable((int)(1000L << sh), req->cancel_flag);
+      }
+      if (flag_set(req->cancel_flag) || flag_set(req->stop_flag))
+        break;
+      attempt++;
       continue;
     }
     if (rc == CURLE_OK && http < 400 && !s.done && !s.stopped &&
@@ -1138,6 +1159,7 @@ int cst_llm_gemini_chat_stream(const cst_llm_request_t *req, char *err,
       if (attempt < LLM_MAX_RETRIES) {
         st->retries++;
         sleep_ms_cancellable(1000 << attempt, req->cancel_flag);
+        attempt++;
         continue;
       }
     }

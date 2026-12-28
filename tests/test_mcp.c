@@ -13,6 +13,7 @@
 #include "cst_attach.h"
 #include "cst_mcp.h"
 #include "cst_tools.h"
+#include "cst_util.h"
 #include "os_compat.h"
 
 #include <curl/curl.h>
@@ -103,7 +104,10 @@ static int server(void) {
       cJSON *tools = cJSON_AddArrayToObject(r, "tools");
       if (!cur) {
         cJSON_AddItemToArray(tools, tool("echo", "Echo the arguments."));
-        cJSON_AddItemToArray(tools, tool("odd.name/x", "Sanitized name."));
+        cJSON *ot = tool("odd.name/x", "Sanitized name.");
+        cJSON *ann = cJSON_AddObjectToObject(ot, "annotations");
+        cJSON_AddBoolToObject(ann, "readOnlyHint", 1);
+        cJSON_AddItemToArray(tools, ot);
         cJSON_AddStringToObject(r, "nextCursor", "page2");
       } else {
         cJSON_AddItemToArray(tools, tool("fail", "Always fails."));
@@ -116,6 +120,14 @@ static int server(void) {
     } else if (strcmp(mt, "tools/call") == 0) {
       const char *name = cJSON_GetObjectItemCaseSensitive(params, "name")
                              ->valuestring;
+      const char *logp = getenv("FAKE_CALL_LOG");
+      if (logp && *logp) {
+        FILE *lf = fopen(logp, "a");
+        if (lf) {
+          fprintf(lf, "%s\n", name);
+          fclose(lf);
+        }
+      }
       const cJSON *args = cJSON_GetObjectItemCaseSensitive(params, "arguments");
       if (strcmp(name, "echo") == 0) {
         /* a server->client request first; the client must answer it */
@@ -419,6 +431,202 @@ static const cst_mcp_info_t *info_of(const char *name, cst_mcp_info_t *buf,
   return NULL;
 }
 
+static int g_mcp_perm_calls;
+static char g_mcp_perm_tool[128];
+static char g_mcp_tool_out[8192];
+static int g_mcp_tool_exit;
+
+static int mcp_perm_cb(const char *name, const char *detail,
+                       const char *preview, void *ud) {
+  (void)detail; (void)preview; (void)ud;
+  g_mcp_perm_calls++;
+  snprintf(g_mcp_perm_tool, sizeof(g_mcp_perm_tool), "%s", name ? name : "");
+  return CST_PERM_DENY;
+}
+static void mcp_tool_result_cb(const ctl_tool_call_t *c, const char *out,
+                               size_t n, int exit_code, void *ud) {
+  (void)c; (void)ud;
+  size_t k = n < sizeof(g_mcp_tool_out) - 1 ? n : sizeof(g_mcp_tool_out) - 1;
+  if (out && k)
+    memcpy(g_mcp_tool_out, out, k);
+  g_mcp_tool_out[k] = 0;
+  g_mcp_tool_exit = exit_code;
+}
+static int count_log_name(const char *log_path, const char *name) {
+  FILE *f = fopen(log_path, "r");
+  if (!f)
+    return 0;
+  int count = 0;
+  char line[256];
+  while (fgets(line, sizeof(line), f)) {
+    size_t n = strlen(line);
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+      line[--n] = 0;
+    if (strcmp(line, name) == 0)
+      count++;
+  }
+  fclose(f);
+  return count;
+}
+static void write_text_file(const char *path, const char *body) {
+  FILE *f = fopen(path, "wb");
+  CHECK(f != NULL, "write replay fixture");
+  if (f) {
+    fputs(body, f);
+    fclose(f);
+  }
+}
+static void write_tool_replay(const char *path, const char *name,
+                              const char *args) {
+  cJSON *s1 = cJSON_CreateString(name);
+  cJSON *s2 = cJSON_CreateString(args);
+  char *q1 = cJSON_PrintUnformatted(s1);
+  char *q2 = cJSON_PrintUnformatted(s2);
+  cst_buf_t b = {0};
+  cst_buf_printf(&b,
+                 "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":"
+                 "[{\"index\":0,\"id\":\"call_mcp\",\"type\":\"function\","
+                 "\"function\":{\"name\":%s,\"arguments\":%s}}]},"
+                 "\"finish_reason\":null}]}\n\n"
+                 "data: {\"choices\":[{\"index\":0,\"delta\":{},"
+                 "\"finish_reason\":\"tool_calls\"}]}\n\n"
+                 "data: [DONE]\n\n",
+                 q1, q2);
+  write_text_file(path, b.buf ? b.buf : "");
+  cst_buf_free(&b);
+  free(q1);
+  free(q2);
+  cJSON_Delete(s1);
+  cJSON_Delete(s2);
+}
+
+static void test_wp6_mcp_perm_behavior(void) {
+  const char *echo_name = "mcp__fake__echo";
+  const char *fail_name = "mcp__fake__fail";
+  const char *odd_name = "mcp__fake__odd_name_x";
+  const cst_tool_def_t *ed = cst_tool_find(echo_name);
+  const cst_tool_def_t *od = cst_tool_find(odd_name);
+  CHECK(ed && od, "MCP tools registered for behavior tests");
+  if (!ed || !od)
+    return;
+
+  cst_agent_config_t acfg;
+  memset(&acfg, 0, sizeof(acfg));
+  acfg.read_only = 1;
+  CHECK(!cst_tool_active(&acfg, ed), "read_only rejects WRITE MCP echo tool");
+  CHECK(cst_tool_active(&acfg, od), "read_only keeps readOnlyHint odd_name_x active");
+
+  char rdir[OS_PATH_MAX + 64], fpath[OS_PATH_MAX + 96], logp[OS_PATH_MAX + 64];
+  snprintf(rdir, sizeof(rdir), "%s/mcp_replay", g_tmp);
+  os_mkdir_p(rdir, 0755);
+  snprintf(logp, sizeof(logp), "%s/mcp_calls.log", g_tmp);
+
+  cst_agent_config_t cfg;
+  memset(&cfg, 0, sizeof(cfg));
+  snprintf(cfg.workspace_root, sizeof(cfg.workspace_root), "%s", g_tmp);
+  snprintf(cfg.api_base, sizeof(cfg.api_base), "http://replay/v1");
+  snprintf(cfg.model, sizeof(cfg.model), "deepseek-flash");
+  snprintf(cfg.provider, sizeof(cfg.provider), "deepseek");
+  cfg.protocol = CST_PROTO_NATIVE_EOS;
+  cfg.max_steps = 5;
+  cfg.headless = 1;
+  cfg.approval = CST_APPROVAL_ASK;
+  cfg.confirm_write = 1;
+  cfg.confirm_net = 0; /* echo is WRITE: only confirm_write may prompt for it */
+
+  setenv("CST_REPLAY_SSE", rdir, 1);
+  setenv("CST_IDLE_RETRIES", "0", 1);
+
+  /* 1. autoApprove echo runs with confirm_write=1 and ZERO on_permission calls. */
+  snprintf(fpath, sizeof(fpath), "%s/0000.sse", rdir);
+  write_tool_replay(fpath, echo_name, "{\"n\":77}");
+  snprintf(fpath, sizeof(fpath), "%s/0001.sse", rdir);
+  write_text_file(fpath,
+                  "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":"
+                  "\"mcp-echo-ok\"},\"finish_reason\":null}]}\n\n"
+                  "data: {\"choices\":[{\"index\":0,\"delta\":{},"
+                  "\"finish_reason\":\"stop\"}]}\n\n"
+                  "data: [DONE]\n\n");
+
+  snprintf(cfg.session_path, sizeof(cfg.session_path), "%.3800s/mcp_a1.jsonl", g_tmp);
+  cst_llm_trace_reset();
+  cst_agent_t *a = cst_agent_create(&cfg);
+  CHECK(a != NULL, "agent for autoApprove MCP echo");
+  if (a) {
+    g_mcp_perm_calls = 0;
+    g_mcp_tool_exit = -1;
+    g_mcp_tool_out[0] = 0;
+    cst_agent_hooks_t hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.on_permission = mcp_perm_cb;
+    hooks.on_tool_result = mcp_tool_result_cb;
+    char err[512] = {0};
+    int rc = cst_agent_run_turn_ex(a, "call echo", &hooks, err, sizeof(err));
+    CHECK(rc == 0 && g_mcp_tool_exit == 0 &&
+              strstr(g_mcp_tool_out, "args={\"n\":77}") != NULL &&
+              g_mcp_perm_calls == 0,
+          "autoApprove MCP WRITE executes under confirm_write without prompt");
+    cst_agent_destroy(a);
+  }
+
+  /* 2. Non-autoApprove fail asks via confirm_write (not confirm_net=0). */
+  snprintf(fpath, sizeof(fpath), "%s/0000.sse", rdir);
+  write_tool_replay(fpath, fail_name, "{}");
+  cst_llm_trace_reset();
+  snprintf(cfg.session_path, sizeof(cfg.session_path), "%.3800s/mcp_a2.jsonl", g_tmp);
+  a = cst_agent_create(&cfg);
+  CHECK(a != NULL, "agent for confirm_write MCP fail");
+  if (a) {
+    g_mcp_perm_calls = 0;
+    g_mcp_perm_tool[0] = 0;
+    g_mcp_tool_exit = -1;
+    cst_agent_hooks_t hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.on_permission = mcp_perm_cb;
+    hooks.on_tool_result = mcp_tool_result_cb;
+    char err[512] = {0};
+    cst_agent_run_turn_ex(a, "call fail", &hooks, err, sizeof(err));
+    CHECK(g_mcp_perm_calls == 1 && strcmp(g_mcp_perm_tool, fail_name) == 0 &&
+              g_mcp_tool_exit != 0,
+          "non-autoApprove WRITE MCP asks on confirm_write and honors deny");
+    cst_agent_destroy(a);
+  }
+
+  /* 3. Plan mode refuses mcp__fake__echo before server receives tools/call. */
+  int echo_calls_before = count_log_name(logp, "echo");
+  snprintf(fpath, sizeof(fpath), "%s/0000.sse", rdir);
+  write_tool_replay(fpath, echo_name, "{\"n\":99}");
+  cst_llm_trace_reset();
+  cst_agent_config_t pcfg = cfg;
+  pcfg.plan_mode = 1;
+  snprintf(pcfg.session_path, sizeof(pcfg.session_path), "%.3800s/mcp_a3.jsonl", g_tmp);
+  CHECK(cst_tool_active(&pcfg, ed), "plan_mode keeps tools[] schema active");
+  a = cst_agent_create(&pcfg);
+  CHECK(a != NULL, "agent for Plan mode MCP refusal");
+  if (a) {
+    g_mcp_perm_calls = 0;
+    g_mcp_tool_exit = 0;
+    g_mcp_tool_out[0] = 0;
+    cst_agent_hooks_t hooks;
+    memset(&hooks, 0, sizeof(hooks));
+    hooks.on_permission = mcp_perm_cb;
+    hooks.on_tool_result = mcp_tool_result_cb;
+    char err[512] = {0};
+    int rc = cst_agent_run_turn_ex(a, "plan echo", &hooks, err, sizeof(err));
+    CHECK(rc == 0 && g_mcp_tool_exit != 0 &&
+              strstr(g_mcp_tool_out, "Plan mode is on") != NULL &&
+              g_mcp_perm_calls == 0,
+          "Plan mode refuses MCP WRITE with Plan mode error");
+    cst_agent_destroy(a);
+  }
+  CHECK(count_log_name(logp, "echo") == echo_calls_before,
+        "Plan mode refusal never sent tools/call to MCP server");
+
+  unsetenv("CST_REPLAY_SSE");
+  cst_llm_trace_reset();
+  test_rmrf(rdir);
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "--server") == 0)
     return server();
@@ -473,6 +681,12 @@ int main(int argc, char **argv) {
   cst_mcp_counts(&ready, &total);
   CHECK(ready == 0 && total == 4, "counts before start (disabled excluded)");
 
+  {
+    char logp[OS_PATH_MAX + 64];
+    snprintf(logp, sizeof(logp), "%s/mcp_calls.log", g_tmp);
+    setenv("FAKE_CALL_LOG", logp, 1);
+    remove(logp);
+  }
   cst_mcp_start_all(g_tmp);
   cst_mcp_wait_ready(15000);
 
@@ -500,7 +714,8 @@ int main(int argc, char **argv) {
   CHECK(ready == 2 && total == 4, "counts after start");
 
   const cst_tool_def_t *hd = cst_tool_find("mcp__httpfake__echo");
-  CHECK(hd && hd->perm == CST_TP_READ, "http tool autoApprove -> read");
+  CHECK(hd && hd->perm == CST_TP_WRITE && hd->auto_approve == 1,
+        "http tool autoApprove -> WRITE perm + auto_approve flag");
   cst_tool_result_t hr;
   call("mcp__httpfake__echo", "n", "7", &hr);
   CHECK(hr.exit_code == 0 && hr.out && strstr(hr.out, "http-args={\"n\":7}"),
@@ -508,12 +723,16 @@ int main(int argc, char **argv) {
   cst_tool_result_free(&hr);
 
   const cst_tool_def_t *d = cst_tool_find("mcp__fake__echo");
-  CHECK(d && d->perm == CST_TP_READ && d->schema_json &&
+  CHECK(d && d->perm == CST_TP_WRITE && d->auto_approve == 1 && d->schema_json &&
             strstr(d->schema_json, "\"integer\""),
-        "echo registered, autoApprove -> read, schema kept");
+        "echo registered: autoApprove keeps WRITE perm, sets auto_approve, schema kept");
   d = cst_tool_find("mcp__fake__fail");
-  CHECK(d && d->perm == CST_TP_NET, "others need approval (net)");
-  CHECK(cst_tool_find("mcp__fake__odd_name_x"), "tool name sanitized");
+  CHECK(d && d->perm == CST_TP_WRITE && d->auto_approve == 0,
+        "fail (not autoApprove, no readOnlyHint) -> WRITE and not auto_approve");
+  const cst_tool_def_t *od = cst_tool_find("mcp__fake__odd_name_x");
+  CHECK(od != NULL, "tool name sanitized");
+  CHECK(od && od->perm == CST_TP_READ && od->auto_approve == 0,
+        "odd.name/x readOnlyHint:true -> READ and not auto_approve");
 
   cst_tool_result_t r;
   call("mcp__fake__echo", "n", "42", &r);
@@ -565,6 +784,7 @@ int main(int argc, char **argv) {
   cst_agent_destroy(g_agent);
   g_agent = NULL;
   test_rmrf(sdir);
+  test_wp6_mcp_perm_behavior();
 
   volatile int cancel = 1;
   os_set_cancel_flag(&cancel);

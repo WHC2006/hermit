@@ -25,6 +25,11 @@ char *cst_buf_steal(cst_buf_t *b);
 size_t cst_utf8_floor(const char *s, size_t n);
 /* Copy s[0..n) replacing invalid UTF-8 with '?'. malloc'd, NUL-terminated. */
 char *cst_utf8_sanitize(const char *s, size_t n, size_t *out_len);
+/* UTF-8-safe middle cap on NUL-terminated s: keeps ~60% head + ~40% tail on
+ * codepoint boundaries, marks omitted bytes, then sanitizes invalid UTF-8.
+ * cap == 0 disables capping. Sets *truncated (when non-NULL). malloc'd. */
+char *cst_utf8_cap_middle(const char *s, size_t cap, size_t *out_len,
+                          int *truncated);
 int cst_utf8_valid(const char *s, size_t n);
 
 /* Re-chunks a byte stream so no piece ends inside a UTF-8 sequence: the

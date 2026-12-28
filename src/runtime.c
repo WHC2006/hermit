@@ -16,7 +16,7 @@
 
 #define JOBS 64
 #define EVENTS 128
-#define COMPLETIONS 32
+#define COMPLETIONS 128
 #define HISTORY 256
 #define LIVE_CAP 65536
 typedef struct {
@@ -25,6 +25,7 @@ typedef struct {
   int created, finished, joined, interruptible, exit_code;
   int background, workspace_exclusive, timeout_ms, timed_out;
   int model_silent; /* result already returned synchronously to the caller */
+  int stream_artifact; /* disk artifact is full streamed bytes; never overwrite */
   volatile int cancel;
   unsigned long revision;
   double started_ms, finished_ms;
@@ -58,6 +59,7 @@ struct cst_runtime {
   int nhistory;
   cst_job_completion_t completions[COMPLETIONS];
   int ncompletions;
+  int completions_dropped; /* model notices evicted from a full ring */
   /* Separate fan-out so TUI can show lines without racing the agent drain. */
   cst_job_completion_t ui_completions[COMPLETIONS];
   int nui_completions;
@@ -210,18 +212,21 @@ static void fill_completion(cst_job_completion_t *c, job_t *j) {
     snprintf(c->summary, sizeof(c->summary), "exit=%d", j->exit_code);
 }
 
-static void ring_push(cst_job_completion_t *ring, int *n, job_t *j) {
+static void ring_push(cst_job_completion_t *ring, int *n, job_t *j,
+                      int *dropped) {
   if (*n >= COMPLETIONS) {
     memmove(ring, ring + 1, (COMPLETIONS - 1) * sizeof(ring[0]));
     *n = COMPLETIONS - 1;
+    if (dropped)
+      (*dropped)++;
   }
   fill_completion(&ring[(*n)++], j);
 }
 
 static void push_completion_locked(cst_runtime_t *r, job_t *j) {
   if (!j->model_silent)
-    ring_push(r->completions, &r->ncompletions, j);
-  ring_push(r->ui_completions, &r->nui_completions, j);
+    ring_push(r->completions, &r->ncompletions, j, &r->completions_dropped);
+  ring_push(r->ui_completions, &r->nui_completions, j, NULL);
 }
 
 static cJSON *job_json(job_t *j) {
@@ -327,6 +332,7 @@ static cJSON *state_locked(cst_runtime_t *r) {
   cJSON_AddBoolToObject(o, "paused", r->paused);
   cJSON_AddNumberToObject(o, "evidence_count", r->evidence);
   cJSON_AddNumberToObject(o, "failed_tools", r->failures);
+  cJSON_AddNumberToObject(o, "mutations", r->mutations);
   cJSON_AddNumberToObject(o, "saved_at", os_wall_ms());
   cJSON *jobs = cJSON_AddArrayToObject(o, "jobs");
   for (int i = 0; i < JOBS; i++) if (r->jobs[i].created)
@@ -608,7 +614,10 @@ int cst_runtime_controls(cst_runtime_t *r, int ro, int delegate, int paused) {
   if (ro >= 0) r->readonly = !!ro;
   if (delegate >= 0) r->delegation = !!delegate;
   if (paused >= 0) r->paused = !!paused;
-  cancel_locked(r, "control_changed", 0); event_locked(r, "controls", "updated"); save_locked(r); pthread_mutex_unlock(&r->mu); return 0;
+  /* Changing controls (e.g. toggling pause) must not kill running jobs or
+   * pollute the status of already-finished ones; pause only holds queued jobs. */
+  event_locked(r, "controls", "updated"); save_locked(r);
+  pthread_cond_broadcast(&r->cv); pthread_mutex_unlock(&r->mu); return 0;
 }
 int cst_runtime_check(cst_runtime_t *r, unsigned long v, int mutating, int delegate) {
   if (!r) return 1;
@@ -616,17 +625,36 @@ int cst_runtime_check(cst_runtime_t *r, unsigned long v, int mutating, int deleg
   int ok = !r->closing && !r->paused && (!v || v == r->revision) && !(mutating && r->readonly) && !(delegate && !r->delegation);
   pthread_mutex_unlock(&r->mu); return ok;
 }
-char *cst_runtime_evidence(cst_runtime_t *r, const char *tool, int code, const char *out, int mutating) {
+char *cst_runtime_evidence(cst_runtime_t *r, const char *tool, int code,
+                           const char *out, size_t output_len, int mutating) {
   if (!r) return NULL;
-  pthread_mutex_lock(&r->mu); r->evidence++; if (code) r->failures++; else if (mutating) r->mutations++;
-  if (mutating) r->last_failure = code != 0;
+  pthread_mutex_lock(&r->mu);
+  int next_ev = r->evidence + 1;
+  char ref[96], path[OS_PATH_MAX + 128];
+  snprintf(ref, sizeof(ref), "evidence-%lu-%d", r->revision, next_ev);
+  snprintf(path, sizeof(path), "%s.%s", r->path, ref);
+  FILE *f = fopen(path, "wb");
+  int ok = 0;
+  if (f) {
+    size_t want = out ? output_len : 0;
+    ok = (!want || fwrite(out, 1, want, f) == want) && !ferror(f);
+    if (fclose(f) != 0) ok = 0;
+  }
+  if (!ok) {
+    remove(path);
+    pthread_mutex_unlock(&r->mu);
+    return NULL;
+  }
+  r->evidence = next_ev;
+  if (code != 130) {
+    if (code) r->failures++; else if (mutating) r->mutations++;
+    if (mutating) r->last_failure = (code != 0);
+  }
   char detail[256]; snprintf(detail, sizeof(detail), "%s exit=%d", tool, code);
   event_locked(r, "evidence", detail);
-  char ref[96], path[OS_PATH_MAX + 128];
-  snprintf(ref, sizeof(ref), "evidence-%lu-%d", r->revision, r->evidence);
-  snprintf(path, sizeof(path), "%s.%s", r->path, ref);
-  FILE *f = fopen(path, "wb"); if (f) { fputs(out ? out : "", f); fclose(f); }
-  pthread_mutex_unlock(&r->mu); return f ? strdup(ref) : NULL;
+  char *ret = strdup(ref);
+  pthread_mutex_unlock(&r->mu);
+  return ret;
 }
 int cst_runtime_jobs_pending(cst_runtime_t *r) {
   if (!r) return 0;
@@ -808,7 +836,7 @@ static void job_output(const char *data, size_t n, void *p) {
 static void *job_main(void *p) {
   job_t *j = p; cst_runtime_t *r = j->runtime;
   pthread_mutex_lock(&r->mu);
-  while (!j->cancel && !r->closing && conflict_locked(j)) pthread_cond_wait(&r->cv, &r->mu);
+  while (!j->cancel && !r->closing && (r->paused || conflict_locked(j))) pthread_cond_wait(&r->cv, &r->mu);
   int cancelled = j->cancel || r->closing;
   snprintf(j->status, sizeof(j->status), "%s", cancelled ? "cancelled" : "running");
   j->started_ms = os_now_ms();
@@ -838,16 +866,41 @@ static void *job_main(void *p) {
     if (!j->cause[0])
       snprintf(j->cause, sizeof(j->cause), "timeout");
   }
-  if (j->revision == r->revision) r->last_failure = j->exit_code != 0;
-  size_t out_len = result.out ? strlen(result.out) : 0;
-  if (out_len > j->output_bytes)
-    j->output_bytes = out_len;
+  if (j->revision == r->revision && j->exit_code != 130 &&
+      (!j->cancel || j->timed_out))
+    r->last_failure = j->exit_code != 0;
+  size_t out_len = result.out ? (result.out_len ? result.out_len : strlen(result.out)) : 0;
   j->output = result.out ? result.out : strdup(""); result.out = NULL;
   char artifact[OS_PATH_MAX + 64]; snprintf(artifact, sizeof(artifact), "%s.%s", r->path, j->id);
-  /* Keep streamed bytes when the job returned no captured buffer. */
-  if (out_len > 0) {
-    FILE *file = fopen(artifact, "wb");
-    if (file) { fputs(j->output ? j->output : "", file); fclose(file); }
+  if (j->stream_artifact) {
+    /* Runtime shell already appended every streamed byte to disk. Never
+     * truncate that full artifact with the capped result buffer; only write
+     * a fallback when nothing reached the disk file. */
+    size_t fsz = 0;
+    FILE *rf = fopen(artifact, "rb");
+    if (rf) { if (fseek(rf, 0, SEEK_END) == 0) { long s = ftell(rf); if (s > 0) fsz = (size_t)s; } fclose(rf); }
+    if (fsz == 0 && out_len > 0) {
+      FILE *file = fopen(artifact, "wb");
+      if (file) {
+        size_t w = fwrite(j->output, 1, out_len, file);
+        int ok = (w == out_len && !ferror(file));
+        if (fclose(file) != 0) ok = 0;
+        if (ok) j->output_bytes = out_len;
+      }
+    }
+  } else {
+    /* Keep streamed bytes when the job returned no captured buffer. */
+    if (out_len > j->output_bytes)
+      j->output_bytes = out_len;
+    if (out_len > 0) {
+      FILE *file = fopen(artifact, "wb");
+      if (file) {
+        size_t w = fwrite(j->output, 1, out_len, file);
+        int ok = (w == out_len && !ferror(file));
+        if (fclose(file) != 0) ok = 0;
+        if (ok) j->output_bytes = out_len;
+      }
+    }
   }
   j->finished = 1;
   j->finished_ms = os_now_ms();
@@ -868,7 +921,8 @@ static void *job_main(void *p) {
 static int job_start_internal(cst_runtime_t *r, const char *kind, const char *resource,
                               int interruptible, int background, int timeout_ms,
                               cst_job_fn fn, void *data, cst_job_free_fn destroy,
-                              char *id, size_t n, int model_silent) {
+                              char *id, size_t n, int model_silent,
+                              int stream_artifact) {
   if (!r || !fn) return -1;
   pthread_mutex_lock(&r->mu); int slot = -1;
   if (!r->closing && !r->paused) for (int i = 0; i < JOBS; i++) if (!r->jobs[i].created) { slot = i; break; }
@@ -882,6 +936,7 @@ static int job_start_internal(cst_runtime_t *r, const char *kind, const char *re
   j->run = fn; j->data = data; j->destroy = destroy; j->interruptible = interruptible;
   j->background = background != 0;
   j->model_silent = model_silent != 0;
+  j->stream_artifact = stream_artifact != 0;
   j->timeout_ms = timeout_ms > 0 ? timeout_ms : 0;
   snprintf(j->id, sizeof(j->id), "job-%lu-%lu", r->revision, r->sequence + 1);
   snprintf(j->kind, sizeof(j->kind), "%s", kind); snprintf(j->resource, sizeof(j->resource), "%s", resource ? resource : "");
@@ -897,7 +952,7 @@ int cst_job_start_ex(cst_runtime_t *r, const char *kind, const char *resource,
                      cst_job_fn fn, void *data, cst_job_free_fn destroy,
                      char *id, size_t n) {
   return job_start_internal(r, kind, resource, interruptible, background,
-                            timeout_ms, fn, data, destroy, id, n, 0);
+                            timeout_ms, fn, data, destroy, id, n, 0, 0);
 }
 int cst_job_start(cst_runtime_t *r, const char *kind, const char *resource, int interruptible,
                   cst_job_fn fn, void *data, cst_job_free_fn destroy, char *id, size_t n) {
@@ -973,6 +1028,14 @@ int cst_runtime_take_completions(cst_runtime_t *r, cst_job_completion_t *out,
   pthread_mutex_unlock(&r->mu);
   return n;
 }
+int cst_runtime_take_dropped_completions(cst_runtime_t *r) {
+  if (!r) return 0;
+  pthread_mutex_lock(&r->mu);
+  int d = r->completions_dropped;
+  r->completions_dropped = 0;
+  pthread_mutex_unlock(&r->mu);
+  return d;
+}
 int cst_runtime_take_ui_completions(cst_runtime_t *r, cst_job_completion_t *out,
                                     int max) {
   if (!r || !out || max <= 0)
@@ -1019,15 +1082,24 @@ int cst_runtime_job_output(cst_runtime_t *r, const char *job_id, long offset,
   for (int i = 0; i < JOBS; i++) {
     job_t *j = &r->jobs[i];
     if (!j->created || strcmp(j->id, job_id)) continue;
-    const char *s = (j->output && j->output[0]) ? j->output
+    int from_live = !(j->output && j->output[0]);
+    const char *s = !from_live ? j->output
                        : (j->live.buf ? j->live.buf : (j->output ? j->output : ""));
     size_t len = strlen(s);
-    if (total) *total = len;
-    if ((size_t)offset > len) offset = (long)len;
-    size_t want = (size_t)limit < len - (size_t)offset ? (size_t)limit : len - (size_t)offset;
+    /* live.buf holds only the last LIVE_CAP bytes of the stream, so its first
+     * byte sits at absolute offset (output_bytes - len), not 0. */
+    size_t base_off = (from_live && j->output_bytes > len) ? j->output_bytes - len : 0;
+    size_t end_off = base_off + len;
+    if (total) *total = end_off;
+    size_t want = 0;
+    size_t src_off = 0;
+    if ((size_t)offset >= base_off && (size_t)offset < end_off) {
+      src_off = (size_t)offset - base_off;
+      want = (size_t)limit < end_off - (size_t)offset ? (size_t)limit : end_off - (size_t)offset;
+    }
     char *buf = malloc(want + 1);
     if (!buf) { pthread_mutex_unlock(&r->mu); return -1; }
-    memcpy(buf, s + offset, want);
+    if (want) memcpy(buf, s + src_off, want);
     buf[want] = 0;
     *out = buf;
     if (out_len) *out_len = want;
@@ -1102,8 +1174,14 @@ int cst_runtime_shell(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c, cst_t
   const char *resource = argument(c, "resource");
   if (job_start_internal(cfg->runtime, "shell", resource, interruptible, background,
                          timeout_ms, shell_run, s, shell_free, id, sizeof(id),
-                         !background)) {
+                         !background, 1)) {
+    int paused = 0;
+    cst_runtime_flags(cfg->runtime, NULL, NULL, &paused);
     shell_free(s);
+    out->exit_code = paused ? 130 : 1;
+    out->out = strdup(paused ? "error: task runtime is paused; shell job was not started"
+                             : "error: shell job was not started (scheduler full or runtime closed)");
+    out->out_len = out->out ? strlen(out->out) : 0;
     return -1;
   }
   if (background) {
@@ -1114,13 +1192,21 @@ int cst_runtime_shell(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c, cst_t
     return 0;
   }
   double deadline = os_now_ms() + (double)timeout_ms + 30000.0;
+  int user_cancel = 0;
+  double cancel_deadline = 0;
   for (;;) {
+    if (!user_cancel && ctx->cancel_flag && *ctx->cancel_flag) {
+      user_cancel = 1;
+      cancel_deadline = os_now_ms() + 5000.0;
+      cst_job_cancel(cfg->runtime, id, 1 /* force: kill process group now */, "user");
+    }
     char *text = cst_job_read(cfg->runtime, id, 500);
     cJSON *j = text ? cJSON_Parse(text) : NULL;
     const char *state = j ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(j, "status")) : NULL;
     int done = state && (!strcmp(state, "completed") || !strcmp(state, "failed") || !strcmp(state, "cancelled"));
     int timed_out = j && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(j, "timed_out"));
     int code = 1;
+    size_t streamed_bytes = 0;
     cst_buf_t body = {0};
     if (done) {
       const cJSON *ex = cJSON_GetObjectItemCaseSensitive(j, "exit_code");
@@ -1131,15 +1217,17 @@ int cst_runtime_shell(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c, cst_t
                                ? cfg->runtime->jobs[i].output
                                : cfg->runtime->jobs[i].live.buf;
         if (full)
-          cst_buf_puts(&body, full);
+          cst_buf_append(&body, full, strlen(full));
+        streamed_bytes = cfg->runtime->jobs[i].output_bytes;
         break;
       }
       pthread_mutex_unlock(&cfg->runtime->mu);
     }
     cJSON_Delete(j);
     free(text);
-    if (done || os_now_ms() > deadline) {
-      if (!done) {
+    int cancel_timeout = user_cancel && os_now_ms() > cancel_deadline;
+    if (done || os_now_ms() > deadline || cancel_timeout) {
+      if (!done && !user_cancel) {
         /* Watchdog fallback: release a wedged worker and report timeout. */
         timed_out = 1;
         pthread_mutex_lock(&cfg->runtime->mu);
@@ -1149,14 +1237,23 @@ int cst_runtime_shell(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c, cst_t
         }
         pthread_mutex_unlock(&cfg->runtime->mu);
       }
-      if (timed_out) {
+      if (user_cancel) {
+        cst_buf_puts(&body, "\n[cst: cancelled by user]\n");
+        code = 130;
+      } else if (timed_out) {
         cst_buf_printf(&body, "\n[cst: command timed out after %ds and was killed (exit 124)]\n",
                        timeout_ms / 1000);
         code = 124;
       }
+      if (streamed_bytes > body.len ||
+          (body.buf && strstr(body.buf, "output truncated"))) {
+        cst_buf_printf(&body,
+                       "\n[cst: full output saved; read byte ranges with evidence_read using evidence_id=\"%s\"]\n",
+                       id);
+      }
+      out->out_len = body.len;
       out->out = body.buf ? cst_buf_steal(&body) : strdup("");
       out->exit_code = code;
-      out->out_len = out->out ? strlen(out->out) : 0;
       cst_buf_free(&body);
       return 0;
     }
@@ -1184,30 +1281,28 @@ static int runtime_tool(const cst_tool_ctx_t *ctx, const ctl_tool_call_t *c, cst
     if (!id || !*id) id = argument(c, "job_id");
     long offset = atol(argument(c, "offset")), limit = atol(argument(c, "limit"));
     if (offset < 0) offset = 0;
-    if (limit < 1 || limit > 16384) limit = 8192;
+    if (limit < 1 || limit > 8192) limit = 8192;
+    char *data = NULL;
+    size_t got = 0, total = 0;
     cst_buf_t b = {0};
-    int found = 0;
-    pthread_mutex_lock(&r->mu);
-    for (int i = 0; i < JOBS; i++) if (r->jobs[i].created && !strcmp(r->jobs[i].id, id)) {
-      found = 1;
-      const char *s = r->jobs[i].output ? r->jobs[i].output : r->jobs[i].live.buf;
-      size_t len = s ? strlen(s) : 0;
-      if ((size_t)offset < len) cst_buf_append(&b, s + offset, len - (size_t)offset > (size_t)limit ? (size_t)limit : len - (size_t)offset);
+    if (cst_runtime_job_output(r, id, offset, limit, &data, &got, &total) != 0) {
+      cst_buf_printf(&b, "error: evidence unavailable (id=%s)", id);
+      code = 1;
+    } else if (got == 0 && (size_t)offset >= total) {
+      cst_buf_printf(&b, "[cst: end of data (offset %ld >= total %zu bytes)]\n",
+                     offset, total);
+    } else {
+      cst_buf_printf(&b, "[cst offset=%ld bytes=%zu total=%zu next_offset=%zu]\n",
+                     offset, got, total, (size_t)offset + got);
+      if (got) cst_buf_append(&b, data, got);
     }
-    pthread_mutex_unlock(&r->mu);
-    unsigned long rev; int number, end = 0;
-    int valid_evidence = sscanf(id, "evidence-%lu-%d%n", &rev, &number, &end) == 2 && !id[end] && number > 0;
-    unsigned long seq; end = 0;
-    int valid_job = sscanf(id, "job-%lu-%lu%n", &rev, &seq, &end) == 2 && !id[end];
-    if (valid_evidence || (!found && valid_job)) {
-      found = 1;
-      char path[OS_PATH_MAX + 128]; snprintf(path, sizeof(path), "%s.%s", r->path, id);
-      FILE *f = fopen(path, "rb");
-      if (f) { if (!fseek(f, offset, SEEK_SET)) { char buf[16384]; size_t n = fread(buf, 1, (size_t)limit, f); cst_buf_append(&b, buf, n); } fclose(f); }
-      else code = 1;
-    }
-    if (!found) code = 1;
-    text = cst_buf_steal(&b); if (!text) text = strdup(code ? "error: evidence unavailable" : "");
+    free(data);
+    size_t blen = b.len;
+    out->out = b.buf ? cst_buf_steal(&b) : strdup("");
+    out->out_len = out->out ? blen : 0;
+    out->exit_code = code;
+    cst_buf_free(&b);
+    return 0;
   } else if (!strcmp(c->name, "task_finish")) {
     char err[256];
     code = cst_runtime_finish(r, argument(c, "status"), argument(c, "summary"),
@@ -1233,7 +1328,7 @@ int cst_runtime_register_tools(void) {
     "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\"}},\"required\":[\"job_id\"]}",
     "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\"},\"force\":{\"type\":\"boolean\"}},\"required\":[\"job_id\"]}",
     "{\"type\":\"object\",\"properties\":{\"status\":{\"type\":\"string\",\"enum\":[\"completed\",\"partial\",\"blocked\",\"cancelled\"]},\"summary\":{\"type\":\"string\"},\"action\":{\"type\":\"boolean\",\"description\":\"true if file edits or shell commands were run; tool evidence is required for completed\"}},\"required\":[\"status\",\"summary\",\"action\"]}",
-    "{\"type\":\"object\",\"properties\":{\"evidence_id\":{\"type\":\"string\",\"description\":\"evidence-... id, or job-... id to read job output\"},\"job_id\":{\"type\":\"string\",\"description\":\"alias of evidence_id for job output\"},\"offset\":{\"type\":\"integer\",\"minimum\":0},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16384}}}"
+    "{\"type\":\"object\",\"properties\":{\"evidence_id\":{\"type\":\"string\",\"description\":\"evidence-... id, or job-... id to read job output\"},\"job_id\":{\"type\":\"string\",\"description\":\"alias of evidence_id for job output\"},\"offset\":{\"type\":\"integer\",\"minimum\":0},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":8192}}}"
   };
   for (int i = 0; i < 6; i++) if (!cst_tool_find(names[i])) {
     cst_tool_def_t d = {0}; d.name = names[i]; d.desc = desc[i]; d.schema_json = schemas[i];

@@ -178,9 +178,44 @@ static void test_adapt(void) {
   EXPECT(ctpm == 45000, "the token ceiling is still learned");
 }
 
+static void test_parse_and_backoff_ex(void) {
+  int present = -1;
+  EXPECT(cst_retry_after_parse("0", &present) == 0 && present == 1,
+         "RA 0 -> 0 ms, present");
+  EXPECT(cst_retry_after_parse("0.0", &present) == 0 && present == 1,
+         "RA 0.0 -> 0 ms, present");
+  EXPECT(cst_retry_after_parse("0.5", &present) == 500 && present == 1,
+         "RA 0.5 -> 500 ms");
+  EXPECT(cst_retry_after_parse("1.5", &present) == 1500 && present == 1,
+         "RA 1.5 -> 1500 ms");
+  time_t past = time(NULL) - 60;
+  struct tm tm;
+  gmtime_r(&past, &tm);
+  char buf[64];
+  strftime(buf, sizeof(buf), "%a, %d %b %Y %H:%M:%S GMT", &tm);
+  EXPECT(cst_retry_after_parse(buf, &present) == 0 && present == 1,
+         "past HTTP-date -> 0 ms but present");
+  EXPECT(cst_retry_after_parse("-5", &present) == 0 && present == 0,
+         "negative rejected with present=0");
+  EXPECT(cst_retry_after_parse("soon", &present) == 0 && present == 0,
+         "garbage rejected with present=0");
+  EXPECT(cst_retry_after_parse(NULL, &present) == 0 && present == 0,
+         "NULL rejected with present=0");
+  EXPECT(cst_retry_after_parse("999999", &present) == CST_RETRY_AFTER_MAX_MS &&
+             present == 1,
+         "huge value capped at 600000");
+
+  EXPECT(cst_retry_backoff_ms_ex(0, 0, 1, 250) == 0, "has RA, ms=0 -> no wait");
+  EXPECT(cst_retry_backoff_ms_ex(0, 45000, 1, 100) == 45100,
+         "has RA, ms=45000 -> 45100 with jitter");
+  EXPECT(cst_retry_backoff_ms_ex(2, 0, 0, 250) == 8250,
+         "no RA -> exponential curve with jitter");
+}
+
 int main(void) {
   test_retry_after();
   test_backoff();
+  test_parse_and_backoff_ex();
   test_tpm();
   test_env_defaults();
   test_adapt();
