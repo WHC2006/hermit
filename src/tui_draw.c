@@ -312,6 +312,19 @@ void tool_arg_summary(const ctl_tool_call_t *call, char *out,
   snprintf(out, out_sz, "%.*s%s", (int)len, v, cut ? "…" : "");
 }
 
+#undef wnoutrefresh
+void tui_stage_win(WINDOW *w) {
+  if (!w || !newscr)
+    return;
+  int nr = 0, nc = 0;
+  getmaxyx(newscr, nr, nc);
+  int by = getbegy(w), bx = getbegx(w);
+  if (nr < 1 || nc < 1 || by < 0 || bx < 0 || by >= nr || bx >= nc)
+    return;
+  wnoutrefresh(w);
+}
+#define wnoutrefresh(w) tui_stage_win(w)
+
 void tui_lock(tui_t *t) { pthread_mutex_lock(&t->mu); }
 void tui_unlock(tui_t *t) { pthread_mutex_unlock(&t->mu); }
 void tui_mark_dirty(tui_t *t) { t->dirty = 1; }

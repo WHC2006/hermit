@@ -286,6 +286,7 @@ TESTS = \
 	tests/test_tui_hist_race \
 	tests/test_os_thread \
 	tests/test_tui_tool_display \
+	tests/test_tui_resize \
 	tests/test_i18n \
 	tests/test_markdown \
 	tests/test_shell_compact \
@@ -446,6 +447,12 @@ tests/test_i18n: tests/test_i18n.c $(CST_CORE_LIB)
 
 tests/test_tui_tool_display: tests/test_tui_tool_display.c src/tui_draw.c $(CST_CORE_LIB)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_tui_tool_display.c src/tui_draw.c src/textsel.c $(CST_CORE_LIB) $(TEST_LIBS) -lncursesw
+
+# Links tui_cmd/tui_draw/etc. objects but compiles tui.c directly inside the
+# test TU (so static layout/drop_win are reachable and src/tui.o is omitted).
+TUI_RESIZE_OBJS = $(filter-out src/main.o src/tui.o,$(OBJ))
+tests/test_tui_resize: tests/test_tui_resize.c src/tui.c src/tui_internal.h $(TUI_RESIZE_OBJS) sashidown-lib
+	$(CC) $(CFLAGS) $(CPPFLAGS) -Wl,--wrap=wnoutrefresh -o $@ tests/test_tui_resize.c $(TUI_RESIZE_OBJS) $(LDFLAGS) $(LDLIBS)
 
 tests/test_pdf_text: tests/test_pdf_text.c src/pdf_text.c include/cst_pdf.h $(TEST_OS_SRC)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_pdf_text.c src/pdf_text.c $(TEST_OS_SRC) $(TEST_SYS_LIBS)

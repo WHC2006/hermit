@@ -60,6 +60,18 @@ int g_utf8 = 1;   /* locale can show non-ASCII text */
 /* The Windows console (conhost/ConPTY) loses wide characters on insert or
  * delete-character, so curses must repaint cells instead. */
 static WINDOW *tui_newwin(int rows, int cols, int y, int x) {
+  /* Never create a window extending past the current stdscr bounds: ncurses
+   * wnoutrefresh does not clip a window's horizontal origin against newscr,
+   * so a window placed past the right edge corrupts/reads past newscr rows. */
+  int sr = 0, sc = 0;
+  getmaxyx(stdscr, sr, sc);
+  if (sr < 1 || sc < 1 || rows < 1 || cols < 1 || y < 0 || x < 0 || y >= sr ||
+      x >= sc)
+    return NULL;
+  if (rows > sr - y)
+    rows = sr - y;
+  if (cols > sc - x)
+    cols = sc - x;
   WINDOW *w = newwin(rows, cols, y, x);
 #ifdef _WIN32
   if (w)
@@ -110,6 +122,14 @@ static void kitty_restore(void) {
 /* wget_wch() that turns kitty key reports back into legacy input. */
 
 static int tui_wget_wch(WINDOW *w, wint_t *wch) {
+  if (!w) {
+    /* Extremely small terminals can leave no room for a window; avoid both
+     * NULL dereferences and a tight ERR busy-spin. */
+    if (wch)
+      *wch = 0;
+    napms(50);
+    return ERR;
+  }
   for (;;) {
     int rc = wget_wch(w, wch);
 #if defined(NCURSES_VERSION) && !defined(_WIN32)
@@ -285,14 +305,15 @@ static void theme_init(void) {
   init_pair(CP_TOPBAR_ACCENT, accent, panel);
 }
 
-/* Blank the window into the virtual screen before deleting it: refreshing
- * stdscr doesn't reliably cover the cells a deleted window leaves behind. */
+/* Delete a window without copying it into newscr. On KEY_RESIZE the terminal
+ * has already shrunk while old windows still carry their old coordinates; a
+ * stale wnoutrefresh both paints dead window content over the freshly painted
+ * stdscr and writes past newscr's rows when win->_begx > newscr->_maxx
+ * (observed SIGSEGV inside wnoutrefresh after shrinking Konsole). Callers
+ * repaint stdscr / the covering region right after dropping a window. */
 static void drop_win(WINDOW **w) {
-  if (*w) {
-    werase(*w);
-    wnoutrefresh(*w);
+  if (*w)
     delwin(*w);
-  }
   *w = NULL;
 }
 
@@ -1555,8 +1576,8 @@ static void layout(tui_t *t) {
     t->rows = 4;
   if (t->cols < 20)
     t->cols = 20;
-  theme_paint_root();
   free_windows(t);
+  theme_paint_root();
   /* Windows were recreated — fingerprints no longer match the pad. */
   t->paint_force = 1;
   t->paint_h = t->paint_w = 0;
@@ -1673,11 +1694,14 @@ static void layout(tui_t *t) {
     leaveok(t->todow, TRUE);
   if (t->ask_log)
     leaveok(t->ask_log, TRUE);
-  scrollok(t->logw, FALSE);
+  if (t->logw)
+    scrollok(t->logw, FALSE);
   if (t->ask_log)
     scrollok(t->ask_log, FALSE);
-  keypad(t->input, TRUE);
-  wtimeout(t->input, 80);
+  if (t->input) {
+    keypad(t->input, TRUE);
+    wtimeout(t->input, 80);
+  }
   if (t->ask_input) {
     keypad(t->ask_input, TRUE);
     wtimeout(t->ask_input, 80);
@@ -2327,6 +2351,8 @@ int picker_run(tui_t *t, const char *title, char items[][128], int n,
         result = vis[sel];
         break;
       } else if (wch == KEY_RESIZE) {
+        drop_win(&dlg);
+        clearok(curscr, TRUE);
         layout(t);
         redraw_all(t);
       } else if (wch == KEY_MOUSE) {
@@ -3797,8 +3823,13 @@ static void run_perm_modal(tui_t *t) {
       continue;
     if (rc == KEY_CODE_YES) {
       int h = getmaxy(t->logw);
-      if (wch == KEY_RESIZE)
-        layout(t), wtimeout(t->input, -1), redraw_all(t);
+      if (wch == KEY_RESIZE) {
+        clearok(curscr, TRUE);
+        layout(t);
+        if (t->input)
+          wtimeout(t->input, -1);
+        redraw_all(t);
+      }
       else if (wch == KEY_UP)
         t->perm_scroll--;
       else if (wch == KEY_DOWN)
@@ -3861,8 +3892,13 @@ static void run_ask_modal(tui_t *t) {
     if (rc == ERR)
       continue;
     if (rc == KEY_CODE_YES) {
-      if (wch == KEY_RESIZE)
-        layout(t), wtimeout(t->input, -1), redraw_all(t);
+      if (wch == KEY_RESIZE) {
+        clearok(curscr, TRUE);
+        layout(t);
+        if (t->input)
+          wtimeout(t->input, -1);
+        redraw_all(t);
+      }
       else if (wch == KEY_UP && t->ask_sel > 0)
         t->ask_sel--;
       else if (wch == KEY_DOWN && t->ask_sel + 1 < t->ask_nopts)
@@ -4545,8 +4581,10 @@ int cst_tui_run(cst_agent_t *agent) {
       }
       if (wch == KEY_RESIZE) {
         t.sel_state = SEL_NONE; /* display lines rewrap */
+        clearok(curscr, TRUE); /* drop wrapped ghosts from the old screen */
         layout(&t);
-        wtimeout(t.input, 80);
+        if (t.input)
+          wtimeout(t.input, 80);
         redraw_all(&t);
         continue;
       }

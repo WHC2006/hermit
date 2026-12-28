@@ -3,6 +3,29 @@
 All notable changes to Hermit are documented here. Version numbers come from
 `include/cst_version.h`. GitHub releases are tagged `vMAJOR.MINOR.PATCH`.
 
+## 1.5.8 — 2026-12-28
+
+Fix TUI crash on terminal resize. `PROMPT_VERSION` stays 8.
+
+- Fixed a SIGSEGV inside ncurses `wnoutrefresh` when the terminal shrinks (e.g.
+  dragging Konsole from 300 to 137 columns): ncurses' SIGWINCH handling resizes
+  `stdscr`/`newscr` immediately while child windows keep their old coordinates,
+  and `layout()`'s `drop_win` called `werase`/`wnoutrefresh` on those stale
+  windows, computing a negative width and writing past `newscr` row buffers.
+  - `drop_win` now only calls `delwin` (no stale window refresh into `newscr`,
+    which also stops deleted windows painting over freshly drawn `stdscr`).
+  - `tui_newwin` clamps geometry to current `stdscr` bounds and returns `NULL`
+    for out-of-bounds windows; `layout()` frees old windows before painting root
+    and guards optional windows (`logw`, `input`).
+  - All four `KEY_RESIZE` handlers (main loop, picker, permission modal, ask
+    modal) set `clearok(curscr, TRUE)` and repaint cleanly; picker drops its
+    old dialog window on resize.
+  - Added `tui_stage_win` wrapping TUI `wnoutrefresh` calls so windows whose
+    origin lies outside the current `newscr` are never staged during the window
+    between SIGWINCH and `KEY_RESIZE` layout rebuild.
+- Added `tests/test_tui_resize` covering wide-to-narrow sidebar shrink, tiny
+  terminal geometry matrix, picker dialog resize, and redraw-before-layout.
+
 ## 1.5.7 — 2026-12-28
 
 Context/pairing safety, wire UTF-8 safety, 429 budget separation, runtime

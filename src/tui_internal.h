@@ -60,6 +60,14 @@
 #define wcwidth cst_wcwidth /* MinGW often lacks wcwidth */
 #endif
 
+/* Stage a subwindow into newscr only when its origin lies inside the current
+ * virtual screen. After SIGWINCH ncurses shrinks stdscr/newscr before our loop
+ * handles KEY_RESIZE and rebuilds child windows; refreshing a stale window
+ * whose begx/begy is past newscr's edge makes ncurses compute a negative
+ * available width and write past newscr's row buffers (SIGSEGV). */
+void tui_stage_win(WINDOW *w);
+#define wnoutrefresh(w) tui_stage_win(w)
+
 /* Set once at startup (theme_init): NO_COLOR, an ASCII fallback, a console
  * font without the logo glyphs, and UTF-8 locales. */
 extern int g_nocolor;
