@@ -452,7 +452,7 @@ tests/test_tui_tool_display: tests/test_tui_tool_display.c src/tui_draw.c $(CST_
 # test TU (so static layout/drop_win are reachable and src/tui.o is omitted).
 TUI_RESIZE_OBJS = $(filter-out src/main.o src/tui.o,$(OBJ))
 tests/test_tui_resize: tests/test_tui_resize.c src/tui.c src/tui_internal.h $(TUI_RESIZE_OBJS) sashidown-lib
-	$(CC) $(CFLAGS) $(CPPFLAGS) -Wl,--wrap=wnoutrefresh -o $@ tests/test_tui_resize.c $(TUI_RESIZE_OBJS) $(LDFLAGS) $(LDLIBS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_tui_resize.c $(TUI_RESIZE_OBJS) $(LDFLAGS) $(LDLIBS)
 
 tests/test_pdf_text: tests/test_pdf_text.c src/pdf_text.c include/cst_pdf.h $(TEST_OS_SRC)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/test_pdf_text.c src/pdf_text.c $(TEST_OS_SRC) $(TEST_SYS_LIBS)

@@ -1,14 +1,15 @@
 /* Resize regression tests:
- * - Dropping old windows during layout/KEY_RESIZE must never wnoutrefresh them
- *   into a freshly resized (smaller) newscr (SIGSEGV inside wnoutrefresh when
- *   an old sidebar at x=242 was refreshed onto a 137-column screen).
- * - Every window recreated by layout() must lie wholly inside stdscr bounds,
+ * - drop_win must delete old windows without wnoutrefresh'ing them into newscr
+ *   (on KEY_RESIZE after a shrink, old windows still carry old coordinates and
+ *   refreshing them caused SIGSEGV inside wnoutrefresh when a sidebar at x=242
+ *   met a 137-column newscr). Verified via newscr cell contents, no --wrap flag
+ *   (TinyCC does not support --wrap).
+ * - tui_stage_win stages in-bounds windows (clears their touched flag via
+ *   wnoutrefresh) and skips stale windows whose origin lies outside newscr.
+ * - Every window recreated by layout() lies wholly inside stdscr bounds,
  *   including tiny terminals smaller than layout's minimum clamp.
- * - Repeated wide/narrow/tiny transitions across home/session/sidebar/split
- *   modes must repaint cleanly without leaving stale or off-screen windows.
  */
 #include "../src/tui.c"
-#include <assert.h>
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,30 +25,8 @@ static int nfail = 0;
     }                                                                         \
   } while (0)
 
-/* Linker --wrap captures every wnoutrefresh issued from linked code so tests
- * can assert drop_win/layout never push stale child windows into newscr. */
-static int g_trace_wnout;
-static WINDOW *g_wnout_wins[1024];
-static int g_wnout_n;
-
-int __real_wnoutrefresh(WINDOW *w);
-int __wrap_wnoutrefresh(WINDOW *w) {
-  if (g_trace_wnout && g_wnout_n < (int)(sizeof(g_wnout_wins) / sizeof(g_wnout_wins[0])))
-    g_wnout_wins[g_wnout_n++] = w;
-  return __real_wnoutrefresh(w);
-}
-
-static void trace_reset(void) {
-  g_wnout_n = 0;
-  g_trace_wnout = 1;
-}
-
-static int trace_all_stdscr(void) {
-  g_trace_wnout = 0;
-  for (int i = 0; i < g_wnout_n; i++)
-    if (g_wnout_wins[i] != stdscr)
-      return 0;
-  return 1;
+static chtype newscr_ch(int y, int x) {
+  return mvwinch(newscr, y, x) & A_CHARTEXT;
 }
 
 static void check_wins_fit(tui_t *t, const char *label) {
@@ -71,30 +50,71 @@ static void check_wins_fit(tui_t *t, const char *label) {
   }
 }
 
-static void test_drop_offscreen_window(void) {
+static void test_stage_win_bounds(void) {
+  resize_term(60, 120);
+  WINDOW *inb = tui_newwin(5, 20, 1, 1);
+  CHECK(inb != NULL, "in-bounds test window created");
+  if (inb) {
+    touchwin(inb);
+    CHECK(is_wintouched(inb), "in-bounds window starts touched");
+    tui_stage_win(inb);
+    CHECK(!is_wintouched(inb),
+          "tui_stage_win stages in-bounds window via wnoutrefresh");
+    drop_win(&inb);
+  }
+
+  /* Stale sidebar allocated on a 300-col screen while newscr is now 100 cols:
+   * tui_stage_win must return without calling wnoutrefresh on it. */
+  resize_term(60, 300);
+  WINDOW *off = newwin(5, 20, 1, 250);
+  resize_term(60, 100);
+  CHECK(off != NULL, "offscreen-origin stale window allocated");
+  if (off) {
+    touchwin(off);
+    CHECK(is_wintouched(off), "offscreen window starts touched");
+    tui_stage_win(off);
+    CHECK(is_wintouched(off),
+          "tui_stage_win skips window whose begx is past newscr width");
+    delwin(off);
+  }
+}
+
+static void test_drop_win_no_newscr_write(void) {
+  resize_term(40, 120);
+  /* Place a known string in newscr via stdscr. */
+  werase(stdscr);
+  mvwaddstr(stdscr, 3, 3, "KEEP_ME");
+  wnoutrefresh(stdscr);
+  CHECK(newscr_ch(3, 3) == (chtype)'K', "sentinel staged into newscr");
+
+  /* Stale overlapping window with a completely different fill. */
+  WINDOW *old_vis = newwin(10, 20, 0, 0);
+  CHECK(old_vis != NULL, "overlapping stale window created");
+  if (old_vis) {
+    for (int y = 0; y < 10; y++)
+      mvwaddch(old_vis, y, 3, 'X');
+    drop_win(&old_vis);
+    CHECK(old_vis == NULL, "drop_win clears window slot");
+    CHECK(newscr_ch(3, 3) == (chtype)'K' && newscr_ch(3, 4) == (chtype)'E',
+          "drop_win does not wnoutrefresh stale window over newscr");
+  }
+
+  /* Far-offscreen stale window after a shrink from a wide terminal. */
+  resize_term(40, 300);
   WINDOW *old = tui_newwin(40, 40, 0, 250);
   CHECK(old != NULL, "wide screen creates far-right window");
   if (old) {
-    werase(old);
     for (int y = 0; y < 10; y++)
       mvwaddstr(old, y, 1, "STALE_GHOST_ROW");
     wnoutrefresh(old);
     doupdate();
   }
-  /* Terminal shrinks to 120 columns; old window still starts at x=250. */
-  resize_term(40, 120);
-  trace_reset();
-  drop_win(&old);
-  int only_stdscr_or_none = trace_all_stdscr();
-  CHECK(old == NULL, "drop_win clears slot for far-offscreen window");
-  CHECK(g_wnout_n == 0 && only_stdscr_or_none,
-        "drop_win never wnoutrefresh's the deleted window into newscr");
+  resize_term(40, 120); /* shrinks newscr; old still starts at x=250 */
+  drop_win(&old);       /* old code crashed inside wnoutrefresh here */
+  CHECK(old == NULL, "drop_win clears far-offscreen window without crashing");
 }
 
-static void test_sidebar_shrink_and_modes(tui_t *t, cst_agent_t *agent) {
-  (void)agent;
-  /* Exact crash geometry from user report: sidebar at x~242, screen shrinks
-   * to 137 columns (Konsole drag-resize). */
+static void test_sidebar_shrink_and_modes(tui_t *t) {
   resize_term(80, 300);
   t->show_side = 1;
   t->show_side_ask = 0;
@@ -104,15 +124,11 @@ static void test_sidebar_shrink_and_modes(tui_t *t, cst_agent_t *agent) {
         "300-col session layout places sidebar past column 200");
 
   resize_term(76, 137);
-  trace_reset();
   layout(t);
-  CHECK(trace_all_stdscr(),
-        "layout on KEY_RESIZE only refreshes stdscr into newscr (no old wins)");
   clearok(curscr, TRUE);
   redraw_all(t);
   check_wins_fit(t, "137x76 shrink");
 
-  /* Split ask + sidebar toggles on narrow and wide screens. */
   t->show_side_ask = 1;
   for (int i = 0; i < 60; i++) {
     static const int rows_seq[] = {80, 24, 5, 3, 1, 76, 40, 2, 60, 16};
@@ -121,17 +137,10 @@ static void test_sidebar_shrink_and_modes(tui_t *t, cst_agent_t *agent) {
     resize_term(r, c);
     t->show_side = (i % 3) != 0;
     t->show_side_ask = (i % 4) < 2;
-    /* Toggle home vs session without reallocating hist storage. */
     int saved_n = t->hist.n;
     if (i % 5 == 0)
       t->hist.n = 0;
-    trace_reset();
     layout(t);
-    if (!trace_all_stdscr()) {
-      fprintf(stderr, "FAIL layout pushed non-stdscr window on iter %d\n", i);
-      nfail++;
-    }
-    g_trace_wnout = 0;
     redraw_all(t);
     check_wins_fit(t, "resize matrix");
     t->hist.n = saved_n;
@@ -147,27 +156,16 @@ static void test_redraw_before_layout_after_shrink(tui_t *t) {
   CHECK(t->side != NULL && getbegx(t->side) > 200,
         "wide layout places stale sidebar past 200 cols");
 
-  /* Simulate ncurses' SIGWINCH handler shrinking stdscr/newscr before the main
-   * loop receives KEY_RESIZE: child windows still hold stale coordinates and a
-   * background/timer redraw fires in this window. */
+  /* SIGWINCH shrinks newscr before KEY_RESIZE triggers layout(): stale window
+   * origin is outside newscr and redraw_all in this window must be safe. */
   resize_term(30, 100);
-  trace_reset();
-  redraw_all(t);
-  g_trace_wnout = 0;
-  int nr = 0, nc = 0;
-  getmaxyx(newscr, nr, nc);
-  int stale_staged = 0;
-  for (int i = 0; i < g_wnout_n; i++) {
-    WINDOW *w = g_wnout_wins[i];
-    if (w && (getbegx(w) >= nc || getbegy(w) >= nr)) {
-      fprintf(stderr,
-              "FAIL redraw before layout staged offscreen win at (%d,%d) on "
-              "newscr %dx%d\n",
-              getbegy(w), getbegx(w), nr, nc);
-      stale_staged++;
-    }
+  if (t->side) {
+    touchwin(t->side);
+    tui_stage_win(t->side);
+    CHECK(is_wintouched(t->side),
+          "stale sidebar origin outside shrunk newscr stays unstaged");
   }
-  CHECK(stale_staged == 0, "redraw before layout never stages offscreen wins");
+  redraw_all(t);
   t->show_side = 0;
   layout(t);
   redraw_all(t);
@@ -177,7 +175,6 @@ static void test_redraw_before_layout_after_shrink(tui_t *t) {
 static void test_picker_dialog_resize(tui_t *t) {
   resize_term(80, 300);
   layout(t);
-  /* Local dialog like pick_from's dlg centered on a wide terminal. */
   WINDOW *dlg = tui_newwin(20, 80, 10, 110);
   CHECK(dlg != NULL, "wide picker dialog created");
   if (!dlg)
@@ -186,17 +183,12 @@ static void test_picker_dialog_resize(tui_t *t) {
   wnoutrefresh(dlg);
   doupdate();
 
-  /* Narrow shrink puts dlg past the right edge (cols 110..189 > 80). */
-  resize_term(24, 80);
-  trace_reset();
+  resize_term(24, 80); /* dlg begx=110 is past 80 columns */
   drop_win(&dlg);
-  CHECK(trace_all_stdscr() && g_wnout_n == 0,
-        "picker KEY_RESIZE drop_win does not wnoutrefresh old dialog");
   clearok(curscr, TRUE);
   layout(t);
   redraw_all(t);
 
-  /* Next picker loop iteration creates its replacement dialog. */
   int rows, cols, dw, list_h, dh, dy, dx;
   getmaxyx(stdscr, rows, cols);
   dw = cols - 4 < 80 ? cols - 4 : 80;
@@ -263,8 +255,9 @@ int main(void) {
   block_set_title(b, "hello");
   block_set_body(b, "hello world", strlen("hello world"));
 
-  test_drop_offscreen_window();
-  test_sidebar_shrink_and_modes(&t, agent);
+  test_stage_win_bounds();
+  test_drop_win_no_newscr_write();
+  test_sidebar_shrink_and_modes(&t);
   test_redraw_before_layout_after_shrink(&t);
   test_picker_dialog_resize(&t);
 
